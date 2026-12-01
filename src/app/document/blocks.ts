@@ -1,0 +1,366 @@
+// ブロック(Phase 20a)の作成・挿入・分解・独立化・定義の直し・名前と分類の変更・削除を、図面に適用する。
+// React にも画面にも依存しない。どれも、DocumentSession.apply を通る1つの変更(Undo は1段階)。
+//
+// 定義を直すときは、新しい定義のオブジェクトを作り、ブロック表の定義を置き換え、その名前の参照(図面の参照・ほかの定義の中の入れ子の参照)を、
+// すべて新しい定義へ向け直す(cascadeBlocks)。参照は、定義を指すだけなので、定義を直すと、配置済みの参照が、すべて変わる。
+import { blockUses, expandInsert, inheritFromInsert, insertMatrix, leafCountOf, MAX_BLOCK_LEAVES } from "../../core/block/blockGeometry";
+import { uniqueBlockName, validateBlockCategory, validateBlockName, validateInsertScale } from "../../core/block/blockRules";
+import type { Change } from "../../core/history";
+import { getBlock, getEntity, indexOfEntity } from "../../core/model";
+import type { CadDocument, EntityId } from "../../core/model";
+import type { CadBlock, CadEntity, CadInsert, LineDash, Point2D } from "../../types/cad";
+import { resolveEditTargets } from "./editability";
+import type { Editability } from "./editability";
+import type { DocumentSession } from "./documentSession";
+import { movedEntity } from "./editing";
+import type { EditOutcome } from "./editing";
+
+const fail = (message: string): EditOutcome => ({ ok: false, message });
+const keyOf = (name: string): string => name.toUpperCase();
+
+/** 新しい参照の、レイヤー・色・線種・線の太さ(現在のレイヤーに描く図形と同じ。画面の側が、描く先から作る) */
+export type InsertStyle = { layer: string; color: string; lineDash?: LineDash; lineWeight?: number; byLayer?: number };
+
+/** 寸法から、関連付け(refs)を除いたもの(定義の中・分解した図形では、参照を追わないため) */
+function plain(entity: CadEntity): CadEntity {
+  if (entity.type !== "DIMENSION" || entity.refs === undefined) return entity;
+  const { refs: _refs, ...rest } = entity;
+  void _refs;
+  return rest;
+}
+
+/** 定義の中身を展開した図形の数が、上限を超えるときの理由(超えなければ null)。入れ子の参照を重ねて、数が掛け算で増える定義を作らせない */
+function tooManyLeaves(contents: readonly CadEntity[]): string | null {
+  const count = leafCountOf(contents);
+  return count > MAX_BLOCK_LEAVES ? `入れ子を展開すると図形が ${count.toLocaleString()} 個になり、上限(${MAX_BLOCK_LEAVES.toLocaleString()} 個)を超えます` : null;
+}
+
+/** 定義を、入れ子の内側から順に並べる(中身の参照が指す定義を、先に) */
+function innerFirst(blocks: readonly CadBlock[]): CadBlock[] {
+  const byKey = new Map(blocks.map((block) => [keyOf(block.name), block]));
+  const order: CadBlock[] = [];
+  const state = new Map<string, 1 | 2>();
+  const visit = (block: CadBlock): void => {
+    const key = keyOf(block.name);
+    if (state.get(key) !== undefined) return;
+    state.set(key, 1);
+    for (const entity of block.entities) {
+      if (entity.type !== "INSERT") continue;
+      const inner = byKey.get(keyOf(entity.block.name));
+      if (inner !== undefined && state.get(keyOf(inner.name)) === undefined) visit(inner);
+    }
+    state.set(key, 2);
+    order.push(block);
+  };
+  for (const block of blocks) visit(block);
+  return order;
+}
+
+/**
+ * 定義を置き換えたとき(replaced: 古い名前[大文字] → 新しい定義)・定義の中身を一律に変えるとき(mapContent)の、ブロック表の変更と、参照の向け直し。
+ * 定義を内側から順に見て、中身の参照が指す定義が変わったものも、新しい定義にする(入れ子の連鎖)。
+ * 戻り値: changes = ブロック表の置き換え。repoint = 図面の図形を、新しい定義へ向け直す関数(変わらなければ、同じ図形)。updated = 変わった定義。
+ */
+export function cascadeBlocks(
+  document: CadDocument,
+  replaced: ReadonlyMap<string, CadBlock>,
+  mapContent?: (entity: CadEntity) => CadEntity,
+): { changes: Change[]; repoint: (entity: CadEntity) => CadEntity; updated: ReadonlyMap<string, CadBlock> } {
+  const updated = new Map<string, CadBlock>();
+  const changes: Change[] = [];
+  const retarget = (entity: CadEntity): CadEntity => {
+    if (entity.type !== "INSERT") return entity;
+    const next = updated.get(keyOf(entity.block.name));
+    return next === undefined ? entity : { ...entity, block: next };
+  };
+  for (const block of innerFirst(document.blocks)) {
+    const start = replaced.get(keyOf(block.name)) ?? block;
+    let changed = start !== block;
+    const entities = start.entities.map((entity) => {
+      const mapped = retarget(mapContent === undefined ? entity : mapContent(entity));
+      if (mapped !== entity) changed = true;
+      return mapped;
+    });
+    if (!changed) continue;
+    const next: CadBlock = { ...start, entities };
+    updated.set(keyOf(block.name), next);
+    changes.push({ kind: "blockReplace", before: block, after: next, index: document.blocks.indexOf(block) });
+  }
+  return { changes, repoint: retarget, updated };
+}
+
+/** 図面の図形のうち、定義が変わった参照を、新しい定義へ向け直す置き換え(map を渡すと、それも当てる。変わらない図形は入れない) */
+export function replacesForAll(document: CadDocument, map: (entity: CadEntity) => CadEntity): Change[] {
+  const changes: Change[] = [];
+  const entities = document.entities;
+  for (let i = 0; i < entities.length; i++) {
+    const before = entities[i];
+    const after = map(before);
+    if (after !== before) changes.push({ kind: "replace", before, after, index: i });
+  }
+  return changes;
+}
+
+/** ブロックの参照の数(図面の参照だけ。定義の中の入れ子は、usedIn に名前を集める) */
+export function blockUsage(document: CadDocument): Map<string, { references: number; usedIn: string[] }> {
+  const usage = new Map<string, { references: number; usedIn: string[] }>();
+  for (const block of document.blocks) usage.set(keyOf(block.name), { references: 0, usedIn: [] });
+  for (const entity of document.entities) {
+    if (entity.type === "INSERT") {
+      const entry = usage.get(keyOf(entity.block.name));
+      if (entry !== undefined) entry.references++;
+    }
+  }
+  for (const block of document.blocks) {
+    const inner = new Set<string>();
+    for (const entity of block.entities) if (entity.type === "INSERT") inner.add(keyOf(entity.block.name));
+    for (const key of inner) usage.get(key)?.usedIn.push(block.name);
+  }
+  return usage;
+}
+
+/** 選んだ図形を、描画順に並べる(存在しないものは除く) */
+function inDrawingOrder(document: CadDocument, ids: readonly EntityId[]): Array<{ entity: CadEntity; index: number }> {
+  return [...new Set(ids)]
+    .map((id) => ({ entity: getEntity(document, id), index: indexOfEntity(document, id) }))
+    .filter((item): item is { entity: CadEntity; index: number } => item.entity !== undefined)
+    .sort((a, b) => a.index - b.index);
+}
+
+function insertEntity(id: EntityId, block: CadBlock, position: Point2D, scale: number, rotation: number, style: InsertStyle): CadInsert {
+  return {
+    id,
+    type: "INSERT",
+    layer: style.layer,
+    color: style.color,
+    ...(style.lineDash === undefined ? {} : { lineDash: style.lineDash }),
+    ...(style.lineWeight === undefined ? {} : { lineWeight: style.lineWeight }),
+    ...(style.byLayer === undefined ? {} : { byLayer: style.byLayer }),
+    block,
+    position: { x: position.x, y: position.y },
+    rotation,
+    scale,
+  };
+}
+
+export type CreateBlockInput = {
+  name: string;
+  basePoint: Point2D;
+  /** 分類(空・null なら、分類なし) */
+  category: string | null;
+  /** true なら、同じ名前の定義を、選んだ図形で置き換える(再定義)。false で、同じ名前があれば断る */
+  redefine: boolean;
+  style: InsertStyle;
+};
+
+/**
+ * 選んだ図形(編集できるもの)で、ブロックを作り、元の図形を、その参照(基準点の位置・倍率1・回転0)に置き換える。
+ * 参照は、選んだ図形のうち、いちばん前面の図形の位置に置く。redefine なら、同じ名前の定義を置き換え、その名前の参照をすべて変える。
+ */
+export function createBlock(session: DocumentSession, editability: Editability, ids: readonly EntityId[], input: CreateBlockInput): EditOutcome {
+  const document = session.document;
+  if (!Number.isFinite(input.basePoint.x) || !Number.isFinite(input.basePoint.y)) return fail("ブロックを作れませんでした: 基準点が正しくありません");
+  const existing = getBlock(document, input.name.trim());
+  if (existing !== undefined && !input.redefine) return fail(`ブロックを作れませんでした: ブロック「${existing.name}」は、すでにあります`);
+  const name = existing !== undefined ? { ok: true as const, value: existing.name } : validateBlockName(input.name, document.blocks);
+  if (!name.ok) return fail(`ブロックを作れませんでした: ${name.error}`);
+  const category = validateBlockCategory(input.category ?? "");
+  if (!category.ok) return fail(`ブロックを作れませんでした: ${category.error}`);
+  const targets = resolveEditTargets(editability, ids);
+  const members = inDrawingOrder(document, targets.editable);
+  if (members.length === 0) return fail(`ブロックを作れませんでした: 編集できる図形が選ばれていません${targets.reason === null ? "" : `(${targets.reason})`}`);
+  const contents = members.map((member) => plain(member.entity));
+  if (existing !== undefined && blockUses(contents, existing.name)) return fail(`ブロックを作れませんでした: 選んだ図形に、ブロック「${existing.name}」自身の参照が含まれています`);
+  const tooMany = tooManyLeaves(contents);
+  if (tooMany !== null) return fail(`ブロックを作れませんでした: ${tooMany}`);
+  const block: CadBlock = {
+    name: name.value,
+    ...(category.value === null ? {} : { category: category.value }),
+    basePoint: { x: input.basePoint.x, y: input.basePoint.y },
+    entities: contents,
+  };
+  const removes: Change[] = [];
+  for (let k = members.length - 1; k >= 0; k--) removes.push({ kind: "remove", entity: members[k].entity, index: members[k].index });
+  const id = session.allocateEntityId();
+  let blockChanges: Change[];
+  let repoint: (entity: CadEntity) => CadEntity = (entity) => entity;
+  let target = block;
+  if (existing === undefined) {
+    blockChanges = [{ kind: "blockAdd", block, index: document.blocks.length }];
+  } else {
+    const cascade = cascadeBlocks(document, new Map([[keyOf(existing.name), block]]));
+    blockChanges = cascade.changes;
+    repoint = cascade.repoint;
+    target = cascade.updated.get(keyOf(existing.name)) ?? block;
+  }
+  const insert = insertEntity(id, target, input.basePoint, 1, 0, input.style);
+  const at = members[members.length - 1].index - (members.length - 1);
+  const removed = new Set(members.map((member) => member.entity.id));
+  // 再定義: 残っている参照(選ばなかった参照)を、新しい定義へ向け直す。置き換えの位置は、削除と参照の追加のあとの並びで数える
+  const repoints: Change[] = [];
+  if (existing !== undefined) {
+    const after: CadEntity[] = document.entities.filter((entity) => !removed.has(entity.id));
+    after.splice(at, 0, insert);
+    for (let i = 0; i < after.length; i++) {
+      const before = after[i];
+      if (before === insert) continue;
+      const next = repoint(before);
+      if (next !== before) repoints.push({ kind: "replace", before, after: next, index: i });
+    }
+  }
+  const verb = existing === undefined ? "作成" : "再定義";
+  const outcome = session.apply({ label: `ブロック「${block.name}」を${verb}`, changes: [...removes, { kind: "add", entity: insert, index: at }, ...blockChanges, ...repoints] });
+  if (!outcome.ok) return fail(`ブロックを作れませんでした: ${outcome.error}`);
+  const skipped = targets.skipped > 0 ? `(編集できない図形 ${targets.skipped} 個は除きました)` : "";
+  const others = repoints.filter((change) => change.kind === "replace" && change.after.type === "INSERT").length;
+  const note = existing !== undefined && others > 0 ? `。ほかの参照 ${others} 個も、新しい定義で描きます` : "";
+  return { ok: true, message: `ブロック「${block.name}」を${verb}しました(${members.length} 個の図形)${skipped}${note}` };
+}
+
+/** ブロックの参照を、図面に置く(現在のレイヤー・描画順の末尾) */
+export function insertBlock(session: DocumentSession, name: string, position: Point2D, scale: number, rotation: number, style: InsertStyle): EditOutcome {
+  const block = getBlock(session.document, name.trim());
+  if (block === undefined) return fail(`ブロック「${name.trim()}」がありません`);
+  if (!Number.isFinite(position.x) || !Number.isFinite(position.y)) return fail("挿入できませんでした: 挿入点が正しくありません");
+  const checkedScale = validateInsertScale(scale);
+  if (!checkedScale.ok) return fail(`挿入できませんでした: ${checkedScale.error}`);
+  if (!Number.isFinite(rotation)) return fail("挿入できませんでした: 回転角が正しくありません");
+  const insert = insertEntity(session.allocateEntityId(), block, position, checkedScale.value, rotation, style);
+  const outcome = session.apply({ label: `ブロック「${block.name}」を挿入`, changes: [{ kind: "add", entity: insert, index: session.document.entities.length }] });
+  if (!outcome.ok) return fail(`挿入できませんでした: ${outcome.error}`);
+  return { ok: true, message: `ブロック「${block.name}」を挿入しました` };
+}
+
+/**
+ * 参照の中身を、図面の座標へ写した、新しい図形(1段だけ。入れ子の参照は、参照のまま)。
+ * レイヤー "0" の中身は、参照のレイヤー・色などを受け継ぐ(見た目が変わらない)。寸法の関連付けは外す。
+ * 取り込んだ図形から作った中身は、元データとの対応(sourceRecord)に、参照の変換を合成して引き継ぐ(複写と同じ)。
+ */
+function explodedChildren(insert: CadInsert): CadEntity[] {
+  const matrix = insertMatrix(insert);
+  return insert.block.entities.map((child) => inheritFromInsert(plain(movedEntity(child, matrix)), insert));
+}
+
+/** 選んだ参照(編集できるもの)を、中身の図形に分解する(参照の位置に、中身の順で入れる)。参照でない図形は、除く */
+export function explodeInserts(session: DocumentSession, editability: Editability, ids: readonly EntityId[]): EditOutcome {
+  const document = session.document;
+  const targets = resolveEditTargets(editability, ids);
+  const inserts = inDrawingOrder(document, targets.editable).filter((item): item is { entity: CadInsert; index: number } => item.entity.type === "INSERT");
+  if (inserts.length === 0) return fail(`分解できるブロックの参照がありません${targets.reason === null ? "" : `(${targets.reason})`}`);
+  // まず、全部の形を作る(写せない中身があれば、ID を払い出す前に断る)
+  let shaped: CadEntity[][];
+  try {
+    shaped = inserts.map((item) => explodedChildren(item.entity));
+  } catch (error) {
+    return fail(`分解できませんでした: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  const removes: Change[] = [];
+  for (let k = inserts.length - 1; k >= 0; k--) removes.push({ kind: "remove", entity: inserts[k].entity, index: inserts[k].index });
+  const adds: Change[] = [];
+  let added = 0;
+  inserts.forEach((item, k) => {
+    // 参照を取り除いたあとの並びでの、参照の位置(前にある参照の分だけ前へずれる)に、それまでに入れた中身の分を足す
+    let at = item.index - k + added;
+    for (const child of shaped[k]) {
+      adds.push({ kind: "add", entity: { ...child, id: session.allocateEntityId() } as CadEntity, index: at++ });
+      added++;
+    }
+  });
+  const outcome = session.apply({ label: `ブロックの参照を分解(${inserts.length}個)`, changes: [...removes, ...adds] });
+  if (!outcome.ok) return fail(`分解できませんでした: ${outcome.error}`);
+  const skipped = targets.editable.length - inserts.length;
+  return { ok: true, message: `ブロックの参照 ${inserts.length} 個を分解しました(${added} 個の図形)${skipped > 0 ? `(参照でない図形 ${skipped} 個は除きました)` : ""}` };
+}
+
+/**
+ * 選んだ参照(編集できるもの)を、元の定義から独立させる: 定義の写しを、新しい名前(元の名前_1 など)で作り、選んだ参照をそちらへ向ける。
+ * 同じ定義の参照をいくつか選んだときは、それらで1つの写しを共有する。元の定義を直しても、独立させた参照は変わらない。
+ */
+export function makeIndependent(session: DocumentSession, editability: Editability, ids: readonly EntityId[]): EditOutcome {
+  const document = session.document;
+  const targets = resolveEditTargets(editability, ids);
+  const inserts = inDrawingOrder(document, targets.editable).filter((item): item is { entity: CadInsert; index: number } => item.entity.type === "INSERT");
+  if (inserts.length === 0) return fail(`独立させるブロックの参照がありません${targets.reason === null ? "" : `(${targets.reason})`}`);
+  const taken = new Set(document.blocks.map((block) => keyOf(block.name)));
+  const copies = new Map<string, CadBlock>();
+  const changes: Change[] = [];
+  for (const { entity } of inserts) {
+    const key = keyOf(entity.block.name);
+    if (copies.has(key)) continue;
+    const name = uniqueBlockName(entity.block.name, taken);
+    taken.add(keyOf(name));
+    const copy: CadBlock = { ...entity.block, name };
+    copies.set(key, copy);
+    changes.push({ kind: "blockAdd", block: copy, index: document.blocks.length + copies.size - 1 });
+  }
+  for (const { entity, index } of inserts) changes.push({ kind: "replace", before: entity, after: { ...entity, block: copies.get(keyOf(entity.block.name)) as CadBlock }, index });
+  const outcome = session.apply({ label: `ブロックの参照を独立(${inserts.length}個)`, changes });
+  if (!outcome.ok) return fail(`独立させられませんでした: ${outcome.error}`);
+  const names = [...copies.values()].map((block) => `「${block.name}」`).join("");
+  return { ok: true, message: `ブロックの参照 ${inserts.length} 個を、新しい定義 ${names} に独立させました(元の定義を直しても、変わりません)` };
+}
+
+/** 定義の中身を、entities に置き換える(ブロック編集 BEDIT の保存)。その名前の参照・入れ子は、すべて新しい定義で描く */
+export function redefineBlockContents(session: DocumentSession, name: string, entities: readonly CadEntity[]): EditOutcome {
+  const document = session.document;
+  const block = getBlock(document, name);
+  if (block === undefined) return fail(`ブロック「${name}」がありません(削除された可能性があります)`);
+  if (entities === block.entities) return fail("変更がありません");
+  const contents = entities.map(plain);
+  if (blockUses(contents, block.name)) return fail(`保存できませんでした: ブロック「${block.name}」の中に、ブロック「${block.name}」自身の参照を置くことはできません`);
+  const tooMany = tooManyLeaves(contents);
+  if (tooMany !== null) return fail(`保存できませんでした: ${tooMany}`);
+  const cascade = cascadeBlocks(document, new Map([[keyOf(block.name), { ...block, entities: contents }]]));
+  const repoints = replacesForAll(document, cascade.repoint);
+  const outcome = session.apply({ label: `ブロック「${block.name}」を編集`, changes: [...cascade.changes, ...repoints] });
+  if (!outcome.ok) return fail(`保存できませんでした: ${outcome.error}`);
+  const count = repoints.length;
+  return { ok: true, message: `ブロック「${block.name}」を保存しました(${contents.length} 個の図形${count > 0 ? `。参照 ${count} 個に反映しました` : ""})` };
+}
+
+/** ブロックの名前を変える(参照・入れ子も、新しい名前の定義を指す) */
+export function renameBlock(session: DocumentSession, from: string, to: string): EditOutcome {
+  const document = session.document;
+  const block = getBlock(document, from);
+  if (block === undefined) return fail(`ブロック「${from}」がありません`);
+  const name = validateBlockName(to, document.blocks, block.name);
+  if (!name.ok) return fail(`名前を変えられませんでした: ${name.error}`);
+  if (name.value === block.name) return fail("名前が同じです");
+  const cascade = cascadeBlocks(document, new Map([[keyOf(block.name), { ...block, name: name.value }]]));
+  const outcome = session.apply({ label: `ブロック「${block.name}」を「${name.value}」に名前変更`, changes: [...cascade.changes, ...replacesForAll(document, cascade.repoint)] });
+  if (!outcome.ok) return fail(`名前を変えられませんでした: ${outcome.error}`);
+  return { ok: true, message: `ブロック「${block.name}」を「${name.value}」に変えました` };
+}
+
+/** ブロックの分類を変える(空なら、分類なし) */
+export function setBlockCategory(session: DocumentSession, name: string, categoryText: string): EditOutcome {
+  const document = session.document;
+  const block = getBlock(document, name);
+  if (block === undefined) return fail(`ブロック「${name}」がありません`);
+  const category = validateBlockCategory(categoryText);
+  if (!category.ok) return fail(`分類を変えられませんでした: ${category.error}`);
+  if ((block.category ?? null) === category.value) return fail("分類が同じです");
+  const { category: _old, ...rest } = block;
+  void _old;
+  const next: CadBlock = category.value === null ? rest : { ...rest, category: category.value };
+  const cascade = cascadeBlocks(document, new Map([[keyOf(block.name), next]]));
+  const outcome = session.apply({ label: `ブロック「${block.name}」の分類を変更`, changes: [...cascade.changes, ...replacesForAll(document, cascade.repoint)] });
+  if (!outcome.ok) return fail(`分類を変えられませんでした: ${outcome.error}`);
+  return { ok: true, message: category.value === null ? `ブロック「${block.name}」の分類を外しました` : `ブロック「${block.name}」の分類を「${category.value}」にしました` };
+}
+
+/** 使われていないブロックの定義を削除する(参照がある・ほかの定義の中で使われているものは、断る) */
+export function deleteBlock(session: DocumentSession, name: string): EditOutcome {
+  const document = session.document;
+  const block = getBlock(document, name);
+  if (block === undefined) return fail(`ブロック「${name}」がありません`);
+  const usage = blockUsage(document).get(keyOf(block.name));
+  if (usage !== undefined && usage.references > 0) return fail(`ブロック「${block.name}」は、参照が ${usage.references} 個あるため、削除できません(先に、参照を削除するか、分解してください)`);
+  if (usage !== undefined && usage.usedIn.length > 0) return fail(`ブロック「${block.name}」は、ブロック ${usage.usedIn.map((n) => `「${n}」`).join("")} の中で使われているため、削除できません`);
+  const outcome = session.apply({ label: `ブロック「${block.name}」を削除`, changes: [{ kind: "blockRemove", block, index: document.blocks.indexOf(block) }] });
+  if (!outcome.ok) return fail(`削除できませんでした: ${outcome.error}`);
+  return { ok: true, message: `ブロック「${block.name}」を削除しました` };
+}
+
+/** 参照の中身(1段)。BEDIT などで使う */
+export { expandInsert };

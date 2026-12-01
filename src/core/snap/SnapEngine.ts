@@ -2,6 +2,7 @@ import { distance, normalizeArcSpan, pointOnArc, pointOnEllipse } from "../geome
 import { getEntitySegments } from "../geometry/entityGeometry";
 import type { CadEntity, Point2D } from "../../types/cad";
 import type { SpatialIndex } from "../spatial/SpatialIndex";
+import { flattenVisibleEntities } from "../block/blockGeometry";
 import { collectCenterCandidates, collectQuadrantCandidates } from "./centerQuadrantCandidates";
 import { collectExtensionCandidates } from "./extensionCandidates";
 import { collectIntersectionCandidates } from "./intersectionCandidates";
@@ -22,6 +23,8 @@ function isFullSweep(span: number): boolean {
 /** CIRCLE/TEXT、および全周のELLIPSEには自然な「端点」概念がないため候補を出さない。ARC/部分ELLIPSEは始点/終点の厳密座標を2点返す */
 function endpointsOf(entity: CadEntity): Point2D[] {
   if (entity.type === "LINE") return [entity.start, entity.end];
+  // ブロックの参照は、吸着の前に中身へ展開する(ここには来ない)
+  if (entity.type === "INSERT") return [];
   if (entity.type === "POINT") return [entity.position]; // 点そのものが「節点」スナップの対象
   if (entity.type === "CIRCLE" || entity.type === "TEXT" || entity.type === "DIMENSION") return [];
   // SPLINEは近似点列の中間点を端点として拾わず、開いている場合のみ両端を返す
@@ -130,6 +133,16 @@ export type SnapOptions = {
   extensionAcquireWorld?: number;
 };
 
+/** ブロックの参照の挿入点(挿入基点の吸着。Phase 20)。参照は、展開前の一覧(insertEntities)から探す */
+function collectInsertionCandidates({ insertEntities, visibleLayerNames, worldPoint, toleranceWorld }: GeneratorContext): SnapCandidate[] {
+  const results: SnapCandidate[] = [];
+  for (const entity of insertEntities) {
+    if (entity.type !== "INSERT" || !visibleLayerNames.has(entity.layer)) continue;
+    if (distance(entity.position, worldPoint) <= toleranceWorld) results.push({ point: entity.position, type: "insertion" });
+  }
+  return results;
+}
+
 type NamedGenerator = { type: SnapType; generate: (context: GeneratorContext) => SnapCandidate[] };
 
 /**
@@ -137,6 +150,7 @@ type NamedGenerator = { type: SnapType; generate: (context: GeneratorContext) =>
  * これまでの3種類(端点・中点・交点)の順は変えない(同じ距離のときの結果を変えないため)。新しい種類は、その前に置く。
  */
 const GENERATORS: readonly NamedGenerator[] = [
+  { type: "insertion", generate: collectInsertionCandidates },
   { type: "extension", generate: collectExtensionCandidates },
   { type: "tangent", generate: collectTangentCandidates },
   { type: "perpendicular", generate: collectPerpendicularCandidates },
@@ -215,7 +229,8 @@ function centerEntitiesFor(
   toleranceWorld: number,
 ): readonly CadEntity[] {
   if (!index || nearbyIds === null) return entities;
-  const ids = nearbyIds.filter((i) => entities[i].type === "CIRCLE");
+  // 円と、ブロックの参照(中の円・円弧は、参照の範囲の中にある。中身への展開は、呼び出し側が行う)
+  const ids = nearbyIds.filter((i) => entities[i].type === "CIRCLE" || entities[i].type === "INSERT");
   ids.push(
     ...centerOwnerIdsNear(
       entities,
@@ -274,14 +289,16 @@ export function findSnapPoint(
   const objectTypesEnabled = GENERATORS.some((g) => enabled.has(g.type));
   if (objectTypesEnabled) {
     const wantsCenter = enabled.has("center");
+    // ブロックの参照は、中身(入れ子を含む)へ展開してから調べる(中身の端点・中点などへ吸着する)。非表示のレイヤーの参照は、描かないので、中身ごと除く
     const context: GeneratorContext = {
-      entities: nearbyEntities,
+      entities: flattenVisibleEntities(nearbyEntities, visibleLayerNames),
+      insertEntities: nearbyEntities,
       visibleLayerNames,
       worldPoint,
       toleranceWorld,
       fromPoint: options.fromPoint ?? null,
-      centerEntities: wantsCenter ? centerEntitiesFor(entities, index, nearbyIds, worldPoint, toleranceWorld) : [],
-      extensionEntities: acquire > 0 ? queryEntities(acquire) : [],
+      centerEntities: wantsCenter ? flattenVisibleEntities(centerEntitiesFor(entities, index, nearbyIds, worldPoint, toleranceWorld), visibleLayerNames) : [],
+      extensionEntities: acquire > 0 ? flattenVisibleEntities(queryEntities(acquire), visibleLayerNames) : [],
       extensionAcquireWorld: acquire,
     };
     let bestDistance = toleranceWorld;
@@ -298,7 +315,7 @@ export function findSnapPoint(
   }
 
   // 端点などが無いときだけ、近くの線の上の最も近い点へ吸い付く(端点などが常に優先)
-  if (!best && nearestTolerance > 0) best = findNearestOnLine(nearbyEntities, visibleLayerNames, worldPoint, nearestTolerance);
+  if (!best && nearestTolerance > 0) best = findNearestOnLine(flattenVisibleEntities(nearbyEntities, visibleLayerNames), visibleLayerNames, worldPoint, nearestTolerance);
 
   // それも無いときだけ、格子点へ吸い付く(許容距離は無く、いちばん近い格子点)
   if (!best && enabled.has("grid") && options.gridSpacing !== undefined) {

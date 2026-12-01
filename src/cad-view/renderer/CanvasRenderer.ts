@@ -1,4 +1,4 @@
-import type { CadDimension, CadEntity, CadPoint, CadPointStyle, CadText, LineDash, Measurement, Point2D } from "../../types/cad";
+import type { CadDimension, CadEntity, CadInsert, CadPoint, CadPointStyle, CadText, LineDash, Measurement, Point2D } from "../../types/cad";
 import { dimensionTextEntity, layoutDimension } from "../../core/dimension/dimensionGeometry";
 import type { DimensionLayout } from "../../core/dimension/dimensionGeometry";
 import { computeMeasurementDistances } from "../../core/measurement/Measurement";
@@ -14,6 +14,7 @@ import { drawTracking } from "./trackingRender";
 import { layoutTextLines, TEXT_LINE_HEIGHT_FACTOR } from "../../core/text/textLayout";
 import { cssFontFamily } from "../../core/text/textStyle";
 import { BOUNDS_STRIDE } from "../../core/spatial/entityBounds";
+import { visibleLeaves } from "../../core/block/blockGeometry";
 
 const LINE_WIDTH_PX = 1;
 const HIGHLIGHT_LINE_WIDTH_PX = 2.5;
@@ -40,8 +41,11 @@ const DOT_LENGTH_PX = 1;
 
 type StrokeBatch = { color: string; screenDash: number[] | null; widthPx: number; path: Path2D };
 
+/** 描くときの図形(ブロックの参照は、中身へ展開してから描くので、ここには来ない) */
+type DrawnEntity = Exclude<CadEntity, CadInsert>;
+
 /** 図形の線幅(px)。太線の指定が無ければ標準の1px */
-function strokeWidthOf(entity: Exclude<CadEntity, CadText | CadDimension>): number {
+function strokeWidthOf(entity: Exclude<DrawnEntity, CadText | CadDimension>): number {
   return entity.lineWeight === undefined ? LINE_WIDTH_PX : lineWeightToScreenWidthPx(entity.lineWeight);
 }
 
@@ -163,7 +167,7 @@ function appendPointMarker(strokePath: Path2D, fillPath: Path2D, x: number, y: n
 }
 
 /** 図形1つ分のパスをpath(CanvasRenderingContext2DまたはPath2D)へ追加する */
-function appendEntity(path: CanvasPath, entity: Exclude<CadEntity, CadText | CadDimension>, k: number, ox: number, oy: number): void {
+function appendEntity(path: CanvasPath, entity: Exclude<DrawnEntity, CadText | CadDimension>, k: number, ox: number, oy: number): void {
   switch (entity.type) {
     case "LINE":
       path.moveTo(entity.start.x * k + ox, oy - entity.start.y * k);
@@ -201,7 +205,7 @@ function appendEntity(path: CanvasPath, entity: Exclude<CadEntity, CadText | Cad
 }
 
 /** 選択ハイライトなど、図形を個別にctxへ描くためのパス作成 */
-function traceEntityPath(ctx: CanvasRenderingContext2D, camera: Camera, entity: Exclude<CadEntity, CadText | CadDimension>): void {
+function traceEntityPath(ctx: CanvasRenderingContext2D, camera: Camera, entity: Exclude<DrawnEntity, CadText | CadDimension>): void {
   ctx.beginPath();
   appendEntity(ctx, entity, camera.scale, camera.offsetX, camera.offsetY);
 }
@@ -548,39 +552,47 @@ export class CanvasRenderer implements Renderer {
     const texts: CadText[] = [];
     const dimensions: CadDimension[] = [];
     const points: CadPoint[] = [];
-    const selectedEntities: CadEntity[] = [];
+    const selectedEntities: DrawnEntity[] = [];
     const pointStyle = model.pointStyle ?? DEFAULT_POINT_STYLE;
 
-    for (let n = 0; n < candidateCount; n++) {
-      const i = candidateIndices ? candidateIndices[n] : n;
-      const original = entities[i];
-      if (!visibleLayerNames.has(original.layer)) continue;
+    const isLocked = (layer: string): boolean => lockedLayerNames !== undefined && lockedLayerNames.size > 0 && lockedLayerNames.has(layer);
+    /**
+     * 図形1つを、描く種類ごとに振り分ける。boundsAt は、範囲の配列での位置(小さすぎる図形を省く判定に使う。ブロックの中身は -1 = 省かない)。
+     * ブロックの参照は、中身(入れ子を含む。非表示のレイヤーの入れ子の参照は、中身ごと除く)へ展開して振り分ける。参照を選んでいれば、中身をすべてハイライトする。参照のレイヤーがロックなら、中身をすべて薄く描く。
+     */
+    const place = (original: CadEntity, boundsAt: number, selected: boolean, faded: boolean): void => {
+      if (!visibleLayerNames.has(original.layer)) return;
+      if (original.type === "INSERT") {
+        const fadeChildren = faded || isLocked(original.layer);
+        for (const leaf of visibleLeaves(original, visibleLayerNames)) place(leaf, -1, selected, fadeChildren);
+        return;
+      }
       // ロックされたレイヤーの図形は、薄い色で描く(色を変えた写しを使う。図面のデータは変えない)
-      const entity = lockedLayerNames !== undefined && lockedLayerNames.size > 0 && lockedLayerNames.has(original.layer) ? fadedCopy(original) : original;
-      if (hasSelection && selectedEntityIds.has(entity.id)) {
+      const entity = (faded || isLocked(original.layer) ? fadedCopy(original) : original) as DrawnEntity;
+      if (selected) {
         selectedEntities.push(entity);
-        continue;
+        return;
       }
 
       // 点は大きさを持たないので、小さい図形を省く判定の前に別扱いにする
       if (entity.type === "POINT") {
         points.push(entity);
-        continue;
+        return;
       }
 
-      const o = i * BOUNDS_STRIDE;
-      if (entityBounds[o + 2] - entityBounds[o] < minWorldSize && entityBounds[o + 3] - entityBounds[o + 1] < minWorldSize) {
-        continue;
+      if (boundsAt >= 0) {
+        const o = boundsAt * BOUNDS_STRIDE;
+        if (entityBounds[o + 2] - entityBounds[o] < minWorldSize && entityBounds[o + 3] - entityBounds[o + 1] < minWorldSize) return;
       }
 
       if (entity.type === "TEXT") {
         texts.push(entity);
-        continue;
+        return;
       }
       // 寸法は、通常の図形・文字より上に描く(別にためておく)
       if (entity.type === "DIMENSION") {
         dimensions.push(entity);
-        continue;
+        return;
       }
       let batchKey = entity.color;
       let screenDash: number[] | null = null;
@@ -598,6 +610,12 @@ export class CanvasRenderer implements Renderer {
         batches.set(batchKey, batch);
       }
       appendEntity(batch.path, entity, k, camera.offsetX, camera.offsetY);
+    };
+
+    for (let n = 0; n < candidateCount; n++) {
+      const i = candidateIndices ? candidateIndices[n] : n;
+      const original = entities[i];
+      place(original, i, hasSelection && selectedEntityIds.has(original.id), false);
     }
 
     // 重なったときの上下関係が、拡大縮小や索引の使用有無で入れ替わらないよう、キーの順に固定して描く

@@ -21,7 +21,7 @@ export type SnapSettings = {
 export const MIN_GRID_SPACING = 0.001;
 export const MAX_GRID_SPACING = 1_000_000;
 
-/** 初期設定: 既存の4種類(端点・中点・交点・最近点)と、中心・四半円点が有効。垂線・接線・延長は、必要なときにオンにする */
+/** 初期設定: 既存の4種類(端点・中点・交点・最近点)と、中心・四半円点・挿入基点(ブロックの参照の挿入点。Phase 20)が有効。垂線・接線・延長は、必要なときにオンにする */
 export const DEFAULT_SNAP_SETTINGS: SnapSettings = {
   objectSnap: true,
   types: {
@@ -34,6 +34,7 @@ export const DEFAULT_SNAP_SETTINGS: SnapSettings = {
     tangent: false,
     nearest: true,
     extension: false,
+    insertion: true,
   },
   gridDisplay: false,
   gridSnap: false,

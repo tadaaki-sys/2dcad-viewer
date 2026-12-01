@@ -37,6 +37,9 @@ function start(selection: string[], overrides: Partial<AppEditing> = {}) {
 takePendingGrip: NO_EDITING.takePendingGrip,
 createGripPreview: NO_EDITING.createGripPreview,
 groupNameOf: NO_EDITING.groupNameOf,
+blockNames: NO_EDITING.blockNames,
+blockNameOf: NO_EDITING.blockNameOf,
+createBlockPreview: NO_EDITING.createBlockPreview,
     ...overrides,
   };
   const context = makeContext({ editing });
@@ -339,6 +342,9 @@ describe("a large selection", () => {
 takePendingGrip: NO_EDITING.takePendingGrip,
 createGripPreview: NO_EDITING.createGripPreview,
 groupNameOf: NO_EDITING.groupNameOf,
+blockNames: NO_EDITING.blockNames,
+blockNameOf: NO_EDITING.blockNameOf,
+createBlockPreview: NO_EDITING.createBlockPreview,
     };
     const session = createAppCommandSession(() => makeContext({ editing }));
     session.submitText("move");

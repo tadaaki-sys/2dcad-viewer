@@ -6,7 +6,7 @@
 import type { CadDocument } from "../model/document";
 import { getEntity, indexOfEntity } from "../model/document";
 import type { EntityId } from "../model/ids";
-import type { CadEntity, CadGroup, CadLayer } from "../../types/cad";
+import type { CadBlock, CadEntity, CadGroup, CadLayer } from "../../types/cad";
 
 /**
  * 図形の変更1つ。位置(index)は、「その変更を適用する直前の、描画順の配列」での位置。
@@ -45,7 +45,13 @@ export type LayerChange =
   /** index の位置のグループ(group)を削除する。group は、削除前のグループそのもの */
   | { kind: "groupRemove"; group: CadGroup; index: number }
   /** index の位置のグループ(before)を、after に置き換える(名前・図形の一覧) */
-  | { kind: "groupReplace"; before: CadGroup; after: CadGroup; index: number };
+  | { kind: "groupReplace"; before: CadGroup; after: CadGroup; index: number }
+  /** ブロックの定義を、ブロック表の index の位置に足す(Phase 20) */
+  | { kind: "blockAdd"; block: CadBlock; index: number }
+  /** index の位置の定義(block。同じオブジェクト)を削除する */
+  | { kind: "blockRemove"; block: CadBlock; index: number }
+  /** index の位置の定義(before。同じオブジェクト)を、after に置き換える(定義の直し・名前の変更。参照の向け直しは、同じ変更の中の図形の置き換えで行う) */
+  | { kind: "blockReplace"; before: CadBlock; after: CadBlock; index: number };
 
 export type Change = EntityChange | LayerChange;
 
@@ -93,6 +99,15 @@ export function invertChangeSet(changeSet: ChangeSet): ChangeSet {
         break;
       case "groupReplace":
         inverted.push({ kind: "groupReplace", before: change.after, after: change.before, index: change.index });
+        break;
+      case "blockAdd":
+        inverted.push({ kind: "blockRemove", block: change.block, index: change.index });
+        break;
+      case "blockRemove":
+        inverted.push({ kind: "blockAdd", block: change.block, index: change.index });
+        break;
+      case "blockReplace":
+        inverted.push({ kind: "blockReplace", before: change.after, after: change.before, index: change.index });
         break;
     }
   }

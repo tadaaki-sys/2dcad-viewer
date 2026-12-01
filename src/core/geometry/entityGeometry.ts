@@ -2,6 +2,7 @@ import { isAngleInSweep, normalizeArcSpan, pointOnArc, pointOnEllipse, pointToSe
 import { dimensionArcPoints, dimensionDefiningPoints, dimensionLineSegments, dimensionTextEntity, layoutDimension } from "../dimension/dimensionGeometry";
 import type { DimensionLayout } from "../dimension/dimensionGeometry";
 import { measureTextBlock } from "../text/textLayout";
+import { flattenInsert } from "../block/blockGeometry";
 import type { CadDimension, CadEntity, CadText, Point2D } from "../../types/cad";
 
 // 選択のヒットテストやWindow/Crossing判定用の固定分割数(描画時の解像度とは別、ズームに依存しない)
@@ -124,6 +125,11 @@ function tessellateEllipse(
  */
 export function getEntityPoints(entity: CadEntity): Point2D[] {
   if (entity.type === "LINE") return [entity.start, entity.end];
+  // ブロックの参照は、中身(入れ子を含む)の点をまとめたもの。中身が無ければ、挿入点
+  if (entity.type === "INSERT") {
+    const leaves = flattenInsert(entity);
+    return leaves.length === 0 ? [entity.position] : leaves.flatMap(getEntityPoints);
+  }
   if (entity.type === "CIRCLE") return tessellateArc(entity.center, entity.radius, 0, Math.PI * 2);
   if (entity.type === "ARC") {
     const span = normalizeArcSpan(entity.startAngle, entity.endAngle);
@@ -143,6 +149,7 @@ export function getEntityPoints(entity: CadEntity): Point2D[] {
 /** Entityを構成する線分の一覧を返す(閉じたPOLYLINE/LWPOLYLINEは閉じる線分も含む。CIRCLE/TEXTはテッセレーション・バウンディングボックスにより自然に閉じる) */
 export function getEntitySegments(entity: CadEntity): Array<[Point2D, Point2D]> {
   if (entity.type === "DIMENSION") return getDimensionSegments(entity);
+  if (entity.type === "INSERT") return flattenInsert(entity).flatMap(getEntitySegments);
   const points = getEntityPoints(entity);
   const segments: Array<[Point2D, Point2D]> = [];
   for (let i = 0; i < points.length - 1; i++) {

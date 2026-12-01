@@ -3,9 +3,9 @@ import { DEFAULT_SNAP_SETTINGS, enabledSnapTypes, isValidGridSpacing, normalizeS
 import { OBJECT_SNAP_TYPES } from "./snapTypes";
 
 describe("default settings", () => {
-  it("the four existing types plus center and quadrant are on; perpendicular, tangent and extension are off; grid is off", () => {
+  it("the four existing types plus center, quadrant and insertion (Phase 20) are on; perpendicular, tangent and extension are off; grid is off", () => {
     const enabled = enabledSnapTypes(DEFAULT_SNAP_SETTINGS);
-    expect([...enabled].sort()).toEqual(["center", "endpoint", "intersection", "midpoint", "nearest", "quadrant"]);
+    expect([...enabled].sort()).toEqual(["center", "endpoint", "insertion", "intersection", "midpoint", "nearest", "quadrant"]);
     expect(DEFAULT_SNAP_SETTINGS.gridDisplay).toBe(false);
     expect(DEFAULT_SNAP_SETTINGS.gridSnap).toBe(false);
     expect(DEFAULT_SNAP_SETTINGS.gridSpacing).toBe(10);

@@ -25,6 +25,9 @@ import { editLayer, moveToLayer, renameLayer, setLayerLocked, setLineTypeScale }
 import { addVertexAt, deleteVertexAt, moveGrip, setGeometryProperty, setPolylinesClosed } from "../app/document/gripEditing";
 import { setStyleProperty } from "../app/document/propertyEditing";
 import { createGroup } from "../app/document/grouping";
+import { createBlock, explodeInserts, insertBlock, redefineBlockContents } from "../app/document/blocks";
+import { renderModelFromDocument } from "../app/document/renderModel";
+import { flattenInsert } from "../core/block/blockGeometry";
 import { reorderEntities, textToFront } from "../app/document/reorder";
 import { withLockedLayers } from "../app/document/editability";
 import { expandSelectionChange } from "../core/group/groups";
@@ -800,5 +803,64 @@ describe.skipIf(!REAL_ENABLED || manifest.length === 0)("edit timings on real dr
       fs.mkdirSync(path.join(REGRESSION_DIR, "perf"), { recursive: true });
       fs.writeFileSync(path.join(REGRESSION_DIR, "perf", `${entry.name}.groups.json`), JSON.stringify(result, null, 2) + "\n", "utf8");
       console.log(`[groups perf] ${entry.name}`, JSON.stringify(result));
+    }, 900_000);
+
+    it(`${entry.name}: blocks (create from real figures, 500 inserts, redefine, explode), then Undo (time recorded; the round trip is asserted)`, async () => {
+      const { model } = await loadDrawing(entry.path);
+      const session = new DocumentSession(documentFromCadModel(model), 5_000);
+      const original = session.document.entities;
+      const count = original.length;
+      if (count < 10) return;
+      const restored = (): boolean => {
+        const now = session.document.entities;
+        if (now.length !== count) return false;
+        for (let i = 0; i < count; i++) if (now[i] !== original[i]) return false;
+        return session.document.blocks.length === 0;
+      };
+      const style = { layer: original[0].layer, color: "#00ff00" };
+      const result: Record<string, number | object> = { entityCount: count };
+
+      // 1) 実際の図形(散らばった最大200個)で、ブロックを作る(元の図形は、参照になる)
+      const members = original.filter((_, i) => i % Math.max(1, Math.floor(count / 200)) === 0).slice(0, 200).map((e) => e.id);
+      const created = time(() => createBlock(session, ALL_EDITABLE, members, { name: "REAL", basePoint: { x: 0, y: 0 }, category: null, redefine: false, style }));
+      expect(created.value.ok).toBe(true);
+      expect(session.document.entities.length).toBe(count - members.length + 1);
+      result.blockMembers = members.length;
+      result.createBlockMs = round(created.ms);
+
+      // 2) 参照を 500 個置く(1個 = Undo の1段階)。描画用モデル(範囲の計算・中身の展開)の時間も記録する
+      const inserted = time(() => {
+        for (let k = 0; k < 500; k++) expect(insertBlock(session, "REAL", { x: (k % 25) * 1000, y: Math.floor(k / 25) * 1000 }, 1, (k % 4) * (Math.PI / 2), style).ok).toBe(true);
+      });
+      result.insert500Ms = round(inserted.ms);
+      const rendered = time(() => renderModelFromDocument(session.document));
+      result.renderModelWith500InsertsMs = round(rendered.ms);
+      const leaves = session.document.entities.reduce((sum, e) => sum + (e.type === "INSERT" ? flattenInsert(e).length : 0), 0);
+      result.expandedFigures = leaves;
+      const hit = time(() => findEntitiesNearPoint(session.document.entities, new Set(session.document.layers.map((l) => l.name)), { x: 12_000, y: 9_000 }, 50));
+      result.hitTestMs = round(hit.ms);
+
+      // 3) 定義を直す(中身を半分に)。501 個の参照が、すべて新しい定義を指す
+      const block = session.document.blocks[0];
+      const redefined = time(() => redefineBlockContents(session, "REAL", block.entities.slice(0, Math.ceil(block.entities.length / 2))));
+      expect(redefined.value.ok).toBe(true);
+      const table = session.document.blocks[0];
+      expect(session.document.entities.every((e) => e.type !== "INSERT" || e.block === table)).toBe(true);
+      result.redefineMs = round(redefined.ms);
+
+      // 4) 参照を 50 個分解する
+      const someInserts = session.document.entities.filter((e) => e.type === "INSERT").slice(0, 50).map((e) => e.id);
+      const exploded = time(() => explodeInserts(session, ALL_EDITABLE, someInserts));
+      expect(exploded.value.ok).toBe(true);
+      result.explode50Ms = round(exploded.ms);
+
+      const undone = time(() => {
+        while (session.canUndo) expect(session.undo().type).toBe("done");
+      });
+      result.undoAllMs = round(undone.ms);
+      expect(restored()).toBe(true);
+      fs.mkdirSync(path.join(REGRESSION_DIR, "perf"), { recursive: true });
+      fs.writeFileSync(path.join(REGRESSION_DIR, "perf", `${entry.name}.blocks.json`), JSON.stringify(result, null, 2) + "\n", "utf8");
+      console.log(`[blocks perf] ${entry.name}`, JSON.stringify(result));
     }, 900_000);  }
 });

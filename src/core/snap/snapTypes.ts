@@ -11,6 +11,7 @@ export type SnapType =
   | "tangent"
   | "nearest"
   | "extension"
+  | "insertion"
   | "grid";
 
 export type SnapCandidate = {
@@ -29,6 +30,7 @@ export const OBJECT_SNAP_TYPES: readonly SnapType[] = [
   "tangent",
   "nearest",
   "extension",
+  "insertion",
 ];
 
 export const SNAP_TYPE_LABELS: Record<SnapType, string> = {
@@ -41,5 +43,6 @@ export const SNAP_TYPE_LABELS: Record<SnapType, string> = {
   tangent: "接線",
   nearest: "近接",
   extension: "延長",
+  insertion: "挿入基点",
   grid: "グリッド",
 };

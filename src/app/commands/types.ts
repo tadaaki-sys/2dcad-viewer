@@ -78,7 +78,21 @@ export type AppRequest =
   /** グループの一覧のパネルを開く(GROUPS) */
   | { type: "openGroups" }
   /** グループ単位の選択の、オン・オフ(PICKSTYLE・Ctrl+Shift+A) */
-  | { type: "togglePickStyle" };
+  | { type: "togglePickStyle" }
+  /** 選んだ図形で、ブロックを作る(Phase 20)。redefine なら、同じ名前の定義を置き換える */
+  | { type: "createBlock"; ids: readonly EntityId[]; name: string; category: string | null; basePoint: Point2D; redefine: boolean }
+  /** ブロックの参照を置く(現在のレイヤー) */
+  | { type: "insertBlock"; name: string; position: Point2D; scale: number; rotation: number }
+  /** ブロックの参照を、中身の図形に分解する */
+  | { type: "explodeInserts"; ids: readonly EntityId[] }
+  /** ブロックの参照を、元の定義から独立させる(定義の写しを作って、そちらへ向ける) */
+  | { type: "makeIndependent"; ids: readonly EntityId[] }
+  /** ブロック編集(BEDIT)を始める */
+  | { type: "openBlockEditor"; name: string }
+  /** ブロック編集を終える(save なら、定義を保存して、参照に反映する) */
+  | { type: "closeBlockEditor"; save: boolean }
+  /** ブロックの一覧のパネルを開く */
+  | { type: "openBlocks" };
 
 /** グリップを指したクリック(どの図形の、何番のグリップか。point は、そのグリップの位置) */
 export type GripTarget = { id: EntityId; index: number; point: Point2D }
@@ -153,6 +167,12 @@ export type AppEditing = {
   createOffsetPreview: (id: EntityId) => (distance: number | null, cursor: Point2D) => readonly PreviewShape[];
   /** BREAK の仮表示を作る関数を返す(第2点を渡すと、切断したあとに残る形を返す) */
   createBreakPreview: (id: EntityId, first: Point2D) => (cursor: Point2D) => readonly PreviewShape[];
+  /** 図面のブロックの名前(Phase 20。ブロック表の順) */
+  blockNames: () => readonly string[];
+  /** 図形がブロックの参照なら、そのブロック名。参照でない・見つからないときは null */
+  blockNameOf: (id: EntityId) => string | null;
+  /** ブロックを置いた形の仮表示を作る関数を返す(挿入点・倍率・回転[ラジアン]を渡すと、置いた形を返す)。ブロックが無ければ、空を返す関数 */
+  createBlockPreview: (name: string) => (position: Point2D, scale: number, rotation: number) => readonly PreviewShape[];
 };
 
 /** 編集できない状態(図面が無い・準備中)。初期値と、テストで使う */
@@ -172,6 +192,9 @@ export const NO_EDITING: AppEditing = {
   takePendingGrip: () => null,
   createGripPreview: () => () => [],
   groupNameOf: () => null,
+  blockNames: () => [],
+  blockNameOf: () => null,
+  createBlockPreview: () => () => [],
 };
 
 /** コマンドを始める時点のアプリの状態 */
@@ -190,6 +213,8 @@ export type AppCommandContext = {
   layerTarget: (name: string) => DrawTarget;
   /** 全体の線種尺度(LTSCALE の案内に使う) */
   ltScale: number;
+  /** ブロック編集(BEDIT。Phase 20)の最中なら、編集しているブロック名。そうでなければ null(省略も null) */
+  blockEditing?: string | null;
 };
 
 export type AppCommandDefinition = CommandDefinition<AppRequest, AppCommandContext>;

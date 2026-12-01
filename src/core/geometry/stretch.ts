@@ -147,6 +147,9 @@ export function stretchEntityGeometry(entity: CadEntity, window: StretchWindow, 
       return pointInWindow(entity.position, window) ? wholly() : { kind: "unchanged" };
     case "TEXT":
       return pointInWindow(entity.position, window) ? wholly() : { kind: "unchanged" };
+    case "INSERT":
+      // ブロックの参照は、挿入点が窓の中にあるときだけ、参照ごと動かす(中身は、個別には伸び縮みしない)
+      return pointInWindow(entity.position, window) ? wholly() : { kind: "unchanged" };
     case "DIMENSION": {
       // 定義点(起点・寸法線が通る点など)のうち、窓の中にあるものだけを動かす。全部が窓の中なら、寸法ごと動かす。
       const points = dimensionDefiningPoints(entity);

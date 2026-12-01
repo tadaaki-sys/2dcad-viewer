@@ -1,6 +1,6 @@
 // ドキュメントモデル(編集の正本)。React・DOM・DXFパーサーに依存しない(src/core/boundary.test.ts で確認している)。
 // Phase 1a では、読み取りの関数だけを持つ。変更(追加・削除・移動)は、コマンドとUndoの Phase で足す。
-import type { CadEntity, CadGroup, CadLayer, CadLineType, CadModelStats, CadPointStyle } from "../../types/cad";
+import type { CadBlock, CadEntity, CadGroup, CadLayer, CadLineType, CadModelStats, CadPointStyle } from "../../types/cad";
 import { buildLineTypeTable } from "../style/lineTypes";
 import { newEntityId } from "./ids";
 import type { EntityId } from "./ids";
@@ -26,6 +26,11 @@ export type CadDocument = {
   readonly ltScale: number;
   /** グループ表(Phase 19)。どのグループの ID も、図面にある図形を指す(適用のたびに確かめる) */
   readonly groups: readonly CadGroup[];
+  /**
+   * ブロック表(Phase 20)。名前は、大文字小文字を区別せずに重ならない。図面のどの参照(INSERT)も、ここにある定義そのもの(同じオブジェクト)を指す。
+   * 定義の中の参照(入れ子)も、ここにある定義を指す(適用のたびに確かめる)。
+   */
+  readonly blocks: readonly CadBlock[];
   readonly pointStyle: CadPointStyle;
   /** 取り込み時の統計(未対応の図形の件数など)。新規に作ったドキュメントでは null */
   readonly importStats: CadModelStats | null;
@@ -42,6 +47,8 @@ export type CreateDocumentInput = {
   ltScale?: number;
   /** グループ表。省略すると、グループなし */
   groups?: readonly CadGroup[];
+  /** ブロック表。省略すると、ブロックなし */
+  blocks?: readonly CadBlock[];
   pointStyle?: CadPointStyle;
   importStats?: CadModelStats | null;
 };
@@ -70,6 +77,7 @@ export function createDocument(input: CreateDocumentInput): CadDocument {
     lineTypes: buildLineTypeTable(input.lineTypes),
     ltScale: typeof input.ltScale === "number" && input.ltScale > 0 && Number.isFinite(input.ltScale) ? input.ltScale : 1,
     groups: input.groups ?? [],
+    blocks: input.blocks ?? [],
     pointStyle: input.pointStyle ?? DEFAULT_POINT_STYLE,
     importStats: input.importStats ?? null,
     nextNewId: 0,
@@ -93,6 +101,12 @@ export function getEntity(document: CadDocument, id: EntityId): CadEntity | unde
 /** 図形の描画順での位置。無ければ-1 */
 export function indexOfEntity(document: CadDocument, id: EntityId): number {
   return document.indexById.get(id) ?? -1;
+}
+
+/** 名前(大文字小文字を区別しない)でブロックの定義を引く。無ければ undefined */
+export function getBlock(document: CadDocument, name: string): CadBlock | undefined {
+  const key = name.toUpperCase();
+  return document.blocks.find((block) => block.name.toUpperCase() === key);
 }
 
 export function getLayer(document: CadDocument, name: string): CadLayer | undefined {

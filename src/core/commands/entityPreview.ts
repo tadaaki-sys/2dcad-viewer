@@ -9,6 +9,7 @@ import type { StretchWindow } from "../geometry/stretch";
 import { applyAffine, transformEntityGeometry } from "../geometry/transform";
 import { computeAllEntityBounds } from "../spatial/entityBounds";
 import type { PreviewShape } from "./registry";
+import { flattenInsert } from "../block/blockGeometry";
 
 /** この数を超える図形を選んでいるときは、1つ1つの形ではなく、全体を囲む枠だけを表示する(カーソルを動かすたびの計算を、軽く保つ) */
 export const PREVIEW_ENTITY_LIMIT = 300;
@@ -23,6 +24,8 @@ export const PREVIEW_VERTEX_LIMIT = 20_000;
 function previewWeight(entity: CadEntity): number {
   if (entity.type === "LWPOLYLINE" || entity.type === "POLYLINE") return Math.max(1, entity.vertices.length);
   if (entity.type === "SPLINE") return Math.max(1, entity.points.length);
+  // ブロックの参照は、中身の重さの合計(中身が多い参照は、枠だけを表示する)
+  if (entity.type === "INSERT") return Math.max(1, totalWeight(flattenInsert(entity)));
   return 1;
 }
 
@@ -73,6 +76,8 @@ function shapesOf(moved: CadEntity): PreviewShape[] {
     }
     case "POINT":
       return [];
+    case "INSERT":
+      return flattenInsert(moved).flatMap(shapesOf);
   }
 }
 

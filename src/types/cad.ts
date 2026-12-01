@@ -252,6 +252,40 @@ export type CadPoint = {
   position: Point2D;
 };
 
+/**
+ * ブロックの定義(Phase 20)。entities は、定義の中身の図形(定義を作ったときの座標のまま)。basePoint は、挿入のときに挿入点へ合わせる点。
+ * 中身の ID は、定義の中でだけ重ならない(図面の図形の ID とは別)。中身に、ほかのブロックの参照(INSERT)を含めてよい(入れ子。自分自身を含むものは作らない)。
+ * 定義は、変えない(直すときは、新しい定義のオブジェクトを作り、その名前の参照を、すべて新しい定義に向け直す)。
+ */
+export type CadBlock = {
+  name: string;
+  /** 分類(ライブラリ・一覧での分け方)。無ければ、分類なし */
+  category?: string;
+  basePoint: Point2D;
+  entities: readonly CadEntity[];
+};
+
+/**
+ * ブロックの参照(Phase 20)。定義の中身を、basePoint が position に来るように、鏡像(mirrored のとき、定義の X 軸に対して反転)→ 拡大(scale)→ 回転(rotation)して描く。
+ * block は、図面のブロック表にある、同じ名前の定義そのもの(同じオブジェクト。適用のたびに確かめる)。参照は、定義を指すだけで、中身を写して持たない。
+ * 中身のうち、レイヤー "0" の図形は、参照のレイヤーで描き、その ByLayer の色・線種・線の太さは、参照の色・線種・線の太さを使う(AutoCAD と同じ規則)。
+ */
+export type CadInsert = {
+  id: string;
+  type: "INSERT";
+  layer: string;
+  color: string;
+  lineDash?: LineDash;
+  lineWeight?: number;
+  block: CadBlock;
+  position: Point2D;
+  /** ラジアン、+X軸からCCW方向 */
+  rotation: number;
+  /** 縦横同じ倍率(正の数) */
+  scale: number;
+  mirrored?: boolean;
+};
+
 /** 点の表示設定。modeはDXFの$PDMODE(0=点,1=非表示,2=+,3=×,4=縦線。+32で円、+64で四角を重ねる)、sizeは$PDSIZE */
 export type CadPointStyle = {
   mode: number;
@@ -300,7 +334,7 @@ export type SourceRecord = {
 /** lineTypeScale: 図形ごとの線種尺度(DXF の 48)。1 以外のときだけ持つ。破線が無い(実線の)間も失わないために、破線とは別に持つ */
 export type EntityExtras = { sourceRecord?: SourceRecord; byLayer?: number; lineTypeScale?: number };
 
-export type CadEntity = (CadLine | CadPolyline | CadCircle | CadArc | CadText | CadEllipse | CadSpline | CadPoint | CadDimension) & EntityExtras;
+export type CadEntity = (CadLine | CadPolyline | CadCircle | CadArc | CadText | CadEllipse | CadSpline | CadPoint | CadDimension | CadInsert) & EntityExtras;
 
 export type CadBounds = {
   min: Point2D;

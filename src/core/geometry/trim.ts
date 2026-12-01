@@ -11,6 +11,7 @@ import type { CadArc, CadEntity, CadLine, CadPolyline, Point2D } from "../../typ
 import { getEntitySegments } from "./entityGeometry";
 import { isAngleInArcSweep } from "./curves";
 import { normalizeArcSpan } from "./geometry";
+import { flattenInsert } from "../block/blockGeometry";
 
 const TWO_PI = Math.PI * 2;
 /**
@@ -33,6 +34,8 @@ export type EdgePrimitive =
 /** 図形を、境界として使う形(線分・円・円弧)の一覧にする。対象にならない図形(文字・点・寸法)は空 */
 export function edgePrimitivesOf(entity: CadEntity): EdgePrimitive[] {
   if (entity.type === "TEXT" || entity.type === "POINT" || entity.type === "DIMENSION") return [];
+  // ブロックの参照は、中身(入れ子を含む)の線・円・円弧を、境界として使う(参照そのものは、切らない)
+  if (entity.type === "INSERT") return flattenInsert(entity).flatMap(edgePrimitivesOf);
   if (entity.type === "CIRCLE") return [{ kind: "circle", center: entity.center, radius: entity.radius }];
   if (entity.type === "ARC") {
     return [{ kind: "circle", center: entity.center, radius: entity.radius, sweep: { startAngle: entity.startAngle, endAngle: entity.endAngle } }];

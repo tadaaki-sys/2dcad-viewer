@@ -210,6 +210,18 @@ function transformSimilar(entity: CadEntity, matrix: Affine2D, move: (p: Point2D
         position: move(entity.position),
         ...(entity.rotation !== undefined ? { rotation: noRotation ? entity.rotation : mapDirection(entity.rotation) } : {}),
       };
+    case "INSERT": {
+      // ブロックの参照は、挿入点を動かし、倍率を掛け、向き(定義の X 軸の向き)を変換する。鏡像では、鏡像の印を反転する(中身は定義のまま)
+      const { mirrored, ...rest } = entity;
+      const flipped = reflecting ? mirrored !== true : mirrored === true;
+      return {
+        ...rest,
+        position: move(entity.position),
+        scale: scaled(entity.scale),
+        rotation: noRotation ? entity.rotation : mapDirection(entity.rotation),
+        ...(flipped ? { mirrored: true } : {}),
+      };
+    }
   }
 }
 
@@ -264,5 +276,7 @@ export function transformEntityGeometry(entity: CadEntity, matrix: Affine2D): Ca
         position: move(entity.position),
         ...(entity.rotation !== undefined ? { rotation: turn(entity.rotation) } : {}),
       };
+    case "INSERT":
+      return { ...entity, position: move(entity.position), rotation: turn(entity.rotation) };
   }
 }

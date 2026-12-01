@@ -32,6 +32,7 @@ const GEOMETRY_LABELS: Record<GeometryField, string> = {
   startAngle: "Start Angle (°)",
   endAngle: "End Angle (°)",
   positionX: "Position X",
+  scale: "Scale",
   positionY: "Position Y",
   height: "Text Height",
   rotation: "Rotation (°)",

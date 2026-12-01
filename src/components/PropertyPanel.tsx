@@ -30,7 +30,7 @@ function entityLength(entity: CadEntity): number {
   if (entity.type === "LINE") return distance(entity.start, entity.end);
   if (entity.type === "CIRCLE") return 2 * Math.PI * entity.radius;
   if (entity.type === "ARC") return entity.radius * normalizeArcSpan(entity.startAngle, entity.endAngle);
-  if (entity.type === "TEXT" || entity.type === "POINT" || entity.type === "DIMENSION") return 0;
+  if (entity.type === "TEXT" || entity.type === "POINT" || entity.type === "DIMENSION" || entity.type === "INSERT") return 0;
   // 楕円(弧)の正確な弧長は楕円積分が必要なため、既存のテッセレーション点を使った近似で済ませる
   if (entity.type === "ELLIPSE") return polylineLength(getEntityPoints(entity), false);
   if (entity.type === "SPLINE") return polylineLength(entity.points, entity.closed);
@@ -107,6 +107,17 @@ function buildSingleEntityRows(entity: CadEntity): Row[] {
       { label: "End X/Y", value: `${formatMm(entity.points[entity.points.length - 1].x)}, ${formatMm(entity.points[entity.points.length - 1].y)}` },
       { label: "Length", value: formatMm(entityLength(entity)) },
     );
+  } else if (entity.type === "INSERT") {
+    // ブロックの参照(Phase 20)
+    rows.push(
+      { label: "Block Name", value: entity.block.name },
+      { label: "Insertion Point X/Y", value: `${formatMm(entity.position.x)}, ${formatMm(entity.position.y)}` },
+      { label: "Rotation", value: `${radiansToDegrees(entity.rotation).toFixed(1)}°` },
+      { label: "Scale", value: String(entity.scale) },
+      { label: "Entities in Block", value: String(entity.block.entities.length) },
+    );
+    if (entity.mirrored === true) rows.push({ label: "Mirrored", value: "Yes" });
+    if (entity.block.category !== undefined) rows.push({ label: "Category", value: entity.block.category });
   } else if (entity.type === "ELLIPSE") {
     rows.push(
       { label: "Center X/Y", value: `${formatMm(entity.center.x)}, ${formatMm(entity.center.y)}` },

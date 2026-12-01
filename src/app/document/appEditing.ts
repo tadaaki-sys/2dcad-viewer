@@ -4,9 +4,10 @@ import { findAnchorsAt } from "../../core/dimension/dimensionRefs";
 import { createBreakPreview, createOffsetPreview, createSelectionPreview, createStretchPreview } from "../../core/commands/entityPreview";
 import { boundsTouchWindow } from "../../core/geometry/stretch";
 import { BOUNDS_STRIDE, computeAllEntityBounds } from "../../core/spatial/entityBounds";
-import { getEntity } from "../../core/model";
+import { getBlock, getEntity } from "../../core/model";
+import { composeAffine, rotationMatrix, scaleMatrix, translationMatrix } from "../../core/geometry/transform";
 import type { EntityId } from "../../core/model";
-import type { CadEntity } from "../../types/cad";
+import type { CadEntity, CadInsert } from "../../types/cad";
 import { createGripPreview } from "../../core/grip/gripPreview";
 import { groupOf } from "../../core/group/groups";
 import type { AppEditing, GripTarget } from "../commands/types";
@@ -107,6 +108,26 @@ export function createAppEditing(sources: AppEditingSources): AppEditing {
       const session = sources.getSession();
       const entity = session === null ? undefined : getEntity(session.document, id);
       return entity !== undefined && entity.type === "TEXT" ? { text: entity.text, isMText: entity.isMText === true } : null;
+    },
+    blockNames: () => sources.getSession()?.document.blocks.map((block) => block.name) ?? [],
+    blockNameOf: (id) => {
+      const session = sources.getSession();
+      const entity = session === null ? undefined : getEntity(session.document, id);
+      return entity !== undefined && entity.type === "INSERT" ? entity.block.name : null;
+    },
+    createBlockPreview: (name) => {
+      const session = sources.getSession();
+      const block = session === null ? undefined : getBlock(session.document, name);
+      if (block === undefined) return () => [];
+      // 原点に、倍率1・回転0で置いた参照を、挿入点・倍率・回転の変換で動かした形(基準点が、挿入点に来る)
+      const atOrigin: CadInsert = { id: "preview", type: "INSERT", layer: "0", color: "#ffffff", block, position: { x: 0, y: 0 }, rotation: 0, scale: 1 };
+      const preview = createSelectionPreview([atOrigin]);
+      const origin = { x: 0, y: 0 };
+      return (position, scale, rotation) => {
+        if (!(scale > 0) || !Number.isFinite(scale) || !Number.isFinite(rotation)) return [];
+        const matrix = composeAffine(composeAffine(scaleMatrix(origin, scale), rotationMatrix(origin, rotation)), translationMatrix(position.x, position.y));
+        return preview([matrix]);
+      };
     },
   };
 }

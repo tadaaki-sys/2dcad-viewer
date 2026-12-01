@@ -4,6 +4,8 @@ import type { CadEntity, Point2D } from "../../types/cad";
 export type GeneratorContext = {
   /** カーソルの近く(許容距離以内に外接の矩形がある)の図形 */
   entities: readonly CadEntity[];
+  /** entities の、ブロックの参照を展開する前の一覧(挿入基点の吸着が、参照の挿入点を探す) */
+  insertEntities: readonly CadEntity[];
   visibleLayerNames: ReadonlySet<string>;
   worldPoint: Point2D;
   toleranceWorld: number;

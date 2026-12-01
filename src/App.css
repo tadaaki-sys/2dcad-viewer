@@ -17,6 +17,25 @@
   background: var(--color-bg-canvas);
 }
 
+/* ブロック編集(BEDIT。Phase 20)の間、図面の上端に出す帯 */
+.block-editor-banner {
+  position: absolute;
+  top: 8px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 23;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 10px;
+  background: var(--color-bg-panel);
+  border: 1px solid #ffa31a;
+  border-radius: 4px;
+  color: var(--color-text);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
 .app-cad-layout__right-content {
   display: flex;
   flex-direction: column;

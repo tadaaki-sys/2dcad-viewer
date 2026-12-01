@@ -36,7 +36,13 @@ import type { SelectionChangeMode } from "./core/group/groups";
 import { setLayerLocked } from "./app/document/layering";
 import { GroupPanel } from "./components/GroupPanel";
 import type { CadGroup } from "./types/cad";
-import { documentFromCadModel, hasEntity } from "./core/model";
+import { createDocument, documentFromCadModel, getBlock, hasEntity } from "./core/model";
+import type { CadDocument } from "./core/model";
+import { blockUsage, createBlock, deleteBlock, explodeInserts, insertBlock, makeIndependent, redefineBlockContents, renameBlock, setBlockCategory } from "./app/document/blocks";
+import type { InsertStyle } from "./app/document/blocks";
+import { BlockPanel } from "./components/BlockPanel";
+import type { BlockRow } from "./components/BlockPanel";
+import { IN_BLOCK_EDITOR_MESSAGE } from "./app/commands/blockCommands";
 import { describeHistoryOutcome, DOCUMENT_NOT_READY_MESSAGE, DocumentSession } from "./app/document/documentSession";
 import type { DocumentChange, DocumentSessionState } from "./app/document/documentSession";
 import { renderModelFromDocument } from "./app/document/renderModel";
@@ -161,6 +167,13 @@ export default function App() {
   // グループの一覧のパネル(GROUPS)と、画面が読むグループ表(ドキュメントから写す)
   const [showGroups, setShowGroups] = useState(false);
   const [groups, setGroups] = useState<readonly CadGroup[]>([]);
+  // ブロックの一覧のパネル(BLOCKS)と、画面が読むブロック表(ドキュメントから写す。Phase 20)
+  const [showBlocks, setShowBlocks] = useState(false);
+  // ブロックの参照の数を数える図面(元の図面。ブロック編集の間も、元の図面のまま)
+  const [blockTableDocument, setBlockTableDocument] = useState<CadDocument | null>(null);
+  // ブロック編集(BEDIT)。編集の間は、定義の中身だけの別のドキュメント(edit)を、いまの図面として扱い、元の図面(main)と、その編集可否の判断を預かる
+  const blockEditRef = useRef<{ name: string; main: DocumentSession; mainEditability: Editability; unsubscribe: () => void } | null>(null);
+  const [blockEditName, setBlockEditName] = useState<string | null>(null);
   // 図面の線種表と、全体の線種尺度(新しい図形の破線を作る・レイヤー管理パネルに見せる)。図面のドキュメントから写す
   const [lineStyle, setLineStyle] = useState<{ lineTypes: readonly CadLineType[]; ltScale: number }>(() => ({ lineTypes: buildLineTypeTable(undefined), ltScale: 1 }));
   const dashes = useMemo(() => createDashFactory(lineStyle.lineTypes, lineStyle.ltScale), [lineStyle]);
@@ -302,8 +315,9 @@ export default function App() {
       dimensionStyle: currentDimensionStyle(dimensionStyles),
       layerTarget: (name) => resolveNamedLayerTarget(layers, name, dashes),
       ltScale: lineStyle.ltScale,
+      blockEditing: blockEditName,
     });
-  }, [commands, isDocumentOpen, isDocumentEditable, layers, currentLayerName, loadingProgress, textStyles, dimensionStyles, dashes, lineStyle.ltScale]);
+  }, [commands, isDocumentOpen, isDocumentEditable, layers, currentLayerName, loadingProgress, textStyles, dimensionStyles, dashes, lineStyle.ltScale, blockEditName]);
   const [commandLog, setCommandLog] = useState<string[]>([]);
   const [activeCommand, setActiveCommand] = useState<ActiveCommand | null>(null);
   // グリップ(選択した、編集できる図形のつかむ点)。コマンド・測定・読み込みの最中は出さない。選択が多すぎる・グリップが多すぎるときも出さない
@@ -390,7 +404,9 @@ export default function App() {
 
   /** 図面(ドキュメント)が変わった(変更・Undo・Redo)ので、表示用のモデルを作り直して画面へ反映する */
   const handleDocumentChange = useCallback((change: DocumentChange) => {
-    setSessionState(change.state);
+    // ブロック編集の間は、元の図面の未保存の変更も、未保存として扱う(ページを閉じる前の確認が、元の図面の変更を見落とさないように)
+    const editing = blockEditRef.current;
+    setSessionState(editing === null ? change.state : { ...change.state, isDirty: change.state.isDirty || editing.main.isDirty });
     // 履歴の破棄・保存済みの記録では、図面は変わらない(状態だけが変わる)
     if (change.kind === "reset" || change.kind === "saved") return;
     // レイヤー表(作成・変更・削除・表示の切り替え)が変わったときだけ、画面のレイヤー一覧と線種尺度を更新する
@@ -400,6 +416,7 @@ export default function App() {
     }
     setLineStyle((previous) => (previous.ltScale === change.document.ltScale ? previous : { lineTypes: change.document.lineTypes, ltScale: change.document.ltScale }));
     setGroups(change.document.groups);
+    if (editing === null) setBlockTableDocument(change.document);
     // レイヤーの表示・非表示だけの変更では、図形は変わらないので、描画用のモデルは作り直さない
     if (change.kind === "view") return;
     setCadModel(renderModelFromDocument(change.document));
@@ -470,6 +487,7 @@ export default function App() {
           documentSessionRef.current = session;
           documentLayersRef.current = session.document.layers;
           setGroups(session.document.groups);
+          setBlockTableDocument(session.document);
           setLineStyle({ lineTypes: session.document.lineTypes, ltScale: session.document.ltScale });
           setIsDocumentEditable(true);
           setSessionState(session.state);
@@ -524,6 +542,11 @@ export default function App() {
     setLayerPanelTab(null);
     setShowGroups(false);
     setGroups([]);
+    setShowBlocks(false);
+    setBlockTableDocument(null);
+    blockEditRef.current?.unsubscribe();
+    blockEditRef.current = null;
+    setBlockEditName(null);
     setCadModel(null);
     sourceRef.current = null;
     editabilityRef.current = createEditability(null);
@@ -763,10 +786,18 @@ export default function App() {
   /** レイヤーを指定している寸法スタイルの名前(レイヤーの名前変更・削除のとき、直すよう知らせる) */
   const dimensionStylesUsingLayer = useCallback((layerName: string) => dimensionStyles.styles.filter((style) => style.layer === layerName).map((style) => style.name), [dimensionStyles]);
 
-  const handleCreateLayer = useCallback((input: { name: string; color: string }) => runLayerEdit((session) => createLayer(session, input)), [runLayerEdit]);
-  const handleEditLayer = useCallback((name: string, patch: LayerPatch) => runLayerEdit((session) => editLayer(session, name, patch)), [runLayerEdit]);
+  // ブロック編集の最中は、レイヤー表を変えない(編集中のドキュメントのレイヤー表の変更は、元の図面に保存されないため)
+  const layerTableLocked = useCallback((): EditOutcome | null => {
+    if (blockEditRef.current === null) return null;
+    appendCommandLog([IN_BLOCK_EDITOR_MESSAGE]);
+    return { ok: false, message: IN_BLOCK_EDITOR_MESSAGE };
+  }, [appendCommandLog]);
+  const handleCreateLayer = useCallback((input: { name: string; color: string }) => layerTableLocked() ?? runLayerEdit((session) => createLayer(session, input)), [layerTableLocked, runLayerEdit]);
+  const handleEditLayer = useCallback((name: string, patch: LayerPatch) => layerTableLocked() ?? runLayerEdit((session) => editLayer(session, name, patch)), [layerTableLocked, runLayerEdit]);
   const handleRenameLayer = useCallback(
     (from: string, to: string) => {
+      const locked = layerTableLocked();
+      if (locked !== null) return locked;
       const outcome = runLayerEdit((session) => renameLayer(session, from, to));
       if (!outcome.ok) return outcome;
       // 現在のレイヤーを、変えた名前に合わせる(名前は、検証で前後の空白を取った値になる)
@@ -778,10 +809,12 @@ export default function App() {
       appendCommandLog([warning]);
       return { ok: true, message: `${outcome.message}。${warning}` };
     },
-    [runLayerEdit, dimensionStylesUsingLayer, appendCommandLog],
+    [runLayerEdit, dimensionStylesUsingLayer, appendCommandLog, layerTableLocked],
   );
   const handleDeleteLayer = useCallback(
     (name: string) => {
+      const locked = layerTableLocked();
+      if (locked !== null) return locked;
       const outcome = runLayerEdit((session) => deleteLayer(session, name, activeLayerName));
       if (!outcome.ok) return outcome;
       const styles = dimensionStylesUsingLayer(name);
@@ -790,15 +823,15 @@ export default function App() {
       appendCommandLog([warning]);
       return { ok: true, message: `${outcome.message}。${warning}` };
     },
-    [runLayerEdit, activeLayerName, dimensionStylesUsingLayer, appendCommandLog],
+    [runLayerEdit, activeLayerName, dimensionStylesUsingLayer, appendCommandLog, layerTableLocked],
   );
   const handleMoveSelectedToLayer = useCallback(
     (name: string) => runLayerEdit((session, editability) => moveToLayer(session, editability, [...selectedIdsRef.current], name)),
     [runLayerEdit],
   );
-  const handleSetLtScale = useCallback((value: number) => runLayerEdit((session) => setLineTypeScale(session, value)), [runLayerEdit]);
+  const handleSetLtScale = useCallback((value: number) => layerTableLocked() ?? runLayerEdit((session) => setLineTypeScale(session, value)), [layerTableLocked, runLayerEdit]);
   // レイヤーのロック(Phase 19)。レイヤー管理パネルのチェックと、左の Layers 欄の鍵
-  const handleSetLayerLocked = useCallback((name: string, locked: boolean) => runLayerEdit((session) => setLayerLocked(session, name, locked)), [runLayerEdit]);
+  const handleSetLayerLocked = useCallback((name: string, locked: boolean) => layerTableLocked() ?? runLayerEdit((session) => setLayerLocked(session, name, locked)), [layerTableLocked, runLayerEdit]);
   const handleToggleLayerLock = useCallback(
     (name: string) => {
       const layer = documentSessionRef.current?.document.layers.find((l) => l.name === name);
@@ -820,14 +853,146 @@ export default function App() {
     });
     setSelectedEntityIds(new Set(ids));
   }, []);
-  const handleRenameGroup = useCallback((from: string, to: string) => runLayerEdit((session) => renameGroup(session, from, to)), [runLayerEdit]);
-  const handleUngroupFromPanel = useCallback((group: CadGroup) => runLayerEdit((session) => ungroup(session, group.ids)), [runLayerEdit]);
+  const handleRenameGroup = useCallback((from: string, to: string) => layerTableLocked() ?? runLayerEdit((session) => renameGroup(session, from, to)), [layerTableLocked, runLayerEdit]);
+  const handleUngroupFromPanel = useCallback((group: CadGroup) => layerTableLocked() ?? runLayerEdit((session) => ungroup(session, group.ids)), [layerTableLocked, runLayerEdit]);
   const handleTogglePickStyle = useCallback(() => {
     const next = !pickStyleRef.current;
     pickStyleRef.current = next;
     setPickStyle(next);
     appendCommandLog([`グループ単位の選択(PICKSTYLE): ${next ? "オン" : "オフ"}`]);
   }, [appendCommandLog]);
+
+  // ---- ブロック(Phase 20) ----
+
+  /** 新しい参照の、レイヤー・色など(現在のレイヤー)。描けないときは、理由 */
+  const insertStyle = useCallback((): { ok: true; style: InsertStyle } | { ok: false; reason: string } => {
+    const target = resolveDrawTarget(layers, currentLayerName, dashes);
+    if (!target.ok) return target;
+    const { ok: _ok, ...style } = target;
+    void _ok;
+    return { ok: true, style };
+  }, [layers, currentLayerName, dashes]);
+
+  /** 図面(ドキュメント)を、画面に映し直す(ブロック編集の出入りで、いまの図面が入れ替わるとき) */
+  const showSessionDocument = useCallback((session: DocumentSession) => {
+    const document = session.document;
+    documentLayersRef.current = document.layers;
+    setLayers(document.layers.slice());
+    setLineStyle({ lineTypes: document.lineTypes, ltScale: document.ltScale });
+    setGroups(document.groups);
+    if (blockEditRef.current === null) setBlockTableDocument(document);
+    setCadModel(renderModelFromDocument(document));
+    // ブロック編集の間は、元の図面の未保存の変更も、未保存として扱う(handleDocumentChange と同じ。編集を始めた直後から)
+    const editing = blockEditRef.current;
+    setSessionState(editing === null ? session.state : { ...session.state, isDirty: session.state.isDirty || editing.main.isDirty });
+    setSelectedEntityIds(new Set());
+    setDrawingKey((key) => key + 1);
+  }, []);
+
+  /** 編集用のセッション edit を、いまの図面にする(元の図面 main と、その編集可否は預かる)。BEDIT の開始と、保存に失敗したときの編集の再開で使う */
+  const enterBlockEditor = useCallback(
+    (name: string, main: DocumentSession, mainEditability: Editability, edit: DocumentSession) => {
+      // 実行中のコマンド(元の図面の図形を対象にしている)は、持ち越さない
+      commandSession.reset();
+      setActiveCommand(null);
+      const unsubscribe = edit.subscribe(handleDocumentChange);
+      blockEditRef.current = { name, main, mainEditability, unsubscribe };
+      documentSessionRef.current = edit;
+      // 定義の中身は、どれも編集できる(中身は、作ったときに編集できた図形だけ。ロックされたレイヤーの図形だけは、withLockedLayers が除く)
+      editabilityRef.current = { isEditable: () => true, reasonFor: () => null };
+      setEditabilityState(editabilityRef.current);
+      setBlockEditName(name);
+      setShowBlocks(false);
+      showSessionDocument(edit);
+    },
+    [handleDocumentChange, showSessionDocument, commandSession],
+  );
+
+  /** ブロック編集(BEDIT)を始める: 定義の中身だけのドキュメントを作り、いまの図面として扱う(元の図面と、その履歴は預かる) */
+  const openBlockEditor = useCallback(
+    (name: string) => {
+      const main = documentSessionRef.current;
+      if (main === null) {
+        appendCommandLog([DOCUMENT_NOT_READY_MESSAGE]);
+        return;
+      }
+      if (blockEditRef.current !== null) {
+        appendCommandLog([IN_BLOCK_EDITOR_MESSAGE]);
+        return;
+      }
+      const block = getBlock(main.document, name);
+      if (block === undefined) {
+        appendCommandLog([`ブロック「${name}」がありません`]);
+        return;
+      }
+      const source = main.document;
+      const edit = new DocumentSession(
+        createDocument({ layers: source.layers, entities: block.entities, lineTypes: source.lineTypes, ltScale: source.ltScale, blocks: source.blocks, pointStyle: source.pointStyle }),
+      );
+      enterBlockEditor(block.name, main, editabilityRef.current, edit);
+      appendCommandLog([`ブロック「${block.name}」を編集しています(基準点 = ${block.basePoint.x}, ${block.basePoint.y})。BCLOSE で、保存して閉じます`]);
+    },
+    [appendCommandLog, enterBlockEditor],
+  );
+
+  /** ブロック編集を終える。save なら、編集した中身で定義を直し、その名前の参照すべてに反映する(元の図面の Undo の1段階) */
+  const closeBlockEditor = useCallback(
+    (save: boolean) => {
+      const state = blockEditRef.current;
+      const edit = documentSessionRef.current;
+      if (state === null || edit === null) {
+        appendCommandLog(["ブロック編集中ではありません"]);
+        return;
+      }
+      const entities = edit.document.entities;
+      const changed = edit.canUndo;
+      state.unsubscribe();
+      blockEditRef.current = null;
+      documentSessionRef.current = state.main;
+      editabilityRef.current = state.mainEditability;
+      setEditabilityState(state.mainEditability);
+      setBlockEditName(null);
+      commandSession.reset();
+      setActiveCommand(null);
+      showSessionDocument(state.main);
+      if (!save) {
+        appendCommandLog([`ブロック「${state.name}」の編集を破棄しました`]);
+        return;
+      }
+      if (!changed) {
+        appendCommandLog([`ブロック「${state.name}」は、変更がありませんでした`]);
+        return;
+      }
+      let outcome: { ok: boolean; message: string };
+      try {
+        outcome = redefineBlockContents(state.main, state.name, entities);
+      } catch (error) {
+        console.error("[App] failed to save the block", error);
+        outcome = { ok: false, message: `保存できませんでした: ${error instanceof Error ? error.message : String(error)}` };
+      }
+      appendCommandLog([outcome.message]);
+      // 保存できなかったときは、編集を失わないよう、同じ編集(中身と Undo の履歴)のまま、ブロック編集に戻る
+      if (!outcome.ok && getBlock(state.main.document, state.name) !== undefined) {
+        enterBlockEditor(state.name, state.main, state.mainEditability, edit);
+        appendCommandLog([`ブロック「${state.name}」の編集に戻りました。直してから BCLOSE で保存するか、破棄(BCLOSE → D)してください`]);
+      }
+    },
+    [appendCommandLog, commandSession, showSessionDocument, enterBlockEditor],
+  );
+
+  // ブロックの一覧のパネル
+  const blockRows = useMemo((): BlockRow[] => {
+    if (!showBlocks || blockTableDocument === null) return [];
+    const usage = blockUsage(blockTableDocument);
+    return blockTableDocument.blocks.map((block) => {
+      const entry = usage.get(block.name.toUpperCase());
+      return { block, references: entry?.references ?? 0, usedIn: entry?.usedIn ?? [] };
+    });
+  }, [showBlocks, blockTableDocument]);
+  // ブロック編集の最中は、ブロック表を変えない(layerTableLocked が断る)
+  const handleRenameBlock = useCallback((from: string, to: string) => layerTableLocked() ?? runLayerEdit((session) => renameBlock(session, from, to)), [layerTableLocked, runLayerEdit]);
+  const handleSetBlockCategory = useCallback((name: string, category: string) => layerTableLocked() ?? runLayerEdit((session) => setBlockCategory(session, name, category)), [layerTableLocked, runLayerEdit]);
+  const handleDeleteBlock = useCallback((name: string) => layerTableLocked() ?? runLayerEdit((session) => deleteBlock(session, name)), [layerTableLocked, runLayerEdit]);
 
   const executeRequest = useCallback(
     (request: AppRequest) => {
@@ -858,7 +1023,28 @@ export default function App() {
         request.type === "textToFront" ||
         request.type === "createGroup" ||
         request.type === "ungroup" ||
-        request.type === "editGroup";
+        request.type === "editGroup" ||
+        request.type === "createBlock" ||
+        request.type === "insertBlock" ||
+        request.type === "explodeInserts" ||
+        request.type === "makeIndependent" ||
+        request.type === "openBlockEditor" ||
+        request.type === "closeBlockEditor";
+      // ブロック編集の最中は、元の図面の表(レイヤー・グループ・ブロック)を変える依頼と、図面を開く・閉じる依頼を断る
+      const tableChange =
+        request.type === "setLineTypeScale" ||
+        request.type === "createGroup" ||
+        request.type === "ungroup" ||
+        request.type === "editGroup" ||
+        request.type === "createBlock" ||
+        request.type === "makeIndependent" ||
+        request.type === "openBlockEditor" ||
+        request.type === "openFile" ||
+        request.type === "closeDocument";
+      if (tableChange && blockEditRef.current !== null) {
+        appendCommandLog([IN_BLOCK_EDITOR_MESSAGE]);
+        return;
+      }
       if (changesDocument && loadingProgress !== null) {
         appendCommandLog(["図面を読み込み中です。完了してからお試しください"]);
         return;
@@ -968,6 +1154,41 @@ export default function App() {
         case "openGroups":
           setShowGroups(true);
           break;
+        case "createBlock": {
+          const style = insertStyle();
+          if (!style.ok) {
+            appendCommandLog([style.reason]);
+            break;
+          }
+          applyEdit((session, editability) =>
+            createBlock(session, editability, request.ids, { name: request.name, basePoint: request.basePoint, category: request.category, redefine: request.redefine, style: style.style }),
+          );
+          break;
+        }
+        case "insertBlock": {
+          const style = insertStyle();
+          if (!style.ok) {
+            appendCommandLog([style.reason]);
+            break;
+          }
+          applyEdit((session) => insertBlock(session, request.name, request.position, request.scale, request.rotation, style.style));
+          break;
+        }
+        case "explodeInserts":
+          applyEdit((session, editability) => explodeInserts(session, editability, request.ids));
+          break;
+        case "makeIndependent":
+          applyEdit((session, editability) => makeIndependent(session, editability, request.ids));
+          break;
+        case "openBlockEditor":
+          openBlockEditor(request.name);
+          break;
+        case "closeBlockEditor":
+          closeBlockEditor(request.save);
+          break;
+        case "openBlocks":
+          setShowBlocks(true);
+          break;
         case "togglePickStyle":
           handleTogglePickStyle();
           break;
@@ -1008,6 +1229,9 @@ export default function App() {
       snapSettings,
       trackingSettings,
       handleTogglePickStyle,
+      insertStyle,
+      openBlockEditor,
+      closeBlockEditor,
     ],
   );
 
@@ -1059,6 +1283,17 @@ export default function App() {
   const runCommand = useCallback(
     (name: string) => {
       applyCommandResult(commandSession.run(name));
+    },
+    [applyCommandResult, commandSession],
+  );
+
+  /** ブロックの一覧のパネルの「挿入」: INSERT を始めて、ブロック名を答える(挿入点から、ふだんの INSERT と同じ) */
+  const handleInsertFromPanel = useCallback(
+    (name: string) => {
+      setShowBlocks(false);
+      applyCommandResult(commandSession.run("INSERT"));
+      if (commandSession.active?.name === "INSERT" && commandSession.active.expect === "text") applyCommandResult(commandSession.submitText(name), name);
+      commandInputRef.current?.focus();
     },
     [applyCommandResult, commandSession],
   );
@@ -1505,6 +1740,29 @@ export default function App() {
               onTogglePickStyle={handleTogglePickStyle}
               onClose={() => setShowGroups(false)}
             />
+          )}
+          {showBlocks && (
+            <BlockPanel
+              rows={blockRows}
+              editing={blockEditName}
+              onInsert={handleInsertFromPanel}
+              onEdit={(name) => executeRequest({ type: "openBlockEditor", name })}
+              onRename={handleRenameBlock}
+              onSetCategory={handleSetBlockCategory}
+              onDelete={handleDeleteBlock}
+              onClose={() => setShowBlocks(false)}
+            />
+          )}
+          {blockEditName !== null && (
+            <div className="block-editor-banner" role="status" data-testid="block-editor-banner">
+              <span>ブロック編集中: {blockEditName}</span>
+              <button type="button" data-testid="block-editor-save" onClick={() => executeRequest({ type: "closeBlockEditor", save: true })}>
+                保存して閉じる
+              </button>
+              <button type="button" data-testid="block-editor-discard" onClick={() => executeRequest({ type: "closeBlockEditor", save: false })}>
+                破棄して閉じる
+              </button>
+            </div>
           )}
           {showTextStyles && <TextStylePanel table={textStyles} onChange={setTextStyles} onClose={() => setShowTextStyles(false)} />}
           {showDimensionStyles && (

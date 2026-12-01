@@ -2,6 +2,7 @@
 // 画面にもファイル形式にも依存しない純粋な処理。図形は書き換えず、新しい図形を返す。角度は、度(画面の入力と同じ)。
 import type { CadEntity } from "../../types/cad";
 import { isUsableRadius, normalizeAngle } from "./construct";
+import { validateInsertScale } from "../block/blockRules";
 
 export type GeometryField =
   | "startX"
@@ -16,7 +17,8 @@ export type GeometryField =
   | "positionX"
   | "positionY"
   | "height"
-  | "rotation";
+  | "rotation"
+  | "scale";
 
 export type GeometryEdit = { ok: true; entity: CadEntity } | { ok: false; error: string };
 
@@ -44,6 +46,9 @@ export function geometryFieldsOf(entity: CadEntity): readonly GeometryField[] {
       return ["positionX", "positionY", "height", "rotation"];
     case "POINT":
       return ["positionX", "positionY"];
+    case "INSERT":
+      // ブロックの参照(Phase 20): 挿入点・回転・倍率
+      return ["positionX", "positionY", "rotation", "scale"];
     default:
       return [];
   }
@@ -68,6 +73,8 @@ export function geometryValueOf(entity: CadEntity, field: GeometryField): number
       return field === "positionX" ? entity.position.x : field === "positionY" ? entity.position.y : field === "height" ? entity.height : field === "rotation" ? toDegrees(entity.rotation) : null;
     case "POINT":
       return field === "positionX" ? entity.position.x : field === "positionY" ? entity.position.y : null;
+    case "INSERT":
+      return field === "positionX" ? entity.position.x : field === "positionY" ? entity.position.y : field === "rotation" ? toDegrees(entity.rotation) : field === "scale" ? entity.scale : null;
     default:
       return null;
   }
@@ -113,6 +120,13 @@ export function withGeometryValue(entity: CadEntity, field: GeometryField, value
     }
     case "POINT":
       return { ok: true, entity: { ...entity, position: field === "positionX" ? { ...entity.position, x: value } : { ...entity.position, y: value } } };
+    case "INSERT": {
+      if (field === "positionX") return { ok: true, entity: { ...entity, position: { ...entity.position, x: value } } };
+      if (field === "positionY") return { ok: true, entity: { ...entity, position: { ...entity.position, y: value } } };
+      if (field === "rotation") return { ok: true, entity: { ...entity, rotation: toRadians(value) } };
+      const scale = validateInsertScale(value);
+      return scale.ok ? { ok: true, entity: { ...entity, scale: scale.value } } : fail(scale.error);
+    }
     default:
       return fail("この図形には、その項目がありません");
   }

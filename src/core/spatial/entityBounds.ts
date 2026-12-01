@@ -1,6 +1,8 @@
 import { isAngleInSweep, normalizeArcSpan } from "../geometry/geometry";
 import type { CadArc, CadBounds, CadEntity } from "../../types/cad";
 import { getEntityPoints } from "../geometry/entityGeometry";
+import { flattenInsert } from "../block/blockGeometry";
+import type { CadInsert } from "../../types/cad";
 
 export const BOUNDS_STRIDE = 4; // [minX, minY, maxX, maxY]
 
@@ -52,6 +54,37 @@ function writeArcBounds(out: Float64Array, offset: number, arc: CadArc): void {
   writeBounds(out, offset, minX, minY, maxX, maxY);
 }
 
+// ブロックの参照の範囲(中身の範囲と、挿入点の和)。挿入点を含めるのは、中身が基準点から離れたブロックでも、空間索引で、
+// 挿入点の近くから参照が見つかるようにするため(挿入基点のスナップ)。参照ごとに覚えておく(参照は、変更のたびに新しいオブジェクトになる)
+const insertBoundsCache = new WeakMap<CadInsert, Float64Array>();
+
+function insertBounds(insert: CadInsert): Float64Array {
+  let bounds = insertBoundsCache.get(insert);
+  if (bounds === undefined) {
+    const leaves = flattenInsert(insert);
+    bounds = new Float64Array(BOUNDS_STRIDE);
+    if (leaves.length === 0) {
+      writeBounds(bounds, 0, insert.position.x, insert.position.y, insert.position.x, insert.position.y);
+    } else {
+      const one = new Float64Array(BOUNDS_STRIDE);
+      let minX = insert.position.x;
+      let minY = insert.position.y;
+      let maxX = insert.position.x;
+      let maxY = insert.position.y;
+      for (const leaf of leaves) {
+        writeEntityBounds(leaf, one, 0);
+        minX = Math.min(minX, one[0]);
+        minY = Math.min(minY, one[1]);
+        maxX = Math.max(maxX, one[2]);
+        maxY = Math.max(maxY, one[3]);
+      }
+      writeBounds(bounds, 0, minX, minY, maxX, maxY);
+    }
+    insertBoundsCache.set(insert, bounds);
+  }
+  return bounds;
+}
+
 /** 1つの図形のバウンディングボックスをout[offset..offset+3]へ書き込む */
 export function writeEntityBounds(entity: CadEntity, out: Float64Array, offset: number): void {
   switch (entity.type) {
@@ -95,6 +128,14 @@ export function writeEntityBounds(entity: CadEntity, out: Float64Array, offset: 
     case "DIMENSION":
       writePointsBounds(out, offset, getEntityPoints(entity));
       return;
+    case "INSERT": {
+      const bounds = insertBounds(entity);
+      out[offset] = bounds[0];
+      out[offset + 1] = bounds[1];
+      out[offset + 2] = bounds[2];
+      out[offset + 3] = bounds[3];
+      return;
+    }
   }
 }
 

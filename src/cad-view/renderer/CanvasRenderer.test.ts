@@ -105,6 +105,39 @@ describe("locked layers (Phase 19)", () => {
   });
 });
 
+describe("block references (Phase 20)", () => {
+  const block = { name: "B", basePoint: { x: 0, y: 0 }, entities: [{ ...line("c1", 0, 0, 10, 0, "#00ff00"), layer: "IN" } as CadEntity, { ...line("c2", 0, 0, 0, 10, "#ffffff"), layer: "0" } as CadEntity] };
+  const insert = { id: "n1", type: "INSERT", layer: "A", color: "#0000ff", block, position: { x: 50, y: 20 }, rotation: 0, scale: 1 } as CadEntity;
+
+  it("draws the contents at the insert's place; layer-0 contents use the insert's layer for visibility; hidden content layers are skipped", () => {
+    const ctx = render(makeModel([insert]), camera(), { visibleLayerNames: new Set(["A", "IN"]) });
+    const byStyle = new Map(ctx.strokes.map((s) => [s.style, s.path?.ops ?? []]));
+    expect(byStyle.get("#00ff00")).toEqual([["moveTo", 50, 80], ["lineTo", 60, 80]]);
+    // レイヤー 0 の中身は、ByLayer でなければ自分の色(ここでは白)
+    expect(byStyle.get("#ffffff")).toEqual([["moveTo", 50, 80], ["lineTo", 50, 70]]);
+    const hidden = render(makeModel([insert]), camera(), { visibleLayerNames: new Set(["A"]) });
+    expect(hidden.strokes.map((s) => s.style)).toEqual(["#ffffff"]);
+    expect(render(makeModel([insert]), camera(), { visibleLayerNames: new Set(["IN"]) }).strokes).toEqual([]);
+  });
+
+  it("a selected insert highlights all its contents; an insert on a locked layer draws all its contents faded", () => {
+    const selected = render(makeModel([insert]), camera(), { visibleLayerNames: new Set(["A", "IN"]), selectedEntityIds: new Set(["n1"]) });
+    expect(selected.strokes.filter((s) => s.style === "#ffff00")).toHaveLength(2);
+    const locked = render(makeModel([insert]), camera(), { visibleLayerNames: new Set(["A", "IN"]), lockedLayerNames: new Set(["A"]) });
+    expect(locked.strokes.map((s) => s.style).sort()).toEqual(["#008000", "#808080"]);
+  });
+
+  it("a nested insert on a hidden layer is not drawn, even its contents on visible layers (the outer insert's own contents still are)", () => {
+    const nested = { id: "i", type: "INSERT", layer: "H", color: "#0000ff", block, position: { x: 0, y: 0 }, rotation: 0, scale: 1 } as CadEntity;
+    const outer = { name: "O", basePoint: { x: 0, y: 0 }, entities: [nested, { ...line("own", 0, 0, 5, 5, "#ff00ff"), layer: "IN" } as CadEntity] };
+    const placed = { ...insert, block: outer } as CadEntity;
+    const hidden = render(makeModel([placed]), camera(), { visibleLayerNames: new Set(["A", "IN"]) });
+    expect(hidden.strokes.map((s) => s.style)).toEqual(["#ff00ff"]);
+    const shown = render(makeModel([placed]), camera(), { visibleLayerNames: new Set(["A", "IN", "H"]) });
+    expect(shown.strokes.map((s) => s.style).sort()).toEqual(["#00ff00", "#ff00ff", "#ffffff"]);
+  });
+});
+
 describe("CanvasRenderer batching", () => {
   it("strokes all entities of one color with a single stroke call", () => {
     const entities: CadEntity[] = [];

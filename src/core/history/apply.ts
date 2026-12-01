@@ -3,13 +3,13 @@
 import type { CadDocument } from "../model/document";
 import { parseNewEntityCounter } from "../model/ids";
 import type { EntityId } from "../model/ids";
-import type { CadEntity, CadGroup, CadLayer } from "../../types/cad";
+import type { CadBlock, CadEntity, CadGroup, CadLayer } from "../../types/cad";
 import type { Change, ChangeSet } from "./changeSet";
 
 export type ApplyResult = { ok: true; document: CadDocument } | { ok: false; error: string };
 
-/** layers・ltScale・groups は、この変更でレイヤー表・線種尺度・グループ表が変わったときだけ入る */
-type Applied = { ok: true; entities: CadEntity[]; nextNewId: number; layers?: CadLayer[]; ltScale?: number; groups?: CadGroup[] } | { ok: false; error: string };
+/** layers・ltScale・groups・blocks は、この変更でレイヤー表・線種尺度・グループ表・ブロック表が変わったときだけ入る */
+type Applied = { ok: true; entities: CadEntity[]; nextNewId: number; layers?: CadLayer[]; ltScale?: number; groups?: CadGroup[]; blocks?: CadBlock[] } | { ok: false; error: string };
 
 /** レイヤーの定義(名前・色・線種・線の太さ・ロック)が同じか。表示・非表示は履歴の対象外なので、比べない */
 export function sameLayerDefinition(a: CadLayer, b: CadLayer): boolean {
@@ -46,6 +46,98 @@ function checkGroups(original: CadDocument, result: ApplyResult, changes: readon
   return result;
 }
 
+/**
+ * ブロック表の整合を確かめる(Phase 20):
+ *  - ブロック表が変わったとき: 図面のどの参照も、表にある定義そのもの(同じオブジェクト)を指すこと。どの定義の中の参照も、表の定義を指すこと。
+ *    定義が、自分自身を(入れ子を含めて)参照しないこと。定義の中の図形のレイヤーが、存在すること。
+ *  - ブロック表が変わらないとき: 追加・置き換えた参照が、表の定義を指すこと。
+ *  - レイヤー表の構造(名前)が変わったとき: 定義の中の図形のレイヤーが、存在すること(使用中のレイヤーを、定義の中も含めて守る)。
+ */
+function checkBlocks(original: CadDocument, result: ApplyResult, changes: readonly Change[]): ApplyResult {
+  if (!result.ok) return result;
+  const document = result.document;
+  const blocksChanged = document.blocks !== original.blocks;
+  const layersChanged = document.layers !== original.layers;
+  // 名前(大文字) → 表の定義。必要になったときに1回だけ作る(参照ごとに表を探さない)
+  let byKey: Map<string, CadBlock> | null = null;
+  const tableOf = (name: string): CadBlock | undefined => {
+    if (byKey === null) {
+      byKey = new Map();
+      for (const block of document.blocks) {
+        const key = block.name.toUpperCase();
+        if (!byKey.has(key)) byKey.set(key, block);
+      }
+    }
+    return byKey.get(name.toUpperCase());
+  };
+  const pointsAtTable = (entity: CadEntity): boolean => entity.type !== "INSERT" || tableOf(entity.block.name) === entity.block;
+  if (blocksChanged) {
+    const names = new Set<string>();
+    for (const block of document.blocks) {
+      const key = block.name.toUpperCase();
+      if (names.has(key)) return fail(`ブロック名「${block.name}」が重なります`);
+      names.add(key);
+    }
+    for (const entity of document.entities) {
+      if (!pointsAtTable(entity)) return fail(`図形 ${entity.id} が、ブロック表に無い(古い)定義「${(entity as { block: CadBlock }).block.name}」を指すことになります`);
+    }
+    for (const block of document.blocks) {
+      for (const entity of block.entities) {
+        if (!pointsAtTable(entity)) return fail(`ブロック「${block.name}」の中の参照が、ブロック表に無い(古い)定義を指すことになります`);
+      }
+    }
+    const cyclic = findCycle(document.blocks, tableOf);
+    if (cyclic !== null) return fail(`ブロック「${cyclic.name}」が、自分自身を参照することになります`);
+  } else {
+    for (const change of changes) {
+      const entity = change.kind === "add" ? change.entity : change.kind === "replace" ? change.after : null;
+      if (entity !== null && !pointsAtTable(entity)) return fail(`図形 ${entity.id} が、ブロック表に無い(古い)定義を指しています`);
+    }
+  }
+  if ((blocksChanged || layersChanged) && document.blocks.length > 0) {
+    for (const block of document.blocks) {
+      for (const entity of block.entities) {
+        if (!document.layerIndexByName.has(entity.layer)) return fail(`ブロック「${block.name}」の中の図形が、存在しないレイヤーを参照することになります: ${entity.layer}`);
+      }
+    }
+  }
+  return result;
+}
+
+/**
+ * 入れ子をたどって、自分自身に戻る定義(循環)を探す(表の定義でたどる)。全部の定義を、1回の深さ優先の走査で調べる(定義ごとに、たどり直さない)。
+ * 循環があれば、その中の定義を1つ返す。無ければ null。
+ */
+function findCycle(blocks: readonly CadBlock[], tableOf: (name: string) => CadBlock | undefined): CadBlock | null {
+  // 1 = たどっている途中、2 = 調べ終わった(循環なし)
+  const state = new Map<CadBlock, 1 | 2>();
+  for (const root of blocks) {
+    if (state.has(root)) continue;
+    // 再帰を使わず、スタックで深さ優先にたどる(深い入れ子でも、呼び出しの深さがあふれない)
+    const stack: Array<{ block: CadBlock; next: number }> = [{ block: root, next: 0 }];
+    state.set(root, 1);
+    while (stack.length > 0) {
+      const top = stack[stack.length - 1];
+      if (top.next >= top.block.entities.length) {
+        state.set(top.block, 2);
+        stack.pop();
+        continue;
+      }
+      const entity = top.block.entities[top.next++];
+      if (entity.type !== "INSERT") continue;
+      const inner = tableOf(entity.block.name);
+      if (inner === undefined) continue;
+      const seen = state.get(inner);
+      if (seen === 1) return inner;
+      if (seen === undefined) {
+        state.set(inner, 1);
+        stack.push({ block: inner, next: 0 });
+      }
+    }
+  }
+  return null;
+}
+
 function fail(error: string): { ok: false; error: string } {
   return { ok: false, error };
 }
@@ -64,63 +156,59 @@ function fail(error: string): { ok: false; error: string } {
 export function applyChangeSet(document: CadDocument, changeSet: ChangeSet): ApplyResult {
   if (changeSet.changes.length === 0) return fail("変更がありません");
   const bulk = applyBulk(document, changeSet.changes);
-  const result =
-    bulk !== null
-      ? finish(document, bulk)
-      : (applyBulkThenReplaces(document, changeSet.changes) ?? applyBulkRemoveThenAdd(document, changeSet.changes) ?? finish(document, applySequentially(document, changeSet.changes)));
-  return checkGroups(document, result, changeSet.changes);
+  const result = bulk !== null ? finish(document, bulk) : (applyStructured(document, changeSet.changes) ?? finish(document, applySequentially(document, changeSet.changes)));
+  return checkBlocks(document, checkGroups(document, result, changeSet.changes), changeSet.changes);
 }
 
-/**
- * 削除だけの並びのあとに、追加だけの並びが続く変更(描画順の大きな入れ替え: 図形を取り出して、別の位置に入れ直す。Phase 19)を、
- * 前半・後半とも1回の走査で適用する。1件ずつの splice だと「図形数 × 動かす数」の時間になるため。
- * 条件に合わない・失敗するときは null(1件ずつの適用に任せる。エラーの文言もそちらが出す)。
- */
-function applyBulkRemoveThenAdd(document: CadDocument, changes: readonly Change[]): ApplyResult | null {
-  if (changes[0].kind !== "remove") return null;
-  let split = 0;
-  while (split < changes.length && changes[split].kind === "remove") split++;
-  if (split === changes.length) return null;
-  for (let i = split; i < changes.length; i++) if (changes[i].kind !== "add") return null;
-  const removed = applyBulk(document, changes.slice(0, split));
-  if (removed === null) return null;
-  const middle = finish(document, removed);
-  if (!middle.ok) return null;
-  const added = applyBulk(middle.document, changes.slice(split));
-  if (added === null) return null;
-  const result = finish(middle.document, added);
-  return result.ok ? result : null;
-}
+/** 図形の並びの位置を変えない変更(置き換え・グループ表・ブロック表の変更)。高速経路の前後に、1件ずつ適用してよい */
+const isSideChange = (change: Change): boolean =>
+  change.kind === "replace" ||
+  change.kind === "groupAdd" ||
+  change.kind === "groupRemove" ||
+  change.kind === "groupReplace" ||
+  change.kind === "blockAdd" ||
+  change.kind === "blockRemove" ||
+  change.kind === "blockReplace";
 
 /**
- * 削除だけ(または追加だけ)の大きな変更のあとに、置き換え・グループ表の変更が続く変更(連動寸法の追従・グループの整理が足したとき)を、
- * 前半は1回の走査(applyBulk)、後半は1件ずつ、で適用する。多数の図形の削除が、置き換えが1つ付いただけで、遅い経路に落ちないように。
- * 前半が高速経路の条件に合わない・失敗するときは null(1件ずつの適用に任せる。エラーの文言もそちらが出す)。
+ * 「並びの位置を変えない変更 → 削除だけの並び → 追加だけの並び → 並びの位置を変えない変更」の形の変更を、
+ * 削除・追加の並びは1回の走査(applyBulk)で、前後は1件ずつ、で適用する(どの部分も省いてよい。ただし削除か追加の並びは1つ以上)。
+ * 1件ずつの splice だと「図形数 × 動かす数」の時間になるため。例:
+ *  - 多数の図形の削除 + 連動寸法の追従(置き換え)・グループの整理(Phase 16・19)
+ *  - 描画順の入れ替え(取り出して、入れ直す。Phase 19)
+ *  - ブロックの作成(図形の削除 + 参照の追加 + 定義の追加)と、その Undo(定義の削除が先頭に来る)・分解(Phase 20)
+ * 条件に合わない・どこかが失敗するときは null(1件ずつの適用に任せる。エラーの文言もそちらが出す)。
  */
-function applyBulkThenReplaces(document: CadDocument, changes: readonly Change[]): ApplyResult | null {
-  const kind = changes[0].kind;
-  if (kind !== "remove" && kind !== "add") return null;
-  let split = 0;
-  while (split < changes.length && changes[split].kind === kind) split++;
-  if (split === changes.length) return null;
-  // 後半は、置き換え(連動寸法の追従)と、グループ表の変更(削除に伴うグループの整理・複写したグループ。Phase 19)だけ
-  for (let i = split; i < changes.length; i++) {
-    const tailKind = changes[i].kind;
-    if (tailKind !== "replace" && tailKind !== "groupAdd" && tailKind !== "groupRemove" && tailKind !== "groupReplace") return null;
-  }
-  const bulk = applyBulk(document, changes.slice(0, split));
-  if (bulk === null) return null;
-  const middle = finish(document, bulk);
-  if (!middle.ok) return null;
-  const tail = applySequentially(middle.document, changes.slice(split));
-  // 後半が失敗するときも、null(1件ずつの適用に任せる。何番目の変更か、という文言が、同じになる)
-  return tail.ok ? finish(middle.document, tail) : null;
+function applyStructured(document: CadDocument, changes: readonly Change[]): ApplyResult | null {
+  const n = changes.length;
+  let head = 0;
+  while (head < n && isSideChange(changes[head])) head++;
+  let removeEnd = head;
+  while (removeEnd < n && changes[removeEnd].kind === "remove") removeEnd++;
+  let addEnd = removeEnd;
+  while (addEnd < n && changes[addEnd].kind === "add") addEnd++;
+  let tailEnd = addEnd;
+  while (tailEnd < n && isSideChange(changes[tailEnd])) tailEnd++;
+  if (tailEnd !== n || addEnd === head) return null;
+  let current = document;
+  const step = (applied: Applied | null): boolean => {
+    if (applied === null) return false;
+    const next = finish(current, applied);
+    if (!next.ok) return false;
+    current = next.document;
+    return true;
+  };
+  if (head > 0 && !step(applySequentially(current, changes.slice(0, head)))) return null;
+  if (removeEnd > head && !step(applyBulk(current, changes.slice(head, removeEnd)))) return null;
+  if (addEnd > removeEnd && !step(applyBulk(current, changes.slice(removeEnd, addEnd)))) return null;
+  if (n > addEnd && !step(applySequentially(current, changes.slice(addEnd)))) return null;
+  return { ok: true, document: current };
 }
 
 /** 1件ずつ順に適用する方法だけで適用する(高速経路を通らない)。高速経路と結果が同じことを、テストで確かめるために使う */
 export function applyChangeSetSequentially(document: CadDocument, changeSet: ChangeSet): ApplyResult {
   if (changeSet.changes.length === 0) return fail("変更がありません");
-  return checkGroups(document, finish(document, applySequentially(document, changeSet.changes)), changeSet.changes);
+  return checkBlocks(document, checkGroups(document, finish(document, applySequentially(document, changeSet.changes)), changeSet.changes), changeSet.changes);
 }
 
 function finish(document: CadDocument, applied: Applied): ApplyResult {
@@ -130,7 +218,7 @@ function finish(document: CadDocument, applied: Applied): ApplyResult {
   for (let i = 0; i < entities.length; i++) indexById.set(entities[i].id, i);
   if (indexById.size !== entities.length) return fail("適用すると図形IDが重複します");
   const next: CadDocument = { ...document, entities, indexById, nextNewId };
-  if (applied.layers === undefined && applied.ltScale === undefined && applied.groups === undefined) return { ok: true, document: next };
+  if (applied.layers === undefined && applied.ltScale === undefined && applied.groups === undefined && applied.blocks === undefined) return { ok: true, document: next };
   return {
     ok: true,
     document: {
@@ -138,6 +226,7 @@ function finish(document: CadDocument, applied: Applied): ApplyResult {
       ...(applied.layers === undefined ? {} : { layers: applied.layers, layerIndexByName: layerIndexOf(applied.layers) }),
       ...(applied.ltScale === undefined ? {} : { ltScale: applied.ltScale }),
       ...(applied.groups === undefined ? {} : { groups: applied.groups }),
+      ...(applied.blocks === undefined ? {} : { blocks: applied.blocks }),
     },
   };
 }
@@ -224,6 +313,7 @@ function applySequentially(document: CadDocument, changes: readonly Change[]): A
   let layers: CadLayer[] | null = null;
   let ltScale: number | undefined;
   let groups: CadGroup[] | null = null;
+  let blocks: CadBlock[] | null = null;
   const structural = changes.some((c) => c.kind === "layerAdd" || c.kind === "layerRemove" || (c.kind === "layerReplace" && c.before.name !== c.after.name));
   const layerExists = (name: string) => document.layerIndexByName.has(name);
 
@@ -274,6 +364,27 @@ function applySequentially(document: CadDocument, changes: readonly Change[]): A
         if (change.after.ids.length === 0) return fail(`${where}: 図形の無いグループにはできません(削除してください): ${change.after.name}`);
         if (change.after.name !== change.before.name && groups.some((g, i) => i !== index && g.name.toUpperCase() === change.after.name.toUpperCase())) return fail(`${where}: グループ名がすでに使われています: ${change.after.name}`);
         groups[index] = change.after;
+      }
+      continue;
+    }
+    if (change.kind === "blockAdd" || change.kind === "blockRemove" || change.kind === "blockReplace") {
+      if (blocks === null) blocks = document.blocks.slice();
+      const index = change.index;
+      if (!Number.isInteger(index) || index < 0) return fail(`${where}: 位置が正しくありません: ${index}`);
+      if (change.kind === "blockAdd") {
+        if (index > blocks.length) return fail(`${where}: 位置が範囲外です: ${index}`);
+        // ブロック名は、大文字小文字を区別しない
+        if (blocks.some((b) => b.name.toUpperCase() === change.block.name.toUpperCase())) return fail(`${where}: ブロック名がすでに使われています: ${change.block.name}`);
+        blocks.splice(index, 0, change.block);
+      } else if (change.kind === "blockRemove") {
+        if (index >= blocks.length) return fail(`${where}: 位置が範囲外です: ${index}`);
+        if (blocks[index] !== change.block) return fail(`${where}: その位置の定義が、削除しようとした定義と一致しません: ${change.block.name}`);
+        blocks.splice(index, 1);
+      } else {
+        if (index >= blocks.length) return fail(`${where}: 位置が範囲外です: ${index}`);
+        if (blocks[index] !== change.before) return fail(`${where}: その位置の定義が、置き換えようとした定義と一致しません: ${change.before.name}`);
+        if (blocks.some((b, i) => i !== index && b.name.toUpperCase() === change.after.name.toUpperCase())) return fail(`${where}: ブロック名がすでに使われています: ${change.after.name}`);
+        blocks[index] = change.after;
       }
       continue;
     }
@@ -344,5 +455,6 @@ function applySequentially(document: CadDocument, changes: readonly Change[]): A
     ...(layers === null ? {} : { layers }),
     ...(ltScale === undefined ? {} : { ltScale }),
     ...(groups === null ? {} : { groups }),
+    ...(blocks === null ? {} : { blocks }),
   };
 }

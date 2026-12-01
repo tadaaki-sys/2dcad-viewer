@@ -20,6 +20,7 @@ import { resolveEditTargets } from "./editability";
 import type { Editability } from "./editability";
 import type { DocumentSession } from "./documentSession";
 import type { EditOutcome } from "./editing";
+import { cascadeBlocks, replacesForAll } from "./blocks";
 
 /** 全体の線種尺度の範囲(破線の長さに掛ける値。極端な値で、描画が壊れないように) */
 export const MIN_LTSCALE = 1e-6;
@@ -87,6 +88,34 @@ function replacesOnLayer(session: DocumentSession, layerName: string, map: (enti
   return changes;
 }
 
+/**
+ * 図形を一律に変える変更(map)を、図面の図形と、ブロックの定義の中身(Phase 20)の両方に当てる。
+ * 定義が変われば、その参照も、新しい定義へ向け直す(図面の図形の置き換えに含める)。ブロックが無い図面は、onlyLayer の図形だけを見る(これまでと同じ)。
+ * 戻り値: entityChanges = 図面の図形の置き換え(数を知らせるため、分けて返す)、blockChanges = ブロック表の置き換え。
+ */
+function replacesWithBlocks(session: DocumentSession, map: (entity: CadEntity) => CadEntity, onlyLayer: string | null): { entityChanges: Change[]; blockChanges: Change[] } {
+  const document = session.document;
+  if (document.blocks.length === 0) {
+    return { entityChanges: onlyLayer === null ? replacesForAll(document, map) : replacesOnLayer(session, onlyLayer, map), blockChanges: [] };
+  }
+  const cascade = cascadeBlocks(document, new Map(), map);
+  return { entityChanges: replacesForAll(document, (entity) => cascade.repoint(map(entity))), blockChanges: cascade.changes };
+}
+
+/** レイヤーの図形の数(ブロックの定義の中身を含む。レイヤーの削除の判断に使う) */
+function countInBlocks(session: DocumentSession, layerName: string): { count: number; blocks: string[] } {
+  let count = 0;
+  const blocks: string[] = [];
+  for (const block of session.document.blocks) {
+    const inBlock = block.entities.filter((entity) => entity.layer === layerName).length;
+    if (inBlock > 0) {
+      count += inBlock;
+      blocks.push(block.name);
+    }
+  }
+  return { count, blocks };
+}
+
 const PATCH_LABELS: ReadonlyArray<[keyof LayerPatch, string]> = [
   ["color", "色"],
   ["lineType", "線種"],
@@ -138,9 +167,10 @@ export function editLayer(session: DocumentSession, name: string, patch: LayerPa
     ...(before.locked === true ? { locked: true } : {}),
   };
   const dashes = createDashFactory(session.document.lineTypes, session.document.ltScale);
-  const followers = replacesOnLayer(session, name, (entity) => restyleEntityToLayer(entity, after, dashes, bits));
+  // ブロックの定義の中の、そのレイヤーの図形も、同じ規則で追従する(Phase 20)
+  const { entityChanges: followers, blockChanges } = replacesWithBlocks(session, (entity) => (entity.layer === name ? restyleEntityToLayer(entity, after, dashes, bits) : entity), name);
   const index = session.document.layerIndexByName.get(name)!;
-  const changes: Change[] = [{ kind: "layerReplace", before, after, index }, ...followers];
+  const changes: Change[] = [{ kind: "layerReplace", before, after, index }, ...followers, ...blockChanges];
   const what = PATCH_LABELS.filter(([key]) => patch[key] !== undefined).map(([, label]) => label).join("・");
   const outcome = session.apply({ label: `レイヤー「${name}」の${what}を変更`, changes });
   if (!outcome.ok) return fail(`変更できませんでした: ${outcome.error}`);
@@ -185,11 +215,12 @@ export function renameLayer(session: DocumentSession, from: string, to: string):
   if (!name.ok) return fail(`名前を変えられませんでした: ${name.error}`);
   if (name.value === from) return fail("名前が同じです");
   const after: CadLayer = { ...before, name: name.value };
-  const followers = replacesOnLayer(session, from, (entity) => ({ ...entity, layer: name.value }) as CadEntity);
+  // ブロックの定義の中の、そのレイヤーの図形も、新しい名前に付け替える(Phase 20)
+  const { entityChanges: followers, blockChanges } = replacesWithBlocks(session, (entity) => (entity.layer === from ? ({ ...entity, layer: name.value } as CadEntity) : entity), from);
   const index = session.document.layerIndexByName.get(from)!;
   const outcome = session.apply({
     label: `レイヤー「${from}」を「${name.value}」に名前変更`,
-    changes: [{ kind: "layerReplace", before, after, index }, ...followers],
+    changes: [{ kind: "layerReplace", before, after, index }, ...followers, ...blockChanges],
   });
   if (!outcome.ok) return fail(`名前を変えられませんでした: ${outcome.error}`);
   return { ok: true, message: `レイヤー「${from}」を「${name.value}」に変えました(図形 ${followers.length} 個を付け替えました)` };
@@ -207,6 +238,8 @@ export function deleteLayer(session: DocumentSession, name: string, currentLayer
   if (session.document.layers.length <= 1) return fail("最後のレイヤーは削除できません");
   const count = countEntitiesOnLayer(session.document.entities, name);
   if (count > 0) return fail(`レイヤー「${name}」には図形が ${count} 個あるため、削除できません(先に、図形を別のレイヤーへ移すか、削除してください)`);
+  const inBlocks = countInBlocks(session, name);
+  if (inBlocks.count > 0) return fail(`レイヤー「${name}」は、ブロック ${inBlocks.blocks.map((n) => `「${n}」`).join("")} の中の図形 ${inBlocks.count} 個が使っているため、削除できません`);
   const index = session.document.layerIndexByName.get(name)!;
   const outcome = session.apply({ label: `レイヤー「${name}」を削除`, changes: [{ kind: "layerRemove", layer, index }] });
   if (!outcome.ok) return fail(`削除できませんでした: ${outcome.error}`);
@@ -252,18 +285,10 @@ export function setLineTypeScale(session: DocumentSession, value: number): EditO
   const before = session.document.ltScale;
   if (value === before) return fail("変更がありません(同じ値です)");
   const dashes = createDashFactory(session.document.lineTypes, value);
-  const changes: Change[] = [{ kind: "ltScale", before, after: value }];
-  const entities = session.document.entities;
-  let rescaled = 0;
-  for (let i = 0; i < entities.length; i++) {
-    const entity = entities[i];
-    if (entity.type === "TEXT") continue;
-    const after = rescaleEntityDash(entity, before, dashes);
-    if (after !== entity) {
-      changes.push({ kind: "replace", before: entity, after, index: i });
-      rescaled++;
-    }
-  }
+  // ブロックの定義の中の破線も、新しい尺度で作り直す(Phase 20)
+  const { entityChanges, blockChanges } = replacesWithBlocks(session, (entity) => (entity.type === "TEXT" ? entity : rescaleEntityDash(entity, before, dashes)), null);
+  const rescaled = entityChanges.length;
+  const changes: Change[] = [{ kind: "ltScale", before, after: value }, ...entityChanges, ...blockChanges];
   const outcome = session.apply({ label: "全体の線種尺度を変更", changes });
   if (!outcome.ok) return fail(`変更できませんでした: ${outcome.error}`);
   return { ok: true, message: `全体の線種尺度を ${before} から ${value} に変更しました(破線の図形 ${rescaled} 個の長さを作り直しました)` };

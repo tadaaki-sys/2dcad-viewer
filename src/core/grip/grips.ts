@@ -11,6 +11,7 @@
 //  - DIMENSION: 直線の寸法(水平・垂直・平行)は、測る点(p1・p2)と寸法線の位置。半径・直径・角度は、寸法線の位置だけ
 //    (測る点は、円や角の意味が変わるので、動かさない。STRETCH と同じ規則)
 //  - SPLINE: グリップなし(点列に近似した形なので、制御点ではない)
+//  - INSERT(ブロックの参照): 0 挿入点(参照ごと動かす。Phase 20)
 import type { Affine2D, CadEntity, Point2D } from "../../types/cad";
 import { arcSweep, arcThroughThreePoints, isUsableRadius, normalizeAngle } from "../geometry/construct";
 import { dimensionDefiningPoints, layoutDimension } from "../dimension/dimensionGeometry";
@@ -53,6 +54,7 @@ export function gripCountOf(entity: CadEntity): number {
       return 3;
     case "TEXT":
     case "POINT":
+    case "INSERT":
       return 1;
     case "DIMENSION":
       return gripsOf(entity).length;
@@ -118,6 +120,7 @@ export function gripsOf(entity: CadEntity): Grip[] {
     }
     case "TEXT":
     case "POINT":
+    case "INSERT":
       add(0, "move", entity.position);
       break;
     case "DIMENSION": {
@@ -218,6 +221,7 @@ export function applyGrip(entity: CadEntity, index: number, target: Point2D): Gr
     }
     case "TEXT":
     case "POINT":
+    case "INSERT":
       return translated(entity, grip.point, target);
     case "DIMENSION": {
       const linear = entity.kind === "linear" || entity.kind === "aligned";

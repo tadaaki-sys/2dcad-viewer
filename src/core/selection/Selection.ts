@@ -8,6 +8,7 @@ import {
 } from "../geometry/geometry";
 import { distanceFromPointToDimension, distanceFromPointToText, getEntityPoints, getEntitySegments } from "../geometry/entityGeometry";
 import type { CadEntity, Point2D } from "../../types/cad";
+import { flattenInsert } from "../block/blockGeometry";
 import type { SpatialIndex } from "../spatial/SpatialIndex";
 
 export type SelectionBox = {
@@ -21,8 +22,16 @@ export type BoxSelectionMode = "window" | "crossing";
  * どのEntity種別でも、構成する線分(CIRCLE/ARCはテッセレーション済み)への最短距離で判定する。
  * TEXTだけは中身が詰まった矩形として扱い、バウンディングボックスの内側なら距離0(クリックしやすさ優先)。
  */
-function distanceFromEntity(entity: CadEntity, point: Point2D): number {
+export function distanceFromEntity(entity: CadEntity, point: Point2D): number {
   if (entity.type === "TEXT") return distanceFromPointToText(entity, point);
+  // ブロックの参照は、中身(入れ子を含む)のうち、いちばん近いものまでの距離。中身が空なら、挿入点までの距離
+  if (entity.type === "INSERT") {
+    const leaves = flattenInsert(entity);
+    if (leaves.length === 0) return distance(point, entity.position);
+    let min = Infinity;
+    for (const leaf of leaves) min = Math.min(min, distanceFromEntity(leaf, point));
+    return min;
+  }
   if (entity.type === "DIMENSION") return distanceFromPointToDimension(entity, point);
   if (entity.type === "POINT") return distance(point, entity.position);
   // 円/円弧は折れ線近似ではなく解析的に距離を求める(半径が大きいと近似線分と実際の曲線の差が選択精度に響くため)
@@ -118,6 +127,11 @@ export function isEntityFullyInsideBox(entity: CadEntity, box: SelectionBox): bo
 
 /** boxに一部でも触れていればtrue(Crossing Selection) */
 export function isEntityTouchingBox(entity: CadEntity, box: SelectionBox): boolean {
+  if (entity.type === "INSERT") {
+    // 中身が空の参照は、挿入点が範囲に入れば触れている(窓の選択と同じく、挿入点で選べる)
+    const leaves = flattenInsert(entity);
+    return leaves.length === 0 ? isPointInBox(entity.position, box) : leaves.some((leaf) => isEntityTouchingBox(leaf, box));
+  }
   const points = getEntityPoints(entity);
   if (points.some((point) => isPointInBox(point, box))) return true;
   // 文字は詰まった矩形として扱う。選択範囲が文字の内側に収まっている場合も触れているとみなす
