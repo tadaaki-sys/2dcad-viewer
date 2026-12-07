@@ -53,6 +53,8 @@ import {
   setBlockCategory,
 } from "./app/document/blocks";
 import { insertLibraryBlock } from "./app/document/blockLibraryImport";
+import { copyToClipboard, pasteClipboard } from "./app/document/clipboard";
+import type { Clipboard } from "./app/document/clipboard";
 import { entryFromDocument, findEntry, parseLibraryFile, serializeLibraryFile } from "./core/block/blockLibrary";
 import type { LibraryEntry } from "./core/block/blockLibrary";
 import { BlockLibraryPanel } from "./components/BlockLibraryPanel";
@@ -131,6 +133,17 @@ function historyShortcutOf(event: KeyboardEvent): "undo" | "redo" | null {
   const key = event.key.toLowerCase();
   if (key === "z") return event.shiftKey ? "redo" : "undo";
   if (key === "y" && !event.shiftKey) return "redo";
+  return null;
+}
+
+/** Ctrl+C(COPYCLIP)・Ctrl+Shift+C(COPYBASE)・Ctrl+X(CUTCLIP)・Ctrl+V(PASTECLIP)(Phase 20c)。該当しなければ null */
+function clipboardShortcutOf(event: KeyboardEvent): string | null {
+  if (!(event.ctrlKey || event.metaKey) || event.altKey) return null;
+  const key = event.key.toLowerCase();
+  if (key === "c") return event.shiftKey ? "COPYBASE" : "COPYCLIP";
+  if (event.shiftKey) return null;
+  if (key === "x") return "CUTCLIP";
+  if (key === "v") return "PASTECLIP";
   return null;
 }
 
@@ -227,6 +240,8 @@ export default function App() {
   // ブロックライブラリ(Phase 20b)。図面とは別に、このブラウザに保存する。コマンド(INSERT・LIBINSERT)は、関数で最新の一覧を読む
   const blockLibrary = useBlockLibrary();
   const libraryEntriesRef = useRef<readonly LibraryEntry[]>([]);
+  // クリップボード(Phase 20c)。このタブの中だけ。図面を開き直しても残る(別の図面に貼り付けられる)
+  const clipboardRef = useRef<Clipboard | null>(null);
   useEffect(() => {
     libraryEntriesRef.current = blockLibrary.entries;
   }, [blockLibrary.entries]);
@@ -332,6 +347,7 @@ export default function App() {
           return grip;
         },
         getLibrary: () => libraryEntriesRef.current,
+        getClipboard: () => clipboardRef.current,
       }),
       allocateEntityId: () => {
         const session = documentSessionRef.current;
@@ -1105,7 +1121,9 @@ export default function App() {
         request.type === "makeIndependent" ||
         request.type === "openBlockEditor" ||
         request.type === "closeBlockEditor" ||
-        request.type === "addBasePoint";
+        request.type === "addBasePoint" ||
+        (request.type === "copyToClipboard" && request.cut) ||
+        request.type === "pasteClipboard";
       // ブロック編集の最中は、元の図面の表(レイヤー・グループ・ブロック)を変える依頼と、図面を開く・閉じる依頼を断る
       const tableChange =
         request.type === "setLineTypeScale" ||
@@ -1118,6 +1136,8 @@ export default function App() {
         request.type === "addBasePoint" ||
         // ライブラリからの取り込みは、ブロック表(とレイヤー表)を変える
         (request.type === "insertBlock" && request.library !== undefined) ||
+        // ブロックとしての貼り付けは、ブロック表を変える(図形だけの貼り付けは、表を変えないときだけ認める。pasteClipboard の中で判断)
+        (request.type === "pasteClipboard" && request.asBlock) ||
         request.type === "openFile" ||
         request.type === "closeDocument";
       if (tableChange && blockEditRef.current !== null) {
@@ -1269,6 +1289,37 @@ export default function App() {
         case "openBlockLibrary":
           setShowLibrary(true);
           break;
+        case "copyToClipboard":
+          applyEdit((session, editability) => {
+            const copied = copyToClipboard(session.document, editability, request.ids, request.base);
+            if (!copied.ok) return copied;
+            if (!request.cut) {
+              clipboardRef.current = copied.clipboard;
+              return copied;
+            }
+            // 切り取り: 写した図形だけを消す(消せたときだけ、クリップボードを入れ替える)
+            const label = copied.ids.length === 1 ? "図形を切り取り" : `${copied.ids.length}個の図形を切り取り`;
+            const removed = deleteEntities(session, editability, copied.ids, label);
+            if (!removed.ok) return removed;
+            clipboardRef.current = copied.clipboard;
+            return { ok: true, message: copied.message.replace("クリップボードに写しました", "切り取り、クリップボードに写しました") };
+          });
+          break;
+        case "pasteClipboard": {
+          const clipboard = clipboardRef.current;
+          if (clipboard === null) {
+            appendCommandLog(["クリップボードが空です"]);
+            break;
+          }
+          const style = insertStyle();
+          if (request.asBlock && !style.ok) {
+            appendCommandLog([style.reason]);
+            break;
+          }
+          const placeStyle: InsertStyle = style.ok ? style.style : { layer: "0", color: "#ffffff" };
+          applyEdit((session) => pasteClipboard(session, clipboard, { offset: request.offset, asBlock: request.asBlock, allowTableChanges: blockEditRef.current === null, style: placeStyle }));
+          break;
+        }
         case "explodeInserts":
           applyEdit((session, editability) => explodeInserts(session, editability, request.ids));
           break;
@@ -1559,6 +1610,14 @@ export default function App() {
         if (!isDocumentOpen) return;
         event.preventDefault();
         handleTogglePickStyle();
+        return;
+      }
+      // クリップボードのキー(Phase 20c)。コマンドの実行中は、何もしない(入力欄に文字を打っているときは、ここへ来ないので、文字のコピーは妨げない)
+      const clipboardCommand = clipboardShortcutOf(event);
+      if (clipboardCommand !== null) {
+        if (!isDocumentOpen || commandSession.active !== null) return;
+        event.preventDefault();
+        runCommand(clipboardCommand);
         return;
       }
       const historyShortcut = historyShortcutOf(event);

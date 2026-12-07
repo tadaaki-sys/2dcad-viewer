@@ -68,8 +68,8 @@ export function entryCategory(entry: LibraryEntry): string | null {
   return topBlockOf(entry).category ?? null;
 }
 
-/** 定義を、内側から順に(中身の参照が指す定義を、先に)、最上位の block から届くものだけ集める */
-function reachableInnerFirst(block: CadBlock): CadBlock[] {
+/** 定義を、内側から順に(中身の参照が指す定義を、先に)、図形の並び entities の参照から届くものだけ集める */
+function reachableInnerFirst(entities: readonly CadEntity[]): CadBlock[] {
   const order: CadBlock[] = [];
   const seen = new Set<CadBlock>();
   const visit = (current: CadBlock, depth: number): void => {
@@ -78,8 +78,36 @@ function reachableInnerFirst(block: CadBlock): CadBlock[] {
     for (const entity of current.entities) if (entity.type === "INSERT") visit(entity.block, depth + 1);
     order.push(current);
   };
-  visit(block, 0);
+  for (const entity of entities) if (entity.type === "INSERT") visit(entity.block, 1);
   return order;
+}
+
+/** 図形の並びと、その参照から届く定義(内側が先)・それらが使うレイヤーの設定(表示・ロックは写さない)・破線の線種。ライブラリの件・クリップボード(Phase 20c)で使う */
+export type StyleSource = { blocks: CadBlock[]; layers: LibraryLayer[]; lineTypes: CadLineType[] };
+
+export function styleSourceOf(document: CadDocument, entities: readonly CadEntity[]): StyleSource {
+  const blocks = reachableInnerFirst(entities);
+  const layerNames = new Set<string>();
+  const dashNames = new Set<string>();
+  const note = (entity: CadEntity): void => {
+    layerNames.add(entity.layer);
+    if (entity.type !== "TEXT" && entity.lineDash !== undefined) dashNames.add(keyOf(entity.lineDash.name));
+  };
+  for (const entity of entities) note(entity);
+  for (const block of blocks) for (const entity of block.entities) note(entity);
+  const layers: LibraryLayer[] = [];
+  for (const layer of document.layers) {
+    if (!layerNames.has(layer.name)) continue;
+    if (layer.lineType !== undefined) dashNames.add(keyOf(layer.lineType));
+    layers.push({
+      name: layer.name,
+      color: layer.color,
+      ...(layer.lineType === undefined ? {} : { lineType: layer.lineType }),
+      ...(layer.lineWeight === undefined ? {} : { lineWeight: layer.lineWeight }),
+    });
+  }
+  const lineTypes = document.lineTypes.filter((lineType) => lineType.elements.length > 0 && dashNames.has(keyOf(lineType.name))).map((lineType) => ({ name: lineType.name, elements: lineType.elements.slice() }));
+  return { blocks, layers, lineTypes };
 }
 
 function blockToJson(block: CadBlock): LibraryBlockJson {
@@ -99,28 +127,9 @@ function blockToJson(block: CadBlock): LibraryBlockJson {
 export function entryFromDocument(document: CadDocument, blockName: string, savedAt: string): LibraryEntry | null {
   const top = document.blocks.find((block) => keyOf(block.name) === keyOf(blockName.trim()));
   if (top === undefined) return null;
-  const blocks = reachableInnerFirst(top);
-  const layerNames = new Set<string>();
-  const dashNames = new Set<string>();
-  for (const block of blocks) {
-    for (const entity of block.entities) {
-      layerNames.add(entity.layer);
-      if (entity.type !== "TEXT" && entity.lineDash !== undefined) dashNames.add(keyOf(entity.lineDash.name));
-    }
-  }
-  const layers: LibraryLayer[] = [];
-  for (const layer of document.layers) {
-    if (!layerNames.has(layer.name)) continue;
-    if (layer.lineType !== undefined) dashNames.add(keyOf(layer.lineType));
-    layers.push({
-      name: layer.name,
-      color: layer.color,
-      ...(layer.lineType === undefined ? {} : { lineType: layer.lineType }),
-      ...(layer.lineWeight === undefined ? {} : { lineWeight: layer.lineWeight }),
-    });
-  }
-  const lineTypes = document.lineTypes.filter((lineType) => lineType.elements.length > 0 && dashNames.has(keyOf(lineType.name))).map((lineType) => ({ name: lineType.name, elements: lineType.elements.slice() }));
-  return { name: top.name, blocks: blocks.map(blockToJson), layers, lineTypes, ltScale: document.ltScale, savedAt };
+  // 最上位を1つの参照として扱うと、最上位とその入れ子が、内側から順に集まる
+  const { blocks, layers, lineTypes } = styleSourceOf(document, [{ id: "top", type: "INSERT", layer: "0", color: "#ffffff", block: top, position: top.basePoint, rotation: 0, scale: 1 }]);
+  return { name: top.name, blocks: blocks.map(blockToJson), layers: layers.filter((layer) => blocks.some((block) => block.entities.some((entity) => entity.layer === layer.name))), lineTypes, ltScale: document.ltScale, savedAt };
 }
 
 // ---- 読み込み(外から来たデータとして確かめる) ----

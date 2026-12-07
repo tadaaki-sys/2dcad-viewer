@@ -49,6 +49,8 @@ blockNameOf: NO_EDITING.blockNameOf,
 createBlockPreview: NO_EDITING.createBlockPreview,
 libraryNames: NO_EDITING.libraryNames,
 blockAnchors: NO_EDITING.blockAnchors,
+clipboardInfo: NO_EDITING.clipboardInfo,
+createClipboardPreview: NO_EDITING.createClipboardPreview,
     ...overrides,
   };
   return createAppCommandSession(() => makeContext({ editing }));

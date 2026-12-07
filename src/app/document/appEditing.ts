@@ -18,6 +18,8 @@ import { ANY_EDITABILITY, pickEntityAt, pickTargetOf } from "./picking";
 import type { Editability } from "./editability";
 import type { DocumentSession } from "./documentSession";
 import { prepareLibraryImport } from "./blockLibraryImport";
+import { resolvedClipboard } from "./clipboard";
+import type { Clipboard } from "./clipboard";
 
 export type AppEditingSources = {
   /** 図面の準備ができていて(読み込み中でなく)、編集できるか */
@@ -33,6 +35,8 @@ export type AppEditingSources = {
   takePendingGrip: () => GripTarget | null;
   /** ブロックライブラリの件(Phase 20b)。省略すると、空 */
   getLibrary?: () => readonly LibraryEntry[];
+  /** クリップボードの中身(Phase 20c)。省略すると、空 */
+  getClipboard?: () => Clipboard | null;
 }
 
 export function createAppEditing(sources: AppEditingSources): AppEditing {
@@ -134,6 +138,19 @@ export function createAppEditing(sources: AppEditingSources): AppEditing {
       };
     },
     libraryNames: () => (sources.getLibrary?.() ?? []).map((entry) => entry.name),
+    clipboardInfo: () => {
+      const clipboard = sources.getClipboard?.() ?? null;
+      if (clipboard === null) return null;
+      // B で選ぶ点は、貼り付け先の図面の定義で求める(同じ名前の定義は、図面のものを使って貼り付けるため)
+      const resolved = resolvedClipboard(sources.getSession()?.document ?? null, clipboard);
+      return { count: clipboard.entities.length, basePoint: clipboard.basePoint, anchors: resolved.anchors };
+    },
+    createClipboardPreview: () => {
+      const clipboard = sources.getClipboard?.() ?? null;
+      if (clipboard === null) return () => [];
+      const preview = createSelectionPreview(resolvedClipboard(sources.getSession()?.document ?? null, clipboard).entities);
+      return (offset) => preview([translationMatrix(offset.x, offset.y)]);
+    },
     blockAnchors: (name, source = "drawing") => {
       const block = blockFrom(name, source);
       return block === undefined ? null : { basePoint: block.basePoint, points: block.basePoints ?? [] };

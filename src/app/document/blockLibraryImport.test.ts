@@ -8,7 +8,7 @@ import { BYLAYER_ALL } from "../../core/style/byLayer";
 import { entryFromDocument } from "../../core/block/blockLibrary";
 import type { LibraryEntry } from "../../core/block/blockLibrary";
 import { DocumentSession } from "./documentSession";
-import { insertLibraryBlock } from "./blockLibraryImport";
+import { insertLibraryBlock, prepareEntitiesImport } from "./blockLibraryImport";
 import type { InsertStyle } from "./blocks";
 import { createAppEditing } from "./appEditing";
 import { createEditability } from "./editability";
@@ -194,5 +194,35 @@ describe("the INSERT preview of a library block (Codex review)", () => {
       getLibrary: () => [entry],
     });
     expect(app2.createBlockPreview("conveyor", "library")(pt(0, 0), 1, 0).some((shape) => shape.kind === "circle")).toBe(true);
+  });
+});
+
+describe("prepareEntitiesImport (the clipboard, Phase 20c)", () => {
+  it("drops the source link and dimension references (they mean nothing in another drawing or outside one), and creates no changes when everything exists", () => {
+    const linked = { id: "e5", type: "LINE", layer: "0", color: "#ffffff", start: pt(0, 0), end: pt(1, 0), sourceRecord: { id: "e5", matrix: [1, 0, 0, 1, 0, 0] } } as CadEntity;
+    const dimension = {
+      id: "d",
+      type: "DIMENSION",
+      layer: "0",
+      color: "#ffffff",
+      kind: "aligned",
+      p1: pt(0, 0),
+      p2: pt(10, 0),
+      position: pt(5, 5),
+      values: { textHeight: 2.5, arrowSize: 2.5, decimals: 0, angleDecimals: 0, unit: "mm", showUnit: false, extensionOffset: 1 },
+      refs: [{ slot: "p1", id: "e5", anchor: { kind: "start" } }],
+    } as CadEntity;
+    const document = createDocument({ layers: [{ name: "0", color: "#ffffff", visible: true }], entities: [], blocks: [] });
+    const prepared = prepareEntitiesImport(document, { layers: [{ name: "0", color: "#ffffff" }], lineTypes: [], ltScale: 1 }, [linked, dimension]);
+    if (typeof prepared === "string") throw new Error(prepared);
+    expect(prepared.changes).toEqual([]);
+    expect("sourceRecord" in prepared.entities[0]).toBe(false);
+    expect("refs" in prepared.entities[1]).toBe(false);
+  });
+
+  it("a layer the source has no setting for is refused with its name", () => {
+    const document = createDocument({ layers: [{ name: "0", color: "#ffffff", visible: true }], entities: [], blocks: [] });
+    const line = { id: "a", type: "LINE", layer: "Ghost", color: "#ffffff", start: pt(0, 0), end: pt(1, 0) } as CadEntity;
+    expect(prepareEntitiesImport(document, { layers: [], lineTypes: [], ltScale: 1 }, [line])).toContain("レイヤー「Ghost」");
   });
 });

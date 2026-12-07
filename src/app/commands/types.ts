@@ -100,7 +100,12 @@ export type AppRequest =
   /** ブロックライブラリのパネルを開く(Phase 20b) */
   | { type: "openBlockLibrary" }
   /** 名前付きの基準点を、置いた参照の上の点に付ける(Phase 20b。replace なら、同じ名前の点を置き換える) */
-  | { type: "addBasePoint"; id: EntityId; name: string; point: Point2D; replace: boolean };
+  | { type: "addBasePoint"; id: EntityId; name: string; point: Point2D; replace: boolean }
+  // ---- クリップボード(Phase 20c) ----
+  /** 選んだ図形をクリップボードに写す。base = 基点(null なら範囲の左下)。cut なら、写した図形を消す(Undo は1段階) */
+  | { type: "copyToClipboard"; ids: readonly EntityId[]; base: Point2D | null; cut: boolean }
+  /** クリップボードの中身を貼り付ける。offset = 写したときの位置からの移動量。asBlock なら、新しいブロックの参照1つとして置く */
+  | { type: "pasteClipboard"; offset: Point2D; asBlock: boolean };
 
 /** グリップを指したクリック(どの図形の、何番のグリップか。point は、そのグリップの位置) */
 export type GripTarget = { id: EntityId; index: number; point: Point2D }
@@ -142,6 +147,8 @@ export type BlockSource = "drawing" | "library";
 
 /** ブロックの基準点と、名前付きの基準点(定義の座標) */
 export type BlockAnchors = { basePoint: Point2D; points: readonly CadBlockPoint[] };
+/** クリップボードの中身の概要(Phase 20c)。anchors = 貼り付けで選べる、参照の名前付きの基準点(呼び名と、写したときの位置) */
+export type ClipboardInfo = { count: number; basePoint: Point2D; anchors: readonly { label: string; point: Point2D }[] };
 
 /** 編集コマンド(MOVE・COPY・ROTATE・DELETE・MIRROR・SCALE・STRETCH・OFFSET・BREAK・FILLET・CHAMFER)が使う、図面の編集に関する情報。画面の側が、いまの図面と選択から作る */
 export type AppEditing = {
@@ -192,6 +199,10 @@ export type AppEditing = {
   libraryNames: () => readonly string[];
   /** ブロックの基準点と、名前付きの基準点。ブロックが無ければ null。source を省くと図面のブロック */
   blockAnchors: (name: string, source?: BlockSource) => BlockAnchors | null;
+  /** クリップボードの中身の概要(空なら null)(Phase 20c) */
+  clipboardInfo: () => ClipboardInfo | null;
+  /** クリップボードの中身を、移動量 offset だけ動かした仮表示(Phase 20c) */
+  createClipboardPreview: () => (offset: Point2D) => readonly PreviewShape[];
 };
 
 /** 編集できない状態(図面が無い・準備中)。初期値と、テストで使う */
@@ -216,6 +227,8 @@ export const NO_EDITING: AppEditing = {
   createBlockPreview: () => () => [],
   libraryNames: () => [],
   blockAnchors: () => null,
+  clipboardInfo: () => null,
+  createClipboardPreview: () => () => [],
 };
 
 /** コマンドを始める時点のアプリの状態 */
