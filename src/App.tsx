@@ -38,7 +38,26 @@ import { GroupPanel } from "./components/GroupPanel";
 import type { CadGroup } from "./types/cad";
 import { createDocument, documentFromCadModel, getBlock, hasEntity } from "./core/model";
 import type { CadDocument } from "./core/model";
-import { blockUsage, createBlock, deleteBlock, explodeInserts, insertBlock, makeIndependent, redefineBlockContents, renameBlock, setBlockCategory } from "./app/document/blocks";
+import {
+  addBasePoint,
+  blockUsage,
+  createBlock,
+  deleteBasePoint,
+  deleteBlock,
+  explodeInserts,
+  insertBlock,
+  makeIndependent,
+  redefineBlockContents,
+  renameBasePoint,
+  renameBlock,
+  setBlockCategory,
+} from "./app/document/blocks";
+import { insertLibraryBlock } from "./app/document/blockLibraryImport";
+import { entryFromDocument, findEntry, parseLibraryFile, serializeLibraryFile } from "./core/block/blockLibrary";
+import type { LibraryEntry } from "./core/block/blockLibrary";
+import { BlockLibraryPanel } from "./components/BlockLibraryPanel";
+import { useBlockLibrary } from "./hooks/useBlockLibrary";
+import type { LibraryOutcome } from "./hooks/useBlockLibrary";
 import type { InsertStyle } from "./app/document/blocks";
 import { BlockPanel } from "./components/BlockPanel";
 import type { BlockRow } from "./components/BlockPanel";
@@ -205,6 +224,13 @@ export default function App() {
   const [sourceSummary, setSourceSummary] = useState<SourceSummary | null>(null);
   const cadCanvasRef = useRef<CadCanvasHandle>(null);
   const { recentFiles, addRecentFile } = useRecentFiles();
+  // ブロックライブラリ(Phase 20b)。図面とは別に、このブラウザに保存する。コマンド(INSERT・LIBINSERT)は、関数で最新の一覧を読む
+  const blockLibrary = useBlockLibrary();
+  const libraryEntriesRef = useRef<readonly LibraryEntry[]>([]);
+  useEffect(() => {
+    libraryEntriesRef.current = blockLibrary.entries;
+  }, [blockLibrary.entries]);
+  const [showLibrary, setShowLibrary] = useState(false);
 
   const selectedEntities = useMemo(
     () => cadModel?.entities.filter((entity) => selectedEntityIds.has(entity.id)) ?? [],
@@ -305,6 +331,7 @@ export default function App() {
           pendingGripRef.current = null;
           return grip;
         },
+        getLibrary: () => libraryEntriesRef.current,
       }),
       allocateEntityId: () => {
         const session = documentSessionRef.current;
@@ -993,6 +1020,54 @@ export default function App() {
   const handleRenameBlock = useCallback((from: string, to: string) => layerTableLocked() ?? runLayerEdit((session) => renameBlock(session, from, to)), [layerTableLocked, runLayerEdit]);
   const handleSetBlockCategory = useCallback((name: string, category: string) => layerTableLocked() ?? runLayerEdit((session) => setBlockCategory(session, name, category)), [layerTableLocked, runLayerEdit]);
   const handleDeleteBlock = useCallback((name: string) => layerTableLocked() ?? runLayerEdit((session) => deleteBlock(session, name)), [layerTableLocked, runLayerEdit]);
+  const handleRenameBasePoint = useCallback(
+    (block: string, from: string, to: string) => layerTableLocked() ?? runLayerEdit((session) => renameBasePoint(session, block, from, to)),
+    [layerTableLocked, runLayerEdit],
+  );
+  const handleDeleteBasePoint = useCallback((block: string, name: string) => layerTableLocked() ?? runLayerEdit((session) => deleteBasePoint(session, block, name)), [layerTableLocked, runLayerEdit]);
+
+  // ---- ブロックライブラリ(Phase 20b) ----
+  const libraryKeys = useMemo(() => new Set(blockLibrary.entries.map((entry) => entry.name.toUpperCase())), [blockLibrary.entries]);
+  const drawingBlockKeys = useMemo(() => new Set((blockTableDocument?.blocks ?? []).map((block) => block.name.toUpperCase())), [blockTableDocument]);
+  /** 図面のブロックを、ライブラリに登録する(ブロック編集の最中も、元の図面のブロックを登録する) */
+  const handleRegisterBlock = useCallback(
+    async (name: string, overwrite: boolean): Promise<LibraryOutcome> => {
+      const document = blockEditRef.current?.main.document ?? documentSessionRef.current?.document ?? null;
+      const entry = document === null ? null : entryFromDocument(document, name, new Date().toISOString());
+      const outcome: LibraryOutcome = entry === null ? { ok: false, message: `ブロック「${name}」がありません` } : await blockLibrary.register(entry, overwrite);
+      appendCommandLog([outcome.message]);
+      return outcome;
+    },
+    [blockLibrary, appendCommandLog],
+  );
+  const logLibrary = useCallback(
+    async (run: () => Promise<LibraryOutcome>): Promise<LibraryOutcome> => {
+      const outcome = await run();
+      appendCommandLog([outcome.message]);
+      return outcome;
+    },
+    [appendCommandLog],
+  );
+  const handleReadLibraryFile = useCallback(async (file: File) => parseLibraryFile(await file.text()), []);
+  const handleExportLibrary = useCallback(
+    (entries: readonly LibraryEntry[]): LibraryOutcome => {
+      try {
+        const blob = new Blob([serializeLibraryFile(entries, new Date().toISOString())], { type: "application/json" });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = "block-library.json";
+        link.click();
+        window.setTimeout(() => URL.revokeObjectURL(url), 0);
+        const outcome: LibraryOutcome = { ok: true, message: `ブロックライブラリの ${entries.length} 件を、ファイル(block-library.json)に書き出しました` };
+        appendCommandLog([outcome.message]);
+        return outcome;
+      } catch (error) {
+        return { ok: false, message: `書き出せませんでした: ${error instanceof Error ? error.message : String(error)}` };
+      }
+    },
+    [appendCommandLog],
+  );
 
   const executeRequest = useCallback(
     (request: AppRequest) => {
@@ -1029,7 +1104,8 @@ export default function App() {
         request.type === "explodeInserts" ||
         request.type === "makeIndependent" ||
         request.type === "openBlockEditor" ||
-        request.type === "closeBlockEditor";
+        request.type === "closeBlockEditor" ||
+        request.type === "addBasePoint";
       // ブロック編集の最中は、元の図面の表(レイヤー・グループ・ブロック)を変える依頼と、図面を開く・閉じる依頼を断る
       const tableChange =
         request.type === "setLineTypeScale" ||
@@ -1039,6 +1115,9 @@ export default function App() {
         request.type === "createBlock" ||
         request.type === "makeIndependent" ||
         request.type === "openBlockEditor" ||
+        request.type === "addBasePoint" ||
+        // ライブラリからの取り込みは、ブロック表(とレイヤー表)を変える
+        (request.type === "insertBlock" && request.library !== undefined) ||
         request.type === "openFile" ||
         request.type === "closeDocument";
       if (tableChange && blockEditRef.current !== null) {
@@ -1171,9 +1250,25 @@ export default function App() {
             appendCommandLog([style.reason]);
             break;
           }
+          const library = request.library;
+          if (library !== undefined) {
+            const entry = findEntry(libraryEntriesRef.current, request.name);
+            if (entry === undefined) {
+              appendCommandLog([`ブロック「${request.name}」は、ブロックライブラリにありません(削除された可能性があります)`]);
+              break;
+            }
+            applyEdit((session) => insertLibraryBlock(session, entry, library.mode, request.position, request.scale, request.rotation, style.style));
+            break;
+          }
           applyEdit((session) => insertBlock(session, request.name, request.position, request.scale, request.rotation, style.style));
           break;
         }
+        case "addBasePoint":
+          applyEdit((session, editability) => addBasePoint(session, editability, request.id, request.name, request.point, request.replace));
+          break;
+        case "openBlockLibrary":
+          setShowLibrary(true);
+          break;
         case "explodeInserts":
           applyEdit((session, editability) => explodeInserts(session, editability, request.ids));
           break;
@@ -1293,6 +1388,17 @@ export default function App() {
       setShowBlocks(false);
       applyCommandResult(commandSession.run("INSERT"));
       if (commandSession.active?.name === "INSERT" && commandSession.active.expect === "text") applyCommandResult(commandSession.submitText(name), name);
+      commandInputRef.current?.focus();
+    },
+    [applyCommandResult, commandSession],
+  );
+
+  /** ライブラリのパネルの「挿入」: LIBINSERT を始めて、ブロック名を答える(図面に同じ名前があれば、どちらを使うか聞かれる) */
+  const handleInsertFromLibrary = useCallback(
+    (name: string) => {
+      setShowLibrary(false);
+      applyCommandResult(commandSession.run("LIBINSERT"));
+      if (commandSession.active?.name === "LIBINSERT" && commandSession.active.expect === "text") applyCommandResult(commandSession.submitText(name), name);
       commandInputRef.current?.focus();
     },
     [applyCommandResult, commandSession],
@@ -1744,6 +1850,10 @@ export default function App() {
           {showBlocks && (
             <BlockPanel
               rows={blockRows}
+              libraryKeys={libraryKeys}
+              onRegister={handleRegisterBlock}
+              onRenameBasePoint={handleRenameBasePoint}
+              onDeleteBasePoint={handleDeleteBasePoint}
               editing={blockEditName}
               onInsert={handleInsertFromPanel}
               onEdit={(name) => executeRequest({ type: "openBlockEditor", name })}
@@ -1751,6 +1861,22 @@ export default function App() {
               onSetCategory={handleSetBlockCategory}
               onDelete={handleDeleteBlock}
               onClose={() => setShowBlocks(false)}
+            />
+          )}
+          {showLibrary && (
+            <BlockLibraryPanel
+              entries={blockLibrary.entries}
+              status={blockLibrary.status}
+              note={blockLibrary.loadNote}
+              drawingBlockKeys={drawingBlockKeys}
+              canInsert={isDocumentEditable && loadingProgress === null}
+              onInsert={handleInsertFromLibrary}
+              onRetitle={(name, nextName, nextCategory) => logLibrary(() => blockLibrary.retitle(name, nextName, nextCategory))}
+              onRemove={(name) => logLibrary(() => blockLibrary.remove(name))}
+              onReadFile={handleReadLibraryFile}
+              onImport={(entries, overwrite) => logLibrary(() => blockLibrary.importEntries(entries, overwrite))}
+              onExport={handleExportLibrary}
+              onClose={() => setShowLibrary(false)}
             />
           )}
           {blockEditName !== null && (

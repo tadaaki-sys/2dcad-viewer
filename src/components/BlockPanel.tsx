@@ -2,6 +2,7 @@ import { useState } from "react";
 import type { KeyboardEvent } from "react";
 import type { EditOutcome } from "../app/document/editing";
 import type { CadBlock } from "../types/cad";
+import type { LibraryOutcome } from "../hooks/useBlockLibrary";
 import "./LayerManagerPanel.css";
 
 /** パネルに見せる、ブロック1つ分の情報 */
@@ -9,6 +10,12 @@ export type BlockRow = { block: CadBlock; references: number; usedIn: readonly s
 
 type BlockPanelProps = {
   rows: readonly BlockRow[];
+  /** ブロックライブラリにある名前(大文字)。登録済みの印に使う(Phase 20b) */
+  libraryKeys: ReadonlySet<string>;
+  /** ブロックを、ライブラリに登録する(overwrite でなければ、同じ名前があると断る) */
+  onRegister: (name: string, overwrite: boolean) => Promise<LibraryOutcome>;
+  onRenameBasePoint: (block: string, from: string, to: string) => EditOutcome;
+  onDeleteBasePoint: (block: string, name: string) => EditOutcome;
   /** ブロック編集(BEDIT)の最中なら、編集しているブロック名 */
   editing: string | null;
   onInsert: (name: string) => void;
@@ -25,10 +32,22 @@ type Editing = { name: string; field: "name" | "category"; text: string };
  * ブロックの一覧のパネル(BLOCKS。Phase 20a)。表示と入力だけ。ブロックの作成は BLOCK、挿入は INSERT(このパネルの「挿入」からも始められる)。
  * 名前・分類の変更・削除は、Undo の1段階。分類ごとにまとめて表示する。
  */
-export function BlockPanel({ rows, editing, onInsert, onEdit, onRename, onSetCategory, onDelete, onClose }: BlockPanelProps) {
-  const [result, setResult] = useState<EditOutcome | null>(null);
+export function BlockPanel({ rows, libraryKeys, onRegister, onRenameBasePoint, onDeleteBasePoint, editing, onInsert, onEdit, onRename, onSetCategory, onDelete, onClose }: BlockPanelProps) {
+  const [result, setResult] = useState<EditOutcome | LibraryOutcome | null>(null);
   const [field, setField] = useState<Editing | null>(null);
   const [filter, setFilter] = useState("");
+  /** 名前付きの基準点の一覧を開いているブロック */
+  const [pointsOf, setPointsOf] = useState<string | null>(null);
+  /** 基準点の名前を変えている点(ブロック名・点の名前・入力中の文字) */
+  const [pointField, setPointField] = useState<{ block: string; name: string; text: string } | null>(null);
+  /** ライブラリに同じ名前があり、上書きを確かめているブロック */
+  const [confirmRegister, setConfirmRegister] = useState<string | null>(null);
+
+  async function register(name: string, overwrite: boolean): Promise<void> {
+    const outcome = await onRegister(name, overwrite);
+    setResult(outcome);
+    setConfirmRegister(null);
+  }
 
   function handleKeyDown(event: KeyboardEvent<HTMLDivElement>): void {
     if (event.nativeEvent.isComposing || event.keyCode === 229) return;
@@ -79,7 +98,8 @@ export function BlockPanel({ rows, editing, onInsert, onEdit, onRename, onSetCat
                   const name = row.block.name;
                   const editingThis = field?.name === name ? field : null;
                   return (
-                    <div key={name} className="layer-manager__row" data-testid={`block-row-${name}`}>
+                    <div key={name}>
+                    <div className="layer-manager__row" data-testid={`block-row-${name}`}>
                       {editingThis !== null ? (
                         <input
                           type="text"
@@ -121,6 +141,76 @@ export function BlockPanel({ rows, editing, onInsert, onEdit, onRename, onSetCat
                       <button type="button" data-testid={`block-delete-${name}`} disabled={inBlockEditor || row.references > 0 || row.usedIn.length > 0} onClick={() => setResult(onDelete(name))}>
                         削除
                       </button>
+                      <button
+                        type="button"
+                        data-testid={`block-points-${name}`}
+                        title="名前付きの基準点(BPOINT で付けます)"
+                        onClick={() => setPointsOf(pointsOf === name ? null : name)}
+                      >
+                        基準点{(row.block.basePoints?.length ?? 0) > 0 ? `(${row.block.basePoints?.length})` : ""}
+                      </button>
+                      {confirmRegister === name ? (
+                        <>
+                          <button type="button" data-testid={`block-register-overwrite-${name}`} onClick={() => void register(name, true)}>
+                            上書き
+                          </button>
+                          <button type="button" onClick={() => setConfirmRegister(null)}>
+                            やめる
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          data-testid={`block-register-${name}`}
+                          title={libraryKeys.has(name.toUpperCase()) ? "ライブラリに同じ名前があります(上書きを確かめます)" : "ブロックライブラリに登録します(別の図面でも使えます)"}
+                          onClick={() => (libraryKeys.has(name.toUpperCase()) ? setConfirmRegister(name) : void register(name, false))}
+                        >
+                          {libraryKeys.has(name.toUpperCase()) ? "登録済" : "登録"}
+                        </button>
+                      )}
+                    </div>
+                    {pointsOf === name && (
+                      <div className="block-panel__points" data-testid={`block-points-list-${name}`}>
+                        {(row.block.basePoints ?? []).length === 0 ? (
+                          <div className="layer-manager__note">名前付きの基準点はありません。BPOINT で、置いた参照の上に付けられます。</div>
+                        ) : (
+                          (row.block.basePoints ?? []).map((point) => {
+                            const renaming = pointField !== null && pointField.block === name && pointField.name === point.name ? pointField : null;
+                            return (
+                              <div key={point.name} className="layer-manager__row" data-testid={`block-point-${name}-${point.name}`}>
+                                {renaming !== null ? (
+                                  <input
+                                    type="text"
+                                    autoFocus
+                                    className="layer-manager__input layer-manager__name"
+                                    aria-label="新しい基準点の名前"
+                                    data-testid={`block-point-name-input-${name}-${point.name}`}
+                                    value={renaming.text}
+                                    onChange={(event) => setPointField({ ...renaming, text: event.target.value })}
+                                    onKeyDown={(event) => {
+                                      if (event.key !== "Enter" || event.nativeEvent.isComposing || event.keyCode === 229) return;
+                                      const outcome = onRenameBasePoint(name, point.name, renaming.text);
+                                      setResult(outcome);
+                                      if (outcome.ok) setPointField(null);
+                                    }}
+                                  />
+                                ) : (
+                                  <span className="layer-manager__name">
+                                    {point.name}({Number(point.point.x.toFixed(3))}, {Number(point.point.y.toFixed(3))})
+                                  </span>
+                                )}
+                                <button type="button" disabled={inBlockEditor} data-testid={`block-point-rename-${name}-${point.name}`} onClick={() => setPointField(renaming === null ? { block: name, name: point.name, text: point.name } : null)}>
+                                  名前
+                                </button>
+                                <button type="button" disabled={inBlockEditor} data-testid={`block-point-delete-${name}-${point.name}`} onClick={() => setResult(onDeleteBasePoint(name, point.name))}>
+                                  削除
+                                </button>
+                              </div>
+                            );
+                          })
+                        )}
+                      </div>
+                    )}
                     </div>
                   );
                 })}
@@ -133,7 +223,9 @@ export function BlockPanel({ rows, editing, onInsert, onEdit, onRename, onSetCat
           {result.message}
         </div>
       )}
-      <div className="layer-manager__note">数は、図面に置いた参照の数です(「+」は、ほかのブロックの中でも使われているもの)。削除できるのは、使われていないブロックだけです。</div>
+      <div className="layer-manager__note">
+        数は、図面に置いた参照の数です(「+」は、ほかのブロックの中でも使われているもの)。削除できるのは、使われていないブロックだけです。「登録」で、ブロックライブラリ(BLOCKLIB)に写し、別の図面でも使えます。
+      </div>
       <div className="layer-manager__actions">
         <button type="button" data-testid="block-panel-close" onClick={onClose}>
           閉じる

@@ -6,7 +6,20 @@ import { BYLAYER_ALL } from "../../core/style/byLayer";
 import { flattenInsert } from "../../core/block/blockGeometry";
 import { createEditability, withLockedLayers } from "./editability";
 import { DocumentSession } from "./documentSession";
-import { blockUsage, createBlock, deleteBlock, explodeInserts, insertBlock, makeIndependent, redefineBlockContents, renameBlock, setBlockCategory } from "./blocks";
+import {
+  addBasePoint,
+  blockUsage,
+  createBlock,
+  deleteBasePoint,
+  deleteBlock,
+  explodeInserts,
+  insertBlock,
+  makeIndependent,
+  redefineBlockContents,
+  renameBasePoint,
+  renameBlock,
+  setBlockCategory,
+} from "./blocks";
 import type { InsertStyle } from "./blocks";
 import { createGroup } from "./grouping";
 import { deleteLayer, editLayer, renameLayer, setLayerLocked, setLineTypeScale } from "./layering";
@@ -289,5 +302,77 @@ describe("layer edits reach inside definitions", () => {
     session.undo();
     expect(getBlock(session.document, "U")!.entities[0]).toMatchObject({ layer: "W", color: "#ff0000" });
     expect(setLineTypeScale(session, 2).ok).toBe(true);
+  });
+});
+
+describe("named base points (Phase 20b)", () => {
+  /** n0 でブロック U を作り(基準点 0,0)、参照を、倍率 2・回転 90°・鏡像で、(100, 100) にもう1つ置く */
+  function placed() {
+    const { session, editability } = setup();
+    make(session, editability, ["n0"], "U");
+    insertBlock(session, "U", pt(100, 100), 2, Math.PI / 2, STYLE);
+    const second = inserts(session)[1];
+    const mirrored = { ...second, mirrored: true };
+    session.apply({ label: "mirror", changes: [{ kind: "replace", before: second, after: mirrored, index: session.document.entities.indexOf(second) }] });
+    return { session, editability, first: inserts(session)[0], second: inserts(session)[1] };
+  }
+
+  it("BPOINT on a transformed insert stores the point in definition coordinates; every insert of the block gets it; one undo step", () => {
+    const { session, editability, second } = placed();
+    // 回転・鏡像・倍率2 の参照で、定義の (10, 0) は、(100, 120)
+    const result = addBasePoint(session, editability, second.id, " Outlet ", pt(100, 120), false);
+    expect(result.ok).toBe(true);
+    expect(result.message).toContain("10, 0");
+    const block = getBlock(session.document, "U")!;
+    expect(block.basePoints).toHaveLength(1);
+    expect(block.basePoints![0].name).toBe("Outlet");
+    expect(block.basePoints![0].point.x).toBeCloseTo(10, 9);
+    expect(block.basePoints![0].point.y).toBeCloseTo(0, 9);
+    expect(inserts(session).every((insert) => insert.block === block)).toBe(true);
+    session.undo();
+    expect(getBlock(session.document, "U")!.basePoints).toBeUndefined();
+  });
+
+  it("a name already used is refused unless replacing; rename and delete work and are undoable; bad names and too many points are refused", () => {
+    const { session, editability, first } = placed();
+    addBasePoint(session, editability, first.id, "Inlet", pt(0, 0), false);
+    const again = addBasePoint(session, editability, inserts(session)[0].id, "INLET", pt(5, 0), false);
+    expect(again.ok).toBe(false);
+    expect(again.message).toContain("すでにあります");
+    expect(addBasePoint(session, editability, inserts(session)[0].id, "inlet", pt(5, 0), true).ok).toBe(true);
+    expect(getBlock(session.document, "U")!.basePoints).toEqual([{ name: "Inlet", point: pt(5, 0) }]);
+    expect(addBasePoint(session, editability, inserts(session)[0].id, "", pt(5, 0), false).ok).toBe(false);
+    expect(renameBasePoint(session, "u", "inlet", "In").ok).toBe(true);
+    expect(getBlock(session.document, "U")!.basePoints![0].name).toBe("In");
+    expect(renameBasePoint(session, "U", "nope", "x").ok).toBe(false);
+    expect(deleteBasePoint(session, "U", "IN").ok).toBe(true);
+    expect(getBlock(session.document, "U")!.basePoints).toBeUndefined();
+    session.undo();
+    expect(getBlock(session.document, "U")!.basePoints![0].name).toBe("In");
+    for (let i = 1; i < 64; i++) addBasePoint(session, editability, inserts(session)[0].id, `P${i}`, pt(i, 0), false);
+    expect(getBlock(session.document, "U")!.basePoints).toHaveLength(64);
+    expect(addBasePoint(session, editability, inserts(session)[0].id, "P64", pt(0, 0), false).message).toContain("64 個まで");
+  });
+
+  it("refuses an insert on a locked layer and a figure that is not an insert", () => {
+    const { session, editability, first } = placed();
+    setLayerLocked(session, "P", true);
+    const locked = addBasePoint(session, editability, first.id, "A", pt(0, 0), false);
+    expect(locked.ok).toBe(false);
+    expect(locked.message).toContain("ロック");
+    expect(addBasePoint(session, editability, "n1", "A", pt(0, 0), false).ok).toBe(false);
+  });
+
+  it("the points survive BEDIT saving, redefinition by BLOCK, renaming and BLOCKINDEP (the copy keeps them)", () => {
+    const { session, editability, first } = placed();
+    addBasePoint(session, editability, first.id, "Inlet", pt(0, 0), false);
+    redefineBlockContents(session, "U", [line("z", 0)]);
+    expect(getBlock(session.document, "U")!.basePoints).toHaveLength(1);
+    make(session, editability, ["n1"], "U", pt(0, 0), true);
+    expect(getBlock(session.document, "U")!.basePoints).toHaveLength(1);
+    renameBlock(session, "U", "V");
+    expect(getBlock(session.document, "V")!.basePoints).toHaveLength(1);
+    makeIndependent(session, editability, [inserts(session)[0].id]);
+    expect(getBlock(session.document, "V_1")!.basePoints).toEqual(getBlock(session.document, "V")!.basePoints);
   });
 });

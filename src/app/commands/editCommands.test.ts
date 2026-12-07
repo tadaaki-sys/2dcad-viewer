@@ -40,6 +40,8 @@ groupNameOf: NO_EDITING.groupNameOf,
 blockNames: NO_EDITING.blockNames,
 blockNameOf: NO_EDITING.blockNameOf,
 createBlockPreview: NO_EDITING.createBlockPreview,
+libraryNames: NO_EDITING.libraryNames,
+blockAnchors: NO_EDITING.blockAnchors,
     ...overrides,
   };
   const context = makeContext({ editing });
@@ -345,6 +347,8 @@ groupNameOf: NO_EDITING.groupNameOf,
 blockNames: NO_EDITING.blockNames,
 blockNameOf: NO_EDITING.blockNameOf,
 createBlockPreview: NO_EDITING.createBlockPreview,
+libraryNames: NO_EDITING.libraryNames,
+blockAnchors: NO_EDITING.blockAnchors,
     };
     const session = createAppCommandSession(() => makeContext({ editing }));
     session.submitText("move");

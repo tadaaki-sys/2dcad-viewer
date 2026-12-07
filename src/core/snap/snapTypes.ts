@@ -17,6 +17,8 @@ export type SnapType =
 export type SnapCandidate = {
   point: Point2D;
   type: SnapType;
+  /** 目印に添える名前(ブロックの名前付きの基準点の名前など。Phase 20b)。無ければ、種類の名前だけ */
+  label?: string;
 };
 
 /** 図形に吸着する種類(OSNAP の対象)。表示の順 */

@@ -3,8 +3,16 @@
 //
 // 定義を直すときは、新しい定義のオブジェクトを作り、ブロック表の定義を置き換え、その名前の参照(図面の参照・ほかの定義の中の入れ子の参照)を、
 // すべて新しい定義へ向け直す(cascadeBlocks)。参照は、定義を指すだけなので、定義を直すと、配置済みの参照が、すべて変わる。
-import { blockUses, expandInsert, inheritFromInsert, insertMatrix, leafCountOf, MAX_BLOCK_LEAVES } from "../../core/block/blockGeometry";
-import { uniqueBlockName, validateBlockCategory, validateBlockName, validateInsertScale } from "../../core/block/blockRules";
+import { blockUses, definitionPoint, expandInsert, inheritFromInsert, insertMatrix, leafCountOf, MAX_BLOCK_LEAVES } from "../../core/block/blockGeometry";
+import {
+  findBasePoint,
+  MAX_BASE_POINTS,
+  uniqueBlockName,
+  validateBasePointName,
+  validateBlockCategory,
+  validateBlockName,
+  validateInsertScale,
+} from "../../core/block/blockRules";
 import type { Change } from "../../core/history";
 import { getBlock, getEntity, indexOfEntity } from "../../core/model";
 import type { CadDocument, EntityId } from "../../core/model";
@@ -177,6 +185,8 @@ export function createBlock(session: DocumentSession, editability: Editability, 
     name: name.value,
     ...(category.value === null ? {} : { category: category.value }),
     basePoint: { x: input.basePoint.x, y: input.basePoint.y },
+    // 定義し直すときは、名前付きの基準点(Phase 20b。定義の座標)を引き継ぐ(BPOINT で付け直せる)
+    ...(existing?.basePoints === undefined ? {} : { basePoints: existing.basePoints }),
     entities: contents,
   };
   const removes: Change[] = [];
@@ -360,6 +370,79 @@ export function deleteBlock(session: DocumentSession, name: string): EditOutcome
   const outcome = session.apply({ label: `ブロック「${block.name}」を削除`, changes: [{ kind: "blockRemove", block, index: document.blocks.indexOf(block) }] });
   if (!outcome.ok) return fail(`削除できませんでした: ${outcome.error}`);
   return { ok: true, message: `ブロック「${block.name}」を削除しました` };
+}
+
+/** 定義を next に置き換え、その名前の参照・入れ子を、すべて新しい定義へ向け直す、1つの変更を適用する */
+function applyRedefinition(session: DocumentSession, block: CadBlock, next: CadBlock, label: string): { ok: true } | { ok: false; error: string } {
+  const document = session.document;
+  const cascade = cascadeBlocks(document, new Map([[keyOf(block.name), next]]));
+  const outcome = session.apply({ label, changes: [...cascade.changes, ...replacesForAll(document, cascade.repoint)] });
+  return outcome.ok ? { ok: true } : { ok: false, error: outcome.error };
+}
+
+/**
+ * 名前付きの基準点(Phase 20b)を、置いた参照の上で指示した点に付ける(BPOINT)。点は、参照の変換を戻して、定義の座標で持つ
+ * (同じブロックの、どの参照でも、同じ位置に付く)。replace なら、同じ名前の点を置き換える(false で、同じ名前があれば断る)。
+ */
+export function addBasePoint(session: DocumentSession, editability: Editability, insertId: EntityId, name: string, world: Point2D, replace: boolean): EditOutcome {
+  const document = session.document;
+  const insert = getEntity(document, insertId);
+  if (insert === undefined || insert.type !== "INSERT") return fail("基準点を付けられませんでした: ブロックの参照が見つかりません");
+  const why = editability.reasonFor(insertId);
+  if (why !== null) return fail(`基準点を付けられませんでした: ${why}`);
+  const block = getBlock(document, insert.block.name);
+  if (block === undefined || block !== insert.block) return fail(`基準点を付けられませんでした: ブロック「${insert.block.name}」がありません`);
+  if (!Number.isFinite(world.x) || !Number.isFinite(world.y)) return fail("基準点を付けられませんでした: 点が正しくありません");
+  const point = definitionPoint(insert, world);
+  if (point === null) return fail("基準点を付けられませんでした: 参照の倍率から、定義の座標に戻せません");
+  const points = block.basePoints ?? [];
+  const existing = findBasePoint(block, name);
+  if (existing !== undefined && !replace) return fail(`基準点を付けられませんでした: 基準点「${existing.name}」は、すでにあります`);
+  const checked = existing !== undefined ? { ok: true as const, value: existing.name } : validateBasePointName(name, points);
+  if (!checked.ok) return fail(`基準点を付けられませんでした: ${checked.error}`);
+  if (existing === undefined && points.length >= MAX_BASE_POINTS) return fail(`基準点を付けられませんでした: 1つのブロックに付けられる基準点は ${MAX_BASE_POINTS} 個までです`);
+  const entry = { name: checked.value, point };
+  const nextPoints = existing === undefined ? [...points, entry] : points.map((item) => (item === existing ? entry : item));
+  const verb = existing === undefined ? "追加" : "置き換え";
+  const applied = applyRedefinition(session, block, { ...block, basePoints: nextPoints }, `ブロック「${block.name}」の基準点「${checked.value}」を${verb}`);
+  if (!applied.ok) return fail(`基準点を付けられませんでした: ${applied.error}`);
+  return { ok: true, message: `ブロック「${block.name}」に基準点「${checked.value}」を${existing === undefined ? "付けました" : "付け直しました"}(定義の座標 ${formatPoint(point)}。同じブロックの参照すべてで使えます)` };
+}
+
+/** 名前付きの基準点の名前を変える */
+export function renameBasePoint(session: DocumentSession, blockName: string, from: string, to: string): EditOutcome {
+  const block = getBlock(session.document, blockName);
+  if (block === undefined) return fail(`ブロック「${blockName}」がありません`);
+  const existing = findBasePoint(block, from);
+  if (existing === undefined) return fail(`ブロック「${block.name}」に、基準点「${from}」はありません`);
+  const checked = validateBasePointName(to, block.basePoints ?? [], existing.name);
+  if (!checked.ok) return fail(`名前を変えられませんでした: ${checked.error}`);
+  if (checked.value === existing.name) return fail("名前が同じです");
+  const nextPoints = (block.basePoints ?? []).map((item) => (item === existing ? { ...item, name: checked.value } : item));
+  const applied = applyRedefinition(session, block, { ...block, basePoints: nextPoints }, `ブロック「${block.name}」の基準点「${existing.name}」を名前変更`);
+  if (!applied.ok) return fail(`名前を変えられませんでした: ${applied.error}`);
+  return { ok: true, message: `ブロック「${block.name}」の基準点「${existing.name}」を「${checked.value}」に変えました` };
+}
+
+/** 名前付きの基準点を削除する */
+export function deleteBasePoint(session: DocumentSession, blockName: string, name: string): EditOutcome {
+  const block = getBlock(session.document, blockName);
+  if (block === undefined) return fail(`ブロック「${blockName}」がありません`);
+  const existing = findBasePoint(block, name);
+  if (existing === undefined) return fail(`ブロック「${block.name}」に、基準点「${name}」はありません`);
+  const rest = (block.basePoints ?? []).filter((item) => item !== existing);
+  const { basePoints: _old, ...withoutPoints } = block;
+  void _old;
+  const next: CadBlock = rest.length === 0 ? withoutPoints : { ...withoutPoints, basePoints: rest };
+  const applied = applyRedefinition(session, block, next, `ブロック「${block.name}」の基準点「${existing.name}」を削除`);
+  if (!applied.ok) return fail(`削除できませんでした: ${applied.error}`);
+  return { ok: true, message: `ブロック「${block.name}」の基準点「${existing.name}」を削除しました` };
+}
+
+/** 点の表示(小数3桁まで。末尾の0は付けない) */
+function formatPoint(point: Point2D): string {
+  const f = (value: number): string => String(Number(value.toFixed(3)));
+  return `${f(point.x)}, ${f(point.y)}`;
 }
 
 /** 参照の中身(1段)。BEDIT などで使う */

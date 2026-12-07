@@ -1,5 +1,5 @@
 // ブロックの名前・値の決まり(Phase 20)。画面にも図面データの保存にも依存しない純粋な処理。
-import type { CadBlock } from "../../types/cad";
+import type { CadBlock, CadBlockPoint } from "../../types/cad";
 
 /** ブロック名の長さの上限(DXF の名前の上限) */
 export const MAX_BLOCK_NAME_LENGTH = 255;
@@ -60,4 +60,31 @@ export function uniqueBlockName(base: string, taken: ReadonlySet<string>): strin
     const name = `${base.slice(0, MAX_BLOCK_NAME_LENGTH - suffix.length)}${suffix}`;
     if (!taken.has(name.toUpperCase())) return name;
   }
+}
+
+/** 名前付きの基準点の名前の長さの上限 */
+export const MAX_BASE_POINT_NAME_LENGTH = 64;
+/** 1つのブロックに持てる、名前付きの基準点の数の上限 */
+export const MAX_BASE_POINTS = 64;
+
+/**
+ * 名前付きの基準点(Phase 20b)の名前を確かめる(前後の空白は除く)。空・長すぎる・制御文字・同じブロックのほかの点と重なる
+ * (大文字小文字を区別しない。except の名前は除く)ものは断る。
+ */
+export function validateBasePointName(raw: string, points: readonly Pick<CadBlockPoint, "name">[], except?: string): Checked<string> {
+  const name = raw.trim();
+  if (name === "") return { ok: false, error: "基準点の名前を入力してください" };
+  if (name.length > MAX_BASE_POINT_NAME_LENGTH) return { ok: false, error: `基準点の名前は ${MAX_BASE_POINT_NAME_LENGTH} 文字以内にしてください` };
+  if (CONTROL.test(name)) return { ok: false, error: "基準点の名前に、制御文字は使えません" };
+  const key = name.toUpperCase();
+  const exceptKey = except?.toUpperCase();
+  const clash = points.find((point) => point.name.toUpperCase() === key && point.name.toUpperCase() !== exceptKey);
+  if (clash !== undefined) return { ok: false, error: `基準点「${clash.name}」は、すでにあります` };
+  return { ok: true, value: name };
+}
+
+/** 名前付きの基準点を、名前で探す(大文字小文字を区別しない) */
+export function findBasePoint(block: Pick<CadBlock, "basePoints">, name: string): CadBlockPoint | undefined {
+  const key = name.trim().toUpperCase();
+  return block.basePoints?.find((point) => point.name.toUpperCase() === key);
 }

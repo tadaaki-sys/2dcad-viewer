@@ -1,0 +1,263 @@
+// 図形を JSON(ファイル・ブラウザの保存)に書く形と、読み込んだ JSON の検査(Phase 20b。ブロックライブラリで使う。Phase 21 の保存でも使う予定)。
+// 画面にも保存先にも依存しない純粋な処理。読み込みは、外から来たデータとして、項目ごとに型・範囲を確かめ、知らない項目は捨てる。
+import type {
+  CadBlock,
+  CadDimensionValues,
+  CadEntity,
+  CadHorizontalAlign,
+  CadVerticalAlign,
+  LineDash,
+  Point2D,
+} from "../../types/cad";
+
+/** 読み込みを断る理由(どこが、なぜ正しくないか) */
+export class JsonFormatError extends Error {}
+
+/** 座標の絶対値の上限(桁あふれする計算を、読み込みの時点で断る) */
+export const MAX_JSON_COORDINATE = 1e12;
+/** 文字の長さの上限(文字・MTEXT の内容) */
+export const MAX_JSON_TEXT_LENGTH = 100_000;
+/** 名前・ID などの、短い文字の長さの上限 */
+const MAX_SHORT_TEXT = 1000;
+/** 折れ線・スプラインの点の数の上限 */
+const MAX_JSON_POINTS = 1_000_000;
+/** 破線のパターンの要素の数の上限 */
+const MAX_DASH_ELEMENTS = 64;
+
+const COLOR = /^#[0-9a-fA-F]{6}$/;
+const HORIZONTAL: readonly CadHorizontalAlign[] = ["left", "center", "right"];
+const VERTICAL: readonly CadVerticalAlign[] = ["top", "middle", "bottom", "baseline"];
+const DIMENSION_KINDS = ["linear", "aligned", "radius", "diameter", "angular"] as const;
+const DIMENSION_UNITS = ["mm", "cm", "m"] as const;
+
+// ---- 書く ----
+
+/**
+ * 図形を、JSON に書ける形にする。ブロックの参照は、定義の名前(`block` = 名前の文字列)で書く。
+ * 元データとの対応(sourceRecord)と、寸法の関連付け(refs)は書かない(図面の外では意味を持たないため)。
+ */
+export function entityToJson(entity: CadEntity): Record<string, unknown> {
+  const { sourceRecord: _source, ...rest } = entity as CadEntity & { refs?: unknown };
+  void _source;
+  const result: Record<string, unknown> = { ...rest };
+  if (entity.type === "DIMENSION") delete result.refs;
+  if (entity.type === "INSERT") result.block = entity.block.name;
+  return result;
+}
+
+// ---- 読む ----
+
+type Raw = Record<string, unknown>;
+
+function fail(path: string, why: string): never {
+  throw new JsonFormatError(`${path}: ${why}`);
+}
+
+export function asObject(value: unknown, path: string): Raw {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) fail(path, "オブジェクトではありません");
+  return value as Raw;
+}
+
+export function asArray(value: unknown, path: string, max: number): unknown[] {
+  if (!Array.isArray(value)) fail(path, "配列ではありません");
+  if (value.length > max) fail(path, `要素が多すぎます(${max.toLocaleString()} 個まで)`);
+  return value;
+}
+
+export function asString(value: unknown, path: string, max = MAX_SHORT_TEXT): string {
+  if (typeof value !== "string") fail(path, "文字列ではありません");
+  if (value.length > max) fail(path, `長すぎます(${max.toLocaleString()} 文字まで)`);
+  return value;
+}
+
+export function asNumber(value: unknown, path: string, min = -Infinity, max = Infinity): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) fail(path, "有限の数ではありません");
+  if (value < min || value > max) fail(path, `範囲外です(${min} 〜 ${max})`);
+  return value;
+}
+
+function asInteger(value: unknown, path: string, min: number, max: number): number {
+  const number = asNumber(value, path, min, max);
+  if (!Number.isInteger(number)) fail(path, "整数ではありません");
+  return number;
+}
+
+function asBoolean(value: unknown, path: string): boolean {
+  if (typeof value !== "boolean") fail(path, "真偽値ではありません");
+  return value;
+}
+
+function oneOf<T extends string>(value: unknown, path: string, allowed: readonly T[]): T {
+  if (typeof value !== "string" || !(allowed as readonly string[]).includes(value)) fail(path, `${allowed.join("・")} のどれかではありません`);
+  return value as T;
+}
+
+export function asPoint(value: unknown, path: string): Point2D {
+  const raw = asObject(value, path);
+  return { x: asNumber(raw.x, `${path}.x`, -MAX_JSON_COORDINATE, MAX_JSON_COORDINATE), y: asNumber(raw.y, `${path}.y`, -MAX_JSON_COORDINATE, MAX_JSON_COORDINATE) };
+}
+
+function asPoints(value: unknown, path: string, minCount: number): Point2D[] {
+  const items = asArray(value, path, MAX_JSON_POINTS);
+  if (items.length < minCount) fail(path, `点が ${minCount} 個以上必要です`);
+  return items.map((item, i) => asPoint(item, `${path}[${i}]`));
+}
+
+export function asColor(value: unknown, path: string): string {
+  const color = asString(value, path, 7);
+  if (!COLOR.test(color)) fail(path, "#rrggbb の形の色ではありません");
+  return color.toLowerCase();
+}
+
+function asLineDash(value: unknown, path: string): LineDash {
+  const raw = asObject(value, path);
+  const pattern = asArray(raw.pattern, `${path}.pattern`, MAX_DASH_ELEMENTS).map((item, i) => asNumber(item, `${path}.pattern[${i}]`, 0, MAX_JSON_COORDINATE));
+  if (pattern.length < 2 || pattern.length % 2 !== 0) fail(`${path}.pattern`, "要素の数が、2 以上の偶数ではありません");
+  if (!(pattern.reduce((sum, item) => sum + item, 0) > 0)) fail(`${path}.pattern`, "長さの合計が 0 です");
+  return { key: asString(raw.key, `${path}.key`), name: asString(raw.name, `${path}.name`), pattern };
+}
+
+function asDimensionValues(value: unknown, path: string): CadDimensionValues {
+  const raw = asObject(value, path);
+  return {
+    textHeight: asNumber(raw.textHeight, `${path}.textHeight`, Number.MIN_VALUE, MAX_JSON_COORDINATE),
+    arrowSize: asNumber(raw.arrowSize, `${path}.arrowSize`, Number.MIN_VALUE, MAX_JSON_COORDINATE),
+    decimals: asInteger(raw.decimals, `${path}.decimals`, 0, 8),
+    angleDecimals: asInteger(raw.angleDecimals, `${path}.angleDecimals`, 0, 8),
+    unit: oneOf(raw.unit, `${path}.unit`, DIMENSION_UNITS),
+    showUnit: asBoolean(raw.showUnit, `${path}.showUnit`),
+    extensionOffset: asNumber(raw.extensionOffset, `${path}.extensionOffset`, 0, MAX_JSON_COORDINATE),
+  };
+}
+
+/** 任意の項目を、あれば読む */
+function optional<T>(raw: Raw, key: string, read: (value: unknown) => T): T | undefined {
+  return raw[key] === undefined ? undefined : read(raw[key]);
+}
+
+/**
+ * JSON の図形を確かめて、図形にする。知らない項目は捨てる。ブロックの参照の `block`(名前)は、resolveBlock で定義にする
+ * (見つからなければ断る)。正しくなければ JsonFormatError。
+ */
+export function entityFromJson(value: unknown, path: string, resolveBlock: (name: string) => CadBlock | undefined): CadEntity {
+  const raw = asObject(value, path);
+  const id = asString(raw.id, `${path}.id`);
+  if (id === "") fail(`${path}.id`, "空です");
+  const common = {
+    id,
+    layer: asString(raw.layer, `${path}.layer`),
+    color: asColor(raw.color, `${path}.color`),
+  };
+  const extras: { byLayer?: number; lineTypeScale?: number } = {};
+  const byLayer = optional(raw, "byLayer", (v) => asInteger(v, `${path}.byLayer`, 0, 7));
+  if (byLayer !== undefined && byLayer !== 0) extras.byLayer = byLayer;
+  const lineTypeScale = optional(raw, "lineTypeScale", (v) => asNumber(v, `${path}.lineTypeScale`, Number.MIN_VALUE, 1e9));
+  if (lineTypeScale !== undefined) extras.lineTypeScale = lineTypeScale;
+  const lineDash = optional(raw, "lineDash", (v) => asLineDash(v, `${path}.lineDash`));
+  const lineWeight = optional(raw, "lineWeight", (v) => asNumber(v, `${path}.lineWeight`, 0, 1000));
+  const stroke = { ...(lineDash === undefined ? {} : { lineDash }), ...(lineWeight === undefined ? {} : { lineWeight }) };
+  const type = asString(raw.type, `${path}.type`, 20);
+  switch (type) {
+    case "LINE":
+      return { ...common, ...stroke, ...extras, type, start: asPoint(raw.start, `${path}.start`), end: asPoint(raw.end, `${path}.end`) };
+    case "LWPOLYLINE":
+    case "POLYLINE":
+      return { ...common, ...stroke, ...extras, type, vertices: asPoints(raw.vertices, `${path}.vertices`, 1), closed: asBoolean(raw.closed, `${path}.closed`) };
+    case "CIRCLE":
+      return { ...common, ...stroke, ...extras, type, center: asPoint(raw.center, `${path}.center`), radius: asNumber(raw.radius, `${path}.radius`, 0, MAX_JSON_COORDINATE) };
+    case "ARC":
+      return {
+        ...common,
+        ...stroke,
+        ...extras,
+        type,
+        center: asPoint(raw.center, `${path}.center`),
+        radius: asNumber(raw.radius, `${path}.radius`, 0, MAX_JSON_COORDINATE),
+        startAngle: asNumber(raw.startAngle, `${path}.startAngle`, -1e6, 1e6),
+        endAngle: asNumber(raw.endAngle, `${path}.endAngle`, -1e6, 1e6),
+      };
+    case "ELLIPSE":
+      return {
+        ...common,
+        ...stroke,
+        ...extras,
+        type,
+        center: asPoint(raw.center, `${path}.center`),
+        majorRadius: asNumber(raw.majorRadius, `${path}.majorRadius`, 0, MAX_JSON_COORDINATE),
+        minorRadius: asNumber(raw.minorRadius, `${path}.minorRadius`, 0, MAX_JSON_COORDINATE),
+        rotation: asNumber(raw.rotation, `${path}.rotation`, -1e6, 1e6),
+        startParam: asNumber(raw.startParam, `${path}.startParam`, -1e6, 1e6),
+        endParam: asNumber(raw.endParam, `${path}.endParam`, -1e6, 1e6),
+      };
+    case "SPLINE":
+      return { ...common, ...stroke, ...extras, type, points: asPoints(raw.points, `${path}.points`, 1), closed: asBoolean(raw.closed, `${path}.closed`) };
+    case "POINT":
+      return { ...common, ...extras, type, position: asPoint(raw.position, `${path}.position`) };
+    case "TEXT": {
+      const text = {
+        ...common,
+        ...extras,
+        type,
+        position: asPoint(raw.position, `${path}.position`),
+        text: asString(raw.text, `${path}.text`, MAX_JSON_TEXT_LENGTH),
+        height: asNumber(raw.height, `${path}.height`, Number.MIN_VALUE, MAX_JSON_COORDINATE),
+        rotation: asNumber(raw.rotation, `${path}.rotation`, -1e6, 1e6),
+        horizontalAlign: oneOf(raw.horizontalAlign, `${path}.horizontalAlign`, HORIZONTAL),
+        verticalAlign: oneOf(raw.verticalAlign, `${path}.verticalAlign`, VERTICAL),
+      } as CadEntity & { type: "TEXT" };
+      const widthFactor = optional(raw, "widthFactor", (v) => asNumber(v, `${path}.widthFactor`, Number.MIN_VALUE, 1e3));
+      const fontFamily = optional(raw, "fontFamily", (v) => asString(v, `${path}.fontFamily`, 100));
+      const italic = optional(raw, "italic", (v) => asBoolean(v, `${path}.italic`));
+      const boxWidth = optional(raw, "boxWidth", (v) => asNumber(v, `${path}.boxWidth`, Number.MIN_VALUE, MAX_JSON_COORDINATE));
+      const isMText = optional(raw, "isMText", (v) => asBoolean(v, `${path}.isMText`));
+      const styleName = optional(raw, "styleName", (v) => asString(v, `${path}.styleName`));
+      return {
+        ...text,
+        ...(widthFactor === undefined ? {} : { widthFactor }),
+        ...(fontFamily === undefined ? {} : { fontFamily }),
+        ...(italic === undefined ? {} : { italic }),
+        ...(boxWidth === undefined ? {} : { boxWidth }),
+        ...(isMText === undefined ? {} : { isMText }),
+        ...(styleName === undefined ? {} : { styleName }),
+      };
+    }
+    case "DIMENSION": {
+      const p3 = optional(raw, "p3", (v) => asPoint(v, `${path}.p3`));
+      const rotation = optional(raw, "rotation", (v) => asNumber(v, `${path}.rotation`, -1e6, 1e6));
+      const styleName = optional(raw, "styleName", (v) => asString(v, `${path}.styleName`));
+      return {
+        ...common,
+        ...(lineDash === undefined ? {} : { lineDash }),
+        ...extras,
+        type,
+        kind: oneOf(raw.kind, `${path}.kind`, DIMENSION_KINDS),
+        p1: asPoint(raw.p1, `${path}.p1`),
+        p2: asPoint(raw.p2, `${path}.p2`),
+        ...(p3 === undefined ? {} : { p3 }),
+        position: asPoint(raw.position, `${path}.position`),
+        ...(rotation === undefined ? {} : { rotation }),
+        values: asDimensionValues(raw.values, `${path}.values`),
+        ...(styleName === undefined ? {} : { styleName }),
+      };
+    }
+    case "INSERT": {
+      const name = asString(raw.block, `${path}.block`);
+      const block = resolveBlock(name);
+      if (block === undefined) fail(`${path}.block`, `ブロック「${name}」の定義がありません`);
+      const mirrored = optional(raw, "mirrored", (v) => asBoolean(v, `${path}.mirrored`));
+      return {
+        ...common,
+        ...stroke,
+        ...extras,
+        type,
+        block,
+        position: asPoint(raw.position, `${path}.position`),
+        rotation: asNumber(raw.rotation, `${path}.rotation`, -1e6, 1e6),
+        scale: asNumber(raw.scale, `${path}.scale`, 1e-6, 1e6),
+        ...(mirrored === true ? { mirrored } : {}),
+      };
+    }
+    default:
+      return fail(`${path}.type`, `知らない図形の種類です: ${type}`);
+  }
+}

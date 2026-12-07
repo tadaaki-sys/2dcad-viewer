@@ -262,7 +262,18 @@ export type CadBlock = {
   /** 分類(ライブラリ・一覧での分け方)。無ければ、分類なし */
   category?: string;
   basePoint: Point2D;
+  /**
+   * 名前付きの基準点(Phase 20b。Inlet・Outlet など。定義の座標)。挿入のときに挿入点へ合わせる点に選べ、置いた参照では、挿入基点として吸着できる。
+   * 名前は、大文字小文字を区別せずに重ならない。無いか空なら、名前付きの基準点なし
+   */
+  basePoints?: readonly CadBlockPoint[];
   entities: readonly CadEntity[];
+};
+
+/** ブロックの名前付きの基準点(Phase 20b)。point は、定義の座標 */
+export type CadBlockPoint = {
+  name: string;
+  point: Point2D;
 };
 
 /**

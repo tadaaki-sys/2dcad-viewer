@@ -796,12 +796,13 @@ export const CadCanvas = forwardRef<CadCanvasHandle, CadCanvasProps>(function Ca
         previous &&
         candidate &&
         previous.type === candidate.type &&
+        previous.label === candidate.label &&
         previous.point.x === candidate.point.x &&
         previous.point.y === candidate.point.y
       ) {
         return;
       }
-      snapMarkerRef.current = candidate ? { point: candidate.point, type: candidate.type } : null;
+      snapMarkerRef.current = candidate ? { point: candidate.point, type: candidate.type, ...(candidate.label === undefined ? {} : { label: candidate.label }) } : null;
       requestDraw();
     }
 

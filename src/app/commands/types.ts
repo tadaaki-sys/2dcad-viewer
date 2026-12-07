@@ -2,7 +2,8 @@
 import type { CommandDefinition, CommandSession, PreviewShape } from "../../core/commands";
 import type { EntityId } from "../../core/model";
 import type { StretchWindow } from "../../core/geometry/stretch";
-import type { Affine2D, CadDimension, CadEntity, LineDash, Point2D } from "../../types/cad";
+import type { Affine2D, CadBlockPoint, CadDimension, CadEntity, LineDash, Point2D } from "../../types/cad";
+import type { LibraryConflictMode } from "../../core/block/blockLibrary";
 import type { FoundAnchor } from "../../core/dimension/dimensionRefs";
 import type { TextStyle } from "../../core/text/textStyle";
 import type { DimensionStyle } from "../../core/dimension/dimensionStyle";
@@ -81,8 +82,11 @@ export type AppRequest =
   | { type: "togglePickStyle" }
   /** 選んだ図形で、ブロックを作る(Phase 20)。redefine なら、同じ名前の定義を置き換える */
   | { type: "createBlock"; ids: readonly EntityId[]; name: string; category: string | null; basePoint: Point2D; redefine: boolean }
-  /** ブロックの参照を置く(現在のレイヤー) */
-  | { type: "insertBlock"; name: string; position: Point2D; scale: number; rotation: number }
+  /**
+   * ブロックの参照を置く(現在のレイヤー)。position は、参照の挿入点(基準点が来る位置)。
+   * library があれば、name はブロックライブラリの件の名前で、取り込んでから置く(Phase 20b。mode = 図面に同じ名前があるときの扱い)
+   */
+  | { type: "insertBlock"; name: string; position: Point2D; scale: number; rotation: number; library?: { mode: LibraryConflictMode } }
   /** ブロックの参照を、中身の図形に分解する */
   | { type: "explodeInserts"; ids: readonly EntityId[] }
   /** ブロックの参照を、元の定義から独立させる(定義の写しを作って、そちらへ向ける) */
@@ -92,7 +96,11 @@ export type AppRequest =
   /** ブロック編集を終える(save なら、定義を保存して、参照に反映する) */
   | { type: "closeBlockEditor"; save: boolean }
   /** ブロックの一覧のパネルを開く */
-  | { type: "openBlocks" };
+  | { type: "openBlocks" }
+  /** ブロックライブラリのパネルを開く(Phase 20b) */
+  | { type: "openBlockLibrary" }
+  /** 名前付きの基準点を、置いた参照の上の点に付ける(Phase 20b。replace なら、同じ名前の点を置き換える) */
+  | { type: "addBasePoint"; id: EntityId; name: string; point: Point2D; replace: boolean };
 
 /** グリップを指したクリック(どの図形の、何番のグリップか。point は、そのグリップの位置) */
 export type GripTarget = { id: EntityId; index: number; point: Point2D }
@@ -126,7 +134,14 @@ export type PickResult = { ok: true; id: EntityId } | { ok: false; message: stri
  * circular = 円・円弧(半径・直径の寸法)、line = 線(角度の寸法)、dimension = 寸法(DIMREASSOC)
  */
 /** reference = どの種類でもよく、編集できない図形(ロック・読み取り専用)でもよい(描画順の基準など、図形を変えない指定) */
-export type PickKind = "curve" | "chain" | "text" | "circular" | "line" | "dimension" | "any" | "reference";
+/** insert = ブロックの参照(BPOINT。Phase 20b) */
+export type PickKind = "curve" | "chain" | "text" | "circular" | "line" | "dimension" | "any" | "reference" | "insert";
+
+/** 挿入するブロックの出どころ。drawing = 図面のブロック表、library = ブロックライブラリ(Phase 20b) */
+export type BlockSource = "drawing" | "library";
+
+/** ブロックの基準点と、名前付きの基準点(定義の座標) */
+export type BlockAnchors = { basePoint: Point2D; points: readonly CadBlockPoint[] };
 
 /** 編集コマンド(MOVE・COPY・ROTATE・DELETE・MIRROR・SCALE・STRETCH・OFFSET・BREAK・FILLET・CHAMFER)が使う、図面の編集に関する情報。画面の側が、いまの図面と選択から作る */
 export type AppEditing = {
@@ -171,8 +186,12 @@ export type AppEditing = {
   blockNames: () => readonly string[];
   /** 図形がブロックの参照なら、そのブロック名。参照でない・見つからないときは null */
   blockNameOf: (id: EntityId) => string | null;
-  /** ブロックを置いた形の仮表示を作る関数を返す(挿入点・倍率・回転[ラジアン]を渡すと、置いた形を返す)。ブロックが無ければ、空を返す関数 */
-  createBlockPreview: (name: string) => (position: Point2D, scale: number, rotation: number) => readonly PreviewShape[];
+  /** ブロックを置いた形の仮表示を作る関数を返す(挿入点・倍率・回転[ラジアン]を渡すと、置いた形を返す)。ブロックが無ければ、空を返す関数。source を省くと図面のブロック */
+  createBlockPreview: (name: string, source?: BlockSource) => (position: Point2D, scale: number, rotation: number) => readonly PreviewShape[];
+  /** ブロックライブラリの件の名前(Phase 20b) */
+  libraryNames: () => readonly string[];
+  /** ブロックの基準点と、名前付きの基準点。ブロックが無ければ null。source を省くと図面のブロック */
+  blockAnchors: (name: string, source?: BlockSource) => BlockAnchors | null;
 };
 
 /** 編集できない状態(図面が無い・準備中)。初期値と、テストで使う */
@@ -195,6 +214,8 @@ export const NO_EDITING: AppEditing = {
   blockNames: () => [],
   blockNameOf: () => null,
   createBlockPreview: () => () => [],
+  libraryNames: () => [],
+  blockAnchors: () => null,
 };
 
 /** コマンドを始める時点のアプリの状態 */

@@ -2,7 +2,7 @@ import { distance, normalizeArcSpan, pointOnArc, pointOnEllipse } from "../geome
 import { getEntitySegments } from "../geometry/entityGeometry";
 import type { CadEntity, Point2D } from "../../types/cad";
 import type { SpatialIndex } from "../spatial/SpatialIndex";
-import { flattenVisibleEntities } from "../block/blockGeometry";
+import { flattenVisibleEntities, insertNamedPoints } from "../block/blockGeometry";
 import { collectCenterCandidates, collectQuadrantCandidates } from "./centerQuadrantCandidates";
 import { collectExtensionCandidates } from "./extensionCandidates";
 import { collectIntersectionCandidates } from "./intersectionCandidates";
@@ -133,12 +133,18 @@ export type SnapOptions = {
   extensionAcquireWorld?: number;
 };
 
-/** ブロックの参照の挿入点(挿入基点の吸着。Phase 20)。参照は、展開前の一覧(insertEntities)から探す */
+/**
+ * ブロックの参照の挿入点と、名前付きの基準点(挿入基点の吸着。Phase 20・20b)。参照は、展開前の一覧(insertEntities)から探す。
+ * 名前付きの基準点は、目印に名前を添える(同じ位置なら、名前付きの点を選ぶ: 候補は、挿入点のあとに並べ、距離が同じなら、あとの候補が選ばれる)。
+ */
 function collectInsertionCandidates({ insertEntities, visibleLayerNames, worldPoint, toleranceWorld }: GeneratorContext): SnapCandidate[] {
   const results: SnapCandidate[] = [];
   for (const entity of insertEntities) {
     if (entity.type !== "INSERT" || !visibleLayerNames.has(entity.layer)) continue;
     if (distance(entity.position, worldPoint) <= toleranceWorld) results.push({ point: entity.position, type: "insertion" });
+    for (const { name, point } of insertNamedPoints(entity)) {
+      if (distance(point, worldPoint) <= toleranceWorld) results.push({ point, type: "insertion", label: name });
+    }
   }
   return results;
 }

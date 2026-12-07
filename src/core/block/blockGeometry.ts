@@ -206,3 +206,41 @@ export function blockUses(entities: readonly CadEntity[], target: string): boole
   };
   return visit(entities, 0);
 }
+
+/** 参照の、名前付きの基準点(Phase 20b)の、図面の座標。写せない(桁あふれ)点は除く */
+export function insertNamedPoints(insert: CadInsert): Array<{ name: string; point: Point2D }> {
+  const points = insert.block.basePoints;
+  if (points === undefined || points.length === 0) return [];
+  const result: Array<{ name: string; point: Point2D }> = [];
+  for (const { name, point } of points) {
+    const world = insertPoint(insert, point);
+    if (Number.isFinite(world.x) && Number.isFinite(world.y)) result.push({ name, point: world });
+  }
+  return result;
+}
+
+/**
+ * 図面の座標の点を、参照の定義の座標へ(insertPoint の逆)。倍率が正で有限な参照だけが対象で、戻せないときは null。
+ * 名前付きの基準点を、置いた参照の上で指示する(BPOINT)ときに使う。
+ */
+export function definitionPoint(insert: CadInsert, world: Point2D): Point2D | null {
+  const [a, b, c, d, e, f] = insertMatrix(insert);
+  const det = a * d - b * c;
+  if (!Number.isFinite(det) || det === 0) return null;
+  const x = world.x - e;
+  const y = world.y - f;
+  const point = { x: (d * x - c * y) / det, y: (-b * x + a * y) / det };
+  return Number.isFinite(point.x) && Number.isFinite(point.y) ? point : null;
+}
+
+/**
+ * 名前付きの基準点 anchor(定義の座標)を、図面の点 picked に合わせて置くときの、参照の挿入点(基準点 basePoint が来る位置)。
+ * 拡大・回転は、picked を中心に行う(倍率・回転を変えても、anchor は picked に残る)。鏡像はしない(挿入のときは、鏡像なし)。
+ */
+export function anchoredPosition(basePoint: Point2D, anchor: Point2D, picked: Point2D, scale: number, rotation: number): Point2D {
+  const dx = (anchor.x - basePoint.x) * scale;
+  const dy = (anchor.y - basePoint.y) * scale;
+  const cos = Math.cos(rotation);
+  const sin = Math.sin(rotation);
+  return { x: picked.x - (dx * cos - dy * sin), y: picked.y - (dx * sin + dy * cos) };
+}

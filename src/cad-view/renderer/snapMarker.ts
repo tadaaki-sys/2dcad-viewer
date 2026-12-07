@@ -4,7 +4,8 @@ import { SNAP_TYPE_LABELS } from "../../core/snap/snapTypes";
 import type { SnapType } from "../../core/snap/snapTypes";
 import type { Point2D } from "../../types/cad";
 
-export type SnapMarker = { point: Point2D; type: SnapType };
+/** label は、種類の名前に添える名前(ブロックの名前付きの基準点の名前。Phase 20b) */
+export type SnapMarker = { point: Point2D; type: SnapType; label?: string };
 
 const SNAP_MARKER_COLOR = "#00e5ff";
 const HALF = 5; // 目印の大きさ(半分。px)
@@ -92,7 +93,7 @@ export function drawSnapMarker(ctx: CanvasRenderingContext2D, camera: Camera, ma
   // 種類の名前(目印の右上)
   ctx.setLineDash([]);
   ctx.font = LABEL_FONT;
-  ctx.fillText(SNAP_TYPE_LABELS[marker.type], screen.x + HALF + 6, screen.y - HALF - 4);
+  ctx.fillText(marker.label === undefined ? SNAP_TYPE_LABELS[marker.type] : `${SNAP_TYPE_LABELS[marker.type]}: ${marker.label}`, screen.x + HALF + 6, screen.y - HALF - 4);
   ctx.restore();
 }
 

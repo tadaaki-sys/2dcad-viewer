@@ -2,7 +2,22 @@
 import { describe, expect, it } from "vitest";
 import type { CadBlock, CadEntity, CadInsert, Point2D } from "../../types/cad";
 import { BYLAYER_ALL, BYLAYER_COLOR } from "../style/byLayer";
-import { blockLeafCount, blockUses, expandInsert, flattenEntities, flattenInsert, flattenVisibleEntities, insertMatrix, insertPoint, leafCountOf, MAX_BLOCK_LEAVES, visibleLeaves } from "./blockGeometry";
+import {
+  anchoredPosition,
+  blockLeafCount,
+  blockUses,
+  definitionPoint,
+  expandInsert,
+  flattenEntities,
+  flattenInsert,
+  flattenVisibleEntities,
+  insertMatrix,
+  insertNamedPoints,
+  insertPoint,
+  leafCountOf,
+  MAX_BLOCK_LEAVES,
+  visibleLeaves,
+} from "./blockGeometry";
 import { computeAllEntityBounds, unionOfEntityBounds } from "../spatial/entityBounds";
 import { buildSpatialIndex } from "../spatial/SpatialIndex";
 import { findEntitiesInBox, findEntitiesNearPoint } from "../selection/Selection";
@@ -13,7 +28,7 @@ import { applyGrip, gripsOf } from "../grip/grips";
 import { edgePrimitivesOf } from "../geometry/trim";
 import { getEntityPoints } from "../geometry/entityGeometry";
 import { geometryFieldsOf, geometryValueOf, withGeometryValue } from "../geometry/propertyGeometry";
-import { uniqueBlockName, validateBlockCategory, validateBlockName, validateInsertScale } from "./blockRules";
+import { findBasePoint, uniqueBlockName, validateBasePointName, validateBlockCategory, validateBlockName, validateInsertScale } from "./blockRules";
 
 const pt = (x: number, y: number): Point2D => ({ x, y });
 const line = (id: string, a: Point2D, b: Point2D, layer = "W", extra: Partial<CadEntity> = {}): CadEntity => ({ id, type: "LINE", layer, color: "#ff0000", start: a, end: b, ...extra }) as CadEntity;
@@ -243,5 +258,52 @@ describe("transforming, stretching and grips", () => {
     const edges = edgePrimitivesOf(withCircle);
     expect(edges.map((e) => e.kind)).toEqual(["segment", "circle"]);
     expect(edges[1]).toMatchObject({ kind: "circle", center: pt(100, 100), radius: 5 });
+  });
+});
+
+describe("named base points (Phase 20b)", () => {
+  const NAMED: CadBlock = { ...BLOCK, basePoints: [{ name: "Inlet", point: pt(10, 0) }, { name: "Outlet", point: pt(20, 0) }, { name: "Far", point: pt(10, 500) }] };
+  const named = (overrides: Partial<CadInsert> = {}): CadInsert => insert({ block: NAMED, ...overrides });
+
+  it("insertNamedPoints maps each named point like the contents (scale, rotation, mirror); definitionPoint is its inverse", () => {
+    const placed = named({ scale: 2, rotation: Math.PI / 2, mirrored: true });
+    const points = insertNamedPoints(placed);
+    expect(points.map((p) => p.name)).toEqual(["Inlet", "Outlet", "Far"]);
+    close(points[1].point, insertPoint(placed, pt(20, 0)));
+    close(points[1].point, pt(100, 120));
+    for (const { name, point } of points) close(definitionPoint(placed, point)!, NAMED.basePoints!.find((p) => p.name === name)!.point);
+    expect(insertNamedPoints(insert())).toEqual([]);
+  });
+
+  it("anchoredPosition puts the chosen named point at the picked point, scaling and rotating about it", () => {
+    const picked = pt(500, 500);
+    for (const [scale, rotation] of [[1, 0], [2, 0], [1, Math.PI / 3], [0.5, -2]] as const) {
+      const position = anchoredPosition(NAMED.basePoint, pt(20, 0), picked, scale, rotation);
+      close(insertPoint(named({ position, scale, rotation }), pt(20, 0)), picked);
+    }
+  });
+
+  it("the insertion snap offers the named points with their names (a named point on the insertion point wins); the bounds include far named points", () => {
+    const placed = named();
+    const snap = findSnapPoint([placed], new Set(["P", "W"]), pt(111, 101), 3, null, { enabledTypes: new Set(["insertion"]) });
+    expect(snap).toEqual({ point: pt(110, 100), type: "insertion", label: "Outlet" });
+    // 挿入点と同じ位置の Inlet は、名前付きの点が選ばれる
+    expect(findSnapPoint([placed], new Set(["P", "W"]), pt(100, 100), 3, null, { enabledTypes: new Set(["insertion"]) })?.label).toBe("Inlet");
+    const bounds = computeAllEntityBounds([placed]);
+    expect(bounds[3]).toBe(600);
+    // 中身から離れた点でも、空間索引で参照が見つかる
+    const index = buildSpatialIndex({ entityBounds: bounds, bounds: unionOfEntityBounds(bounds) });
+    expect(findSnapPoint([placed], new Set(["P", "W"]), pt(100, 599), 3, index, { enabledTypes: new Set(["insertion"]) })?.label).toBe("Far");
+  });
+
+  it("base point names: trimmed, not empty, no control characters, unique ignoring case (except the one being renamed); findBasePoint ignores case", () => {
+    expect(validateBasePointName("  Inlet ", [])).toEqual({ ok: true, value: "Inlet" });
+    expect(validateBasePointName("", []).ok).toBe(false);
+    expect(validateBasePointName("a\u0001", []).ok).toBe(false);
+    expect(validateBasePointName("x".repeat(65), []).ok).toBe(false);
+    expect(validateBasePointName("inlet", NAMED.basePoints!).ok).toBe(false);
+    expect(validateBasePointName("inlet", NAMED.basePoints!, "Inlet").ok).toBe(true);
+    expect(findBasePoint(NAMED, " outlet ")?.name).toBe("Outlet");
+    expect(findBasePoint(BLOCK, "Inlet")).toBeUndefined();
   });
 });

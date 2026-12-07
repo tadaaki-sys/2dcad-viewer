@@ -47,6 +47,8 @@ groupNameOf: NO_EDITING.groupNameOf,
 blockNames: NO_EDITING.blockNames,
 blockNameOf: NO_EDITING.blockNameOf,
 createBlockPreview: NO_EDITING.createBlockPreview,
+libraryNames: NO_EDITING.libraryNames,
+blockAnchors: NO_EDITING.blockAnchors,
     ...overrides,
   };
   return createAppCommandSession(() => makeContext({ editing }));

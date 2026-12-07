@@ -7,14 +7,17 @@ import { BOUNDS_STRIDE, computeAllEntityBounds } from "../../core/spatial/entity
 import { getBlock, getEntity } from "../../core/model";
 import { composeAffine, rotationMatrix, scaleMatrix, translationMatrix } from "../../core/geometry/transform";
 import type { EntityId } from "../../core/model";
-import type { CadEntity, CadInsert } from "../../types/cad";
+import type { CadBlock, CadEntity, CadInsert } from "../../types/cad";
+import { entryTopBlock } from "../../core/block/blockLibrary";
+import type { LibraryEntry } from "../../core/block/blockLibrary";
 import { createGripPreview } from "../../core/grip/gripPreview";
 import { groupOf } from "../../core/group/groups";
-import type { AppEditing, GripTarget } from "../commands/types";
+import type { AppEditing, BlockSource, GripTarget } from "../commands/types";
 import { resolveEditTargets } from "./editability";
 import { ANY_EDITABILITY, pickEntityAt, pickTargetOf } from "./picking";
 import type { Editability } from "./editability";
 import type { DocumentSession } from "./documentSession";
+import { prepareLibraryImport } from "./blockLibraryImport";
 
 export type AppEditingSources = {
   /** 図面の準備ができていて(読み込み中でなく)、編集できるか */
@@ -28,6 +31,8 @@ export type AppEditingSources = {
   getPickTolerance: () => number;
   /** グリップのクリックで始まった GRIPEDIT が、動かすグリップ(1回だけ取り出せる)。無ければ null */
   takePendingGrip: () => GripTarget | null;
+  /** ブロックライブラリの件(Phase 20b)。省略すると、空 */
+  getLibrary?: () => readonly LibraryEntry[];
 }
 
 export function createAppEditing(sources: AppEditingSources): AppEditing {
@@ -115,9 +120,8 @@ export function createAppEditing(sources: AppEditingSources): AppEditing {
       const entity = session === null ? undefined : getEntity(session.document, id);
       return entity !== undefined && entity.type === "INSERT" ? entity.block.name : null;
     },
-    createBlockPreview: (name) => {
-      const session = sources.getSession();
-      const block = session === null ? undefined : getBlock(session.document, name);
+    createBlockPreview: (name, source = "drawing") => {
+      const block = blockFrom(name, source);
       if (block === undefined) return () => [];
       // 原点に、倍率1・回転0で置いた参照を、挿入点・倍率・回転の変換で動かした形(基準点が、挿入点に来る)
       const atOrigin: CadInsert = { id: "preview", type: "INSERT", layer: "0", color: "#ffffff", block, position: { x: 0, y: 0 }, rotation: 0, scale: 1 };
@@ -129,5 +133,32 @@ export function createAppEditing(sources: AppEditingSources): AppEditing {
         return preview([matrix]);
       };
     },
+    libraryNames: () => (sources.getLibrary?.() ?? []).map((entry) => entry.name),
+    blockAnchors: (name, source = "drawing") => {
+      const block = blockFrom(name, source);
+      return block === undefined ? null : { basePoint: block.basePoint, points: block.basePoints ?? [] };
+    },
   };
+
+  /**
+   * 名前のブロック(図面のブロック表、またはライブラリの件)。ライブラリの件は、図面に取り込んだときの定義(図面にある入れ子は図面の定義、
+   * レイヤーは図面の設定)で返す。仮表示と、置いたあとの形を合わせるため。図面に同じ名前があるのにライブラリから置くのは、定義し直すときだけ。
+   */
+  function blockFrom(name: string, source: BlockSource): CadBlock | undefined {
+    const session = sources.getSession();
+    if (source === "library") {
+      const key = name.trim().toUpperCase();
+      const entry = (sources.getLibrary?.() ?? []).find((item) => item.name.toUpperCase() === key);
+      if (entry === undefined) return undefined;
+      if (session === null) return entryTopBlock(entry);
+      const mode = getBlock(session.document, entry.name) === undefined ? "useDrawing" : "redefine";
+      try {
+        const prepared = prepareLibraryImport(session.document, entry, mode);
+        return typeof prepared === "string" ? entryTopBlock(entry) : prepared.target;
+      } catch {
+        return entryTopBlock(entry);
+      }
+    }
+    return session === null ? undefined : getBlock(session.document, name);
+  }
 }

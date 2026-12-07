@@ -118,6 +118,9 @@ function buildSingleEntityRows(entity: CadEntity): Row[] {
     );
     if (entity.mirrored === true) rows.push({ label: "Mirrored", value: "Yes" });
     if (entity.block.category !== undefined) rows.push({ label: "Category", value: entity.block.category });
+    // 名前付きの基準点(Phase 20b)
+    const points = entity.block.basePoints ?? [];
+    if (points.length > 0) rows.push({ label: "Base Points", value: `${points.length}(${points.map((point) => point.name).join(", ")})` });
   } else if (entity.type === "ELLIPSE") {
     rows.push(
       { label: "Center X/Y", value: `${formatMm(entity.center.x)}, ${formatMm(entity.center.y)}` },

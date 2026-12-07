@@ -1,7 +1,7 @@
 import { isAngleInSweep, normalizeArcSpan } from "../geometry/geometry";
 import type { CadArc, CadBounds, CadEntity } from "../../types/cad";
 import { getEntityPoints } from "../geometry/entityGeometry";
-import { flattenInsert } from "../block/blockGeometry";
+import { flattenInsert, insertNamedPoints } from "../block/blockGeometry";
 import type { CadInsert } from "../../types/cad";
 
 export const BOUNDS_STRIDE = 4; // [minX, minY, maxX, maxY]
@@ -63,7 +63,9 @@ function insertBounds(insert: CadInsert): Float64Array {
   if (bounds === undefined) {
     const leaves = flattenInsert(insert);
     bounds = new Float64Array(BOUNDS_STRIDE);
-    if (leaves.length === 0) {
+    // 名前付きの基準点(Phase 20b)も、挿入点と同じく、範囲に含める(中身から離れた点でも、空間索引で参照が見つかり、吸着できるように)
+    const named = insertNamedPoints(insert);
+    if (leaves.length === 0 && named.length === 0) {
       writeBounds(bounds, 0, insert.position.x, insert.position.y, insert.position.x, insert.position.y);
     } else {
       const one = new Float64Array(BOUNDS_STRIDE);
@@ -71,6 +73,12 @@ function insertBounds(insert: CadInsert): Float64Array {
       let minY = insert.position.y;
       let maxX = insert.position.x;
       let maxY = insert.position.y;
+      for (const { point } of named) {
+        minX = Math.min(minX, point.x);
+        minY = Math.min(minY, point.y);
+        maxX = Math.max(maxX, point.x);
+        maxY = Math.max(maxY, point.y);
+      }
       for (const leaf of leaves) {
         writeEntityBounds(leaf, one, 0);
         minX = Math.min(minX, one[0]);
