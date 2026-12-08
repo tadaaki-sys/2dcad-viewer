@@ -226,3 +226,31 @@ describe("prepareEntitiesImport (the clipboard, Phase 20c)", () => {
     expect(prepareEntitiesImport(document, { layers: [], lineTypes: [], ltScale: 1 }, [line])).toContain("レイヤー「Ghost」");
   });
 });
+
+describe("attributes from the library (Phase 20d)", () => {
+  const attdef = (id: string, tag: string, defaultValue: string): CadEntity =>
+    ({ id, type: "TEXT", layer: "0", color: "#ffffff", position: pt(0, 0), text: tag, height: 2.5, rotation: 0, horizontalAlign: "left", verticalAlign: "baseline", attribute: { prompt: tag, defaultValue } }) as CadEntity;
+  function taggedEntry(defs: CadEntity[]): LibraryEntry {
+    const block: CadBlock = { name: "Tag", basePoint: pt(0, 0), entities: [{ id: "l", type: "LINE", layer: "0", color: "#ffffff", start: pt(0, 0), end: pt(10, 0) } as CadEntity, ...defs] };
+    return entryFromDocument(createDocument({ layers: [{ name: "0", color: "#ffffff", visible: true }], entities: [], blocks: [block] }), "Tag", "") as LibraryEntry;
+  }
+
+  it("the inserted reference gets the given values and the default values for the rest; a multi-line value is refused", () => {
+    const session = target();
+    const entry = taggedEntry([attdef("a", "MODEL", "M"), attdef("b", "L", "1000")]);
+    expect(insertLibraryBlock(session, entry, "useDrawing", pt(0, 0), 1, 0, STYLE, { model: "BC-8" }).ok).toBe(true);
+    expect(inserts(session.document)[0].attributes).toEqual({ MODEL: "BC-8", L: "1000" });
+    expect(insertLibraryBlock(session, entry, "useDrawing", pt(0, 0), 1, 0, STYLE, { MODEL: "a\nb" }).ok).toBe(false);
+  });
+
+  it("redefining from the library puts the drawing's references in step (kept tags keep their values, new tags get defaults)", () => {
+    const old: CadBlock = { name: "Tag", basePoint: pt(0, 0), entities: [attdef("x", "MODEL", "M"), attdef("y", "OLD", "o")] };
+    const session = target(undefined, [old], [{ id: "n1", type: "INSERT", layer: "0", color: "#ffffff", block: old, position: pt(0, 0), rotation: 0, scale: 1, attributes: { MODEL: "BC-1", OLD: "x" } } as CadEntity]);
+    const entry = taggedEntry([attdef("a", "MODEL", "M"), attdef("b", "L", "1000")]);
+    expect(insertLibraryBlock(session, entry, "redefine", pt(0, 0), 1, 0, STYLE).ok).toBe(true);
+    expect(inserts(session.document).map((insert) => insert.attributes)).toEqual([
+      { MODEL: "BC-1", L: "1000" },
+      { MODEL: "M", L: "1000" },
+    ]);
+  });
+});

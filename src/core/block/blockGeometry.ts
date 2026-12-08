@@ -3,6 +3,7 @@
 import { BYLAYER_COLOR, BYLAYER_LINETYPE, BYLAYER_LINEWEIGHT, byLayerMaskOf } from "../style/byLayer";
 import { composeAffine, transformEntityGeometry } from "../geometry/transform";
 import type { Affine2D, CadBlock, CadEntity, CadInsert, Point2D } from "../../types/cad";
+import { attributeShown } from "./blockAttributes";
 
 /** 入れ子のブロックを展開する深さの上限(取り込みの MAX_INSERT_DEPTH と同じ) */
 export const MAX_BLOCK_DEPTH = 64;
@@ -61,13 +62,17 @@ const expandCache = new WeakMap<CadInsert, readonly CadEntity[]>();
 /**
  * 参照の中身を、図面の座標へ写した図形(1段だけ。中身の参照は、写した参照のまま)。ID は「参照の ID/中身の ID」。
  * レイヤー "0" の中身は、参照のレイヤー・色などを受け継ぐ。写せない(桁あふれ)中身は、除く。
+ * 属性定義は、参照の値の文字になる(非表示・値が空のものは、除く)。
  */
 export function expandInsert(insert: CadInsert): readonly CadEntity[] {
   let children = expandCache.get(insert);
   if (children === undefined) {
     const matrix = insertMatrix(insert);
     const result: CadEntity[] = [];
-    for (const child of insert.block.entities) {
+    for (const definitionChild of insert.block.entities) {
+      // 属性定義(Phase 20d)は、参照の値の文字に置き換える(非表示・空の値は描かない)
+      const child = attributeShown(definitionChild, insert);
+      if (child === null) continue;
       try {
         const moved = transformEntityGeometry(child, matrix);
         result.push(inheritFromInsert({ ...moved, id: `${insert.id}/${child.id}` } as CadEntity, insert));

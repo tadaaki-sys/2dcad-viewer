@@ -86,7 +86,8 @@ export type AppRequest =
    * ブロックの参照を置く(現在のレイヤー)。position は、参照の挿入点(基準点が来る位置)。
    * library があれば、name はブロックライブラリの件の名前で、取り込んでから置く(Phase 20b。mode = 図面に同じ名前があるときの扱い)
    */
-  | { type: "insertBlock"; name: string; position: Point2D; scale: number; rotation: number; library?: { mode: LibraryConflictMode } }
+  /** attributes = 属性の値(Phase 20d。タグ → 値。無いタグは既定値) */
+  | { type: "insertBlock"; name: string; position: Point2D; scale: number; rotation: number; library?: { mode: LibraryConflictMode }; attributes?: Readonly<Record<string, string>> }
   /** ブロックの参照を、中身の図形に分解する */
   | { type: "explodeInserts"; ids: readonly EntityId[] }
   /** ブロックの参照を、元の定義から独立させる(定義の写しを作って、そちらへ向ける) */
@@ -105,7 +106,12 @@ export type AppRequest =
   /** 選んだ図形をクリップボードに写す。base = 基点(null なら範囲の左下)。cut なら、写した図形を消す(Undo は1段階) */
   | { type: "copyToClipboard"; ids: readonly EntityId[]; base: Point2D | null; cut: boolean }
   /** クリップボードの中身を貼り付ける。offset = 写したときの位置からの移動量。asBlock なら、新しいブロックの参照1つとして置く */
-  | { type: "pasteClipboard"; offset: Point2D; asBlock: boolean };
+  | { type: "pasteClipboard"; offset: Point2D; asBlock: boolean }
+  // ---- ブロックの属性(Phase 20d) ----
+  /** 参照の属性の値を変える(タグ → 新しい値)。1つの依頼が、Undoの1段階 */
+  | { type: "setAttributes"; id: EntityId; values: Readonly<Record<string, string>> }
+  /** 属性の一覧(設備一覧)を CSV に書き出すパネルを開く(ATTEXT) */
+  | { type: "openAttributeExport" };
 
 /** グリップを指したクリック(どの図形の、何番のグリップか。point は、そのグリップの位置) */
 export type GripTarget = { id: EntityId; index: number; point: Point2D }
@@ -139,7 +145,7 @@ export type PickResult = { ok: true; id: EntityId } | { ok: false; message: stri
  * circular = 円・円弧(半径・直径の寸法)、line = 線(角度の寸法)、dimension = 寸法(DIMREASSOC)
  */
 /** reference = どの種類でもよく、編集できない図形(ロック・読み取り専用)でもよい(描画順の基準など、図形を変えない指定) */
-/** insert = ブロックの参照(BPOINT。Phase 20b) */
+/** insert = ブロックの参照(BPOINT。Phase 20b。ATTEDIT。Phase 20d) */
 export type PickKind = "curve" | "chain" | "text" | "circular" | "line" | "dimension" | "any" | "reference" | "insert";
 
 /** 挿入するブロックの出どころ。drawing = 図面のブロック表、library = ブロックライブラリ(Phase 20b) */
@@ -147,6 +153,10 @@ export type BlockSource = "drawing" | "library";
 
 /** ブロックの基準点と、名前付きの基準点(定義の座標) */
 export type BlockAnchors = { basePoint: Point2D; points: readonly CadBlockPoint[] };
+/** ブロックの属性定義の概要(Phase 20d。定義の順) */
+export type BlockAttributeInfo = { tag: string; prompt: string; defaultValue: string };
+/** 参照の属性(Phase 20d。定義の順)。value = いまの値 */
+export type InsertAttributeInfo = { tag: string; prompt: string; value: string };
 /** クリップボードの中身の概要(Phase 20c)。anchors = 貼り付けで選べる、参照の名前付きの基準点(呼び名と、写したときの位置) */
 export type ClipboardInfo = { count: number; basePoint: Point2D; anchors: readonly { label: string; point: Point2D }[] };
 
@@ -199,6 +209,10 @@ export type AppEditing = {
   libraryNames: () => readonly string[];
   /** ブロックの基準点と、名前付きの基準点。ブロックが無ければ null。source を省くと図面のブロック */
   blockAnchors: (name: string, source?: BlockSource) => BlockAnchors | null;
+  /** ブロックの属性定義(Phase 20d)。ブロックが無ければ空。source を省くと図面のブロック */
+  blockAttributes: (name: string, source?: BlockSource) => readonly BlockAttributeInfo[];
+  /** 参照の属性(Phase 20d)。参照でない・見つからないときは null */
+  attributesOf: (id: EntityId) => readonly InsertAttributeInfo[] | null;
   /** クリップボードの中身の概要(空なら null)(Phase 20c) */
   clipboardInfo: () => ClipboardInfo | null;
   /** クリップボードの中身を、移動量 offset だけ動かした仮表示(Phase 20c) */
@@ -227,6 +241,8 @@ export const NO_EDITING: AppEditing = {
   createBlockPreview: () => () => [],
   libraryNames: () => [],
   blockAnchors: () => null,
+  blockAttributes: () => [],
+  attributesOf: () => null,
   clipboardInfo: () => null,
   createClipboardPreview: () => () => [],
 };

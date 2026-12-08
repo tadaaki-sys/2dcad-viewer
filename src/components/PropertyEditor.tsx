@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
 import type { EditOutcome } from "../app/document/editing";
 import type { StyleProperty } from "../app/document/propertyEditing";
+import { insertAttributesOf } from "../app/document/attributeEditing";
+import type { AttributeDefinitionChange } from "../app/document/attributeEditing";
 import { BY_LAYER } from "../core/layer/entityStyle";
 import { canHaveLineDash, canHaveLineWeight } from "../core/layer/layerRules";
 import { geometryFieldsOf, geometryValueOf } from "../core/geometry/propertyGeometry";
@@ -19,6 +21,10 @@ export type PropertyEditorProps = {
   onSetStyle: (ids: readonly string[], change: StyleProperty) => EditOutcome;
   onSetGeometry: (id: string, field: GeometryField, value: number) => EditOutcome;
   onMoveToLayer: (layer: string) => EditOutcome;
+  /** 参照の属性の値を変える(Phase 20d)。省略すると、属性の行を出さない */
+  onSetAttribute?: (id: string, tag: string, value: string) => EditOutcome;
+  /** 属性定義の設定を変える(Phase 20d) */
+  onSetAttributeDefinition?: (id: string, change: AttributeDefinitionChange) => EditOutcome;
 };
 
 const GEOMETRY_LABELS: Record<GeometryField, string> = {
@@ -69,6 +75,26 @@ function ColorInput({ color, onCommit }: { color: string; onCommit: (color: stri
   return <input key={color} ref={ref} type="color" className="property-editor__color" data-testid="property-color" aria-label="色" defaultValue={color} />;
 }
 
+/** 1行の文字の入力。離れたとき(Enter でも)に、値が変わっていれば1回だけ反映する */
+function TextField({ value, testId, label, onCommit }: { value: string; testId: string; label: string; onCommit: (value: string) => void }) {
+  return (
+    <input
+      key={value}
+      type="text"
+      className="property-editor__input"
+      data-testid={testId}
+      aria-label={label}
+      defaultValue={value}
+      onBlur={(event) => {
+        if (event.target.value !== value) onCommit(event.target.value);
+      }}
+      onKeyDown={(event: KeyboardEvent<HTMLInputElement>) => {
+        if (event.key === "Enter" && !event.nativeEvent.isComposing && event.keyCode !== 229) event.currentTarget.blur();
+      }}
+    />
+  );
+}
+
 function NumberField({ field, value, onCommit }: { field: GeometryField; value: number; onCommit: (field: GeometryField, value: number | null) => void }) {
   // 反映後・Undo 後の値に、入力欄を作り直す
   const shown = display(value);
@@ -94,7 +120,7 @@ function NumberField({ field, value, onCommit }: { field: GeometryField; value: 
  * プロパティの編集(選択した、編集できる図形): レイヤー・色・線種・線の太さ・線種尺度(複数選択でも)と、1つ選んだときの座標・半径・角度など。
  * 値の確認と図面への適用は、core/layer/entityStyle.ts・core/geometry/propertyGeometry.ts・app/document/propertyEditing.ts(ここは、表示と入力だけ)。
  */
-export function PropertyEditor({ entities, layers, lineTypes, onSetStyle, onSetGeometry, onMoveToLayer }: PropertyEditorProps) {
+export function PropertyEditor({ entities, layers, lineTypes, onSetStyle, onSetGeometry, onMoveToLayer, onSetAttribute, onSetAttributeDefinition }: PropertyEditorProps) {
   const [result, setResult] = useState<EditOutcome | null>(null);
   // 断られた入力が、欄に残らないように、断られたとき、入力欄を作り直す(図形の値と、表示を食い違わせない)
   const [revision, setRevision] = useState(0);
@@ -211,6 +237,33 @@ export function PropertyEditor({ entities, layers, lineTypes, onSetStyle, onSetG
             </div>
           );
         })}
+      {single !== null && single.type === "INSERT" && onSetAttribute !== undefined &&
+        insertAttributesOf(single).map((attribute) => (
+          <div key={`attribute:${attribute.tag}`} className="property-editor__row">
+            <span title={attribute.prompt}>{`Attr ${attribute.tag}`}</span>
+            <TextField key={`${single.id}:${attribute.tag}:${revision}`} value={attribute.value} testId={`property-attribute-${attribute.tag}`} label={`属性 ${attribute.tag}`} onCommit={(value) => run(onSetAttribute(single.id, attribute.tag, value))} />
+          </div>
+        ))}
+      {single !== null && single.type === "TEXT" && single.attribute !== undefined && onSetAttributeDefinition !== undefined && (
+        <>
+          <div className="property-editor__row">
+            <span>Tag</span>
+            <TextField key={`${single.id}:tag:${revision}`} value={single.text} testId="property-attdef-tag" label="タグ" onCommit={(value) => run(onSetAttributeDefinition(single.id, { kind: "tag", value }))} />
+          </div>
+          <div className="property-editor__row">
+            <span>Prompt</span>
+            <TextField key={`${single.id}:prompt:${revision}`} value={single.attribute.prompt} testId="property-attdef-prompt" label="問い" onCommit={(value) => run(onSetAttributeDefinition(single.id, { kind: "prompt", value }))} />
+          </div>
+          <div className="property-editor__row">
+            <span>Default</span>
+            <TextField key={`${single.id}:default:${revision}`} value={single.attribute.defaultValue} testId="property-attdef-default" label="既定値" onCommit={(value) => run(onSetAttributeDefinition(single.id, { kind: "defaultValue", value }))} />
+          </div>
+          <label className="property-editor__row">
+            <span>Invisible</span>
+            <input type="checkbox" data-testid="property-attdef-invisible" checked={single.attribute.invisible === true} onChange={(event) => run(onSetAttributeDefinition(single.id, { kind: "invisible", value: event.target.checked }))} />
+          </label>
+        </>
+      )}
       {result !== null && (
         <div className={result.ok ? "property-editor__result" : "property-editor__result property-editor__result--error"} role={result.ok ? "status" : "alert"} data-testid="property-editor-result">
           {result.message}

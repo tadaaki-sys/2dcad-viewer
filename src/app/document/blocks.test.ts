@@ -376,3 +376,98 @@ describe("named base points (Phase 20b)", () => {
     expect(getBlock(session.document, "V_1")!.basePoints).toEqual(getBlock(session.document, "V")!.basePoints);
   });
 });
+
+describe("attributes (Phase 20d)", () => {
+  const attdef = (id: string, tag: string, defaultValue: string, x = 0, extra: Record<string, unknown> = {}): CadEntity =>
+    ({
+      id,
+      type: "TEXT",
+      layer: "W",
+      color: "#ff0000",
+      position: pt(x, 5),
+      text: tag,
+      height: 2.5,
+      rotation: 0,
+      horizontalAlign: "left",
+      verticalAlign: "baseline",
+      attribute: { prompt: `${tag}?`, defaultValue, ...extra },
+    }) as CadEntity;
+  const texts = (insert: CadInsert) => flattenInsert(insert).flatMap((e) => (e.type === "TEXT" ? [e.text] : []));
+
+  it("BLOCK takes attribute definitions with the figures; the new insert has the default values and draws them", () => {
+    const { session, editability } = setup([line("n0", 0), attdef("n10", "TYPE", "CV"), attdef("n11", "L", "1000", 20)]);
+    const result = make(session, editability, ["n0", "n10", "n11"], "Conv");
+    expect(result.ok).toBe(true);
+    expect(result.message).toContain("属性 2 個");
+    const insert = inserts(session)[0];
+    expect(insert.attributes).toEqual({ TYPE: "CV", L: "1000" });
+    expect(texts(insert)).toEqual(["CV", "1000"]);
+  });
+
+  it("BLOCK and BEDIT's save refuse duplicate tags (any case)", () => {
+    const { session, editability } = setup([line("n0", 0), attdef("n10", "TYPE", "CV"), attdef("n11", "type", "x")]);
+    const refused = make(session, editability, ["n0", "n10", "n11"], "Conv");
+    expect(refused.ok).toBe(false);
+    expect(refused.message).toContain("重なって");
+    make(session, editability, ["n0", "n10"], "Conv");
+    const block = getBlock(session.document, "Conv") as CadBlock;
+    const saved = redefineBlockContents(session, "Conv", [...block.entities, attdef("n19", "Type", "y")]);
+    expect(saved.ok).toBe(false);
+    expect(saved.message).toContain("TYPE");
+  });
+
+  it("INSERT takes the given values (one undo step); a multi-line value is refused", () => {
+    const { session, editability } = setup([line("n0", 0), attdef("n10", "TYPE", "CV"), attdef("n11", "L", "1000", 20)]);
+    make(session, editability, ["n0", "n10", "n11"], "Conv");
+    expect(insertBlock(session, "Conv", pt(100, 0), 1, 0, STYLE, { type: "BC-2" }).ok).toBe(true);
+    const placed = inserts(session)[1];
+    expect(placed.attributes).toEqual({ TYPE: "BC-2", L: "1000" });
+    expect(insertBlock(session, "Conv", pt(100, 0), 1, 0, STYLE, { TYPE: "a\nb" }).ok).toBe(false);
+    session.undo();
+    expect(inserts(session)).toHaveLength(1);
+  });
+
+  it("EXPLODE turns attributes into texts of the current values (invisible and empty ones are left out, like BURST)", () => {
+    const { session, editability } = setup([line("n0", 0), attdef("n10", "TYPE", "CV"), attdef("n11", "SECRET", "s", 10, { invisible: true }), attdef("n12", "NOTE", "", 20)]);
+    make(session, editability, ["n0", "n10", "n11", "n12"], "Conv");
+    insertBlock(session, "Conv", pt(100, 0), 1, 0, STYLE, { TYPE: "BC-3" });
+    const placed = inserts(session)[1];
+    expect(explodeInserts(session, editability, [placed.id]).ok).toBe(true);
+    const tail = session.document.entities.slice(-2);
+    expect(tail.map((e) => e.type)).toEqual(["LINE", "TEXT"]);
+    expect(tail[1]).toMatchObject({ text: "BC-3", position: pt(100, 5) });
+    expect("attribute" in tail[1]).toBe(false);
+  });
+
+  it("redefining (BEDIT's save, BLOCK with the same name) keeps the values of kept tags, gives new tags the default and drops removed tags, on every insert", () => {
+    const { session, editability } = setup([line("n0", 0), attdef("n10", "TYPE", "CV"), attdef("n11", "L", "1000", 20)]);
+    make(session, editability, ["n0", "n10", "n11"], "Conv");
+    insertBlock(session, "Conv", pt(100, 0), 1, 0, STYLE, { TYPE: "BC-4", L: "2000" });
+    const block = getBlock(session.document, "Conv") as CadBlock;
+    // L を消し、W を足す
+    const saved = redefineBlockContents(session, "Conv", [block.entities[0], block.entities[1], attdef("n13", "W", "600", 40)]);
+    expect(saved.ok).toBe(true);
+    expect(inserts(session).map((insert) => insert.attributes)).toEqual([
+      { TYPE: "CV", W: "600" },
+      { TYPE: "BC-4", W: "600" },
+    ]);
+    expect(texts(inserts(session)[1])).toEqual(["BC-4", "600"]);
+    session.undo();
+    expect(inserts(session)[1].attributes).toEqual({ TYPE: "BC-4", L: "2000" });
+    // 名前の変更では、値は変わらない
+    renameBlock(session, "Conv", "Conveyor");
+    expect(inserts(session)[1].attributes).toEqual({ TYPE: "BC-4", L: "2000" });
+  });
+
+  it("COPY and BLOCKINDEP keep the values", () => {
+    const { session, editability } = setup([line("n0", 0), attdef("n10", "TYPE", "CV")]);
+    make(session, editability, ["n0", "n10"], "Conv");
+    insertBlock(session, "Conv", pt(100, 0), 1, 0, STYLE, { TYPE: "BC-5" });
+    const placed = inserts(session)[1];
+    copyEntities(session, editability, [placed.id], [translationMatrix(0, 50)], "複写");
+    expect(inserts(session)[2].attributes).toEqual({ TYPE: "BC-5" });
+    makeIndependent(session, editability, [placed.id]);
+    expect(inserts(session)[1]).toMatchObject({ attributes: { TYPE: "BC-5" } });
+    expect(inserts(session)[1].block.name).toBe("Conv_1");
+  });
+});

@@ -5,6 +5,7 @@ import { getEntityPoints } from "../core/geometry/entityGeometry";
 import { layoutDimension } from "../core/dimension/dimensionGeometry";
 import { DIMENSION_KIND_LABELS } from "../core/dimension/dimensionStyle";
 import { BYLAYER_COLOR, BYLAYER_LINETYPE, BYLAYER_LINEWEIGHT, followsLayer } from "../core/style/byLayer";
+import { insertAttributesOf } from "../app/document/attributeEditing";
 import { PropertyEditor } from "./PropertyEditor";
 import type { PropertyEditorProps } from "./PropertyEditor";
 import "./PropertyPanel.css";
@@ -85,6 +86,15 @@ function buildSingleEntityRows(entity: CadEntity): Row[] {
     if (entity.italic === true) rows.push({ label: "Italic", value: "Yes" });
     if (entity.widthFactor !== undefined && entity.widthFactor !== 1) rows.push({ label: "Width Factor", value: String(entity.widthFactor) });
     if (entity.styleName !== undefined) rows.push({ label: "Text Style", value: entity.styleName });
+    // 属性定義(Phase 20d。内容 = タグ)
+    if (entity.attribute !== undefined) {
+      rows.push(
+        { label: "Attribute Tag", value: entity.text },
+        { label: "Attribute Prompt", value: entity.attribute.prompt },
+        { label: "Attribute Default", value: entity.attribute.defaultValue },
+        { label: "Attribute Invisible", value: entity.attribute.invisible === true ? "Yes" : "No" },
+      );
+    }
   } else if (entity.type === "DIMENSION") {
     const layout = layoutDimension(entity);
     rows.push(
@@ -121,6 +131,8 @@ function buildSingleEntityRows(entity: CadEntity): Row[] {
     // 名前付きの基準点(Phase 20b)
     const points = entity.block.basePoints ?? [];
     if (points.length > 0) rows.push({ label: "Base Points", value: `${points.length}(${points.map((point) => point.name).join(", ")})` });
+    // 属性(Phase 20d)。非表示の属性も出す
+    for (const attribute of insertAttributesOf(entity)) rows.push({ label: `Attribute ${attribute.tag}`, value: `${attribute.value}${attribute.invisible ? " (invisible)" : ""}` });
   } else if (entity.type === "ELLIPSE") {
     rows.push(
       { label: "Center X/Y", value: `${formatMm(entity.center.x)}, ${formatMm(entity.center.y)}` },

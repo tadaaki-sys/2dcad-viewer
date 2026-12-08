@@ -8,6 +8,7 @@ import { getBlock, getEntity } from "../../core/model";
 import { composeAffine, rotationMatrix, scaleMatrix, translationMatrix } from "../../core/geometry/transform";
 import type { EntityId } from "../../core/model";
 import type { CadBlock, CadEntity, CadInsert } from "../../types/cad";
+import { attributeDefinitionsOf } from "../../core/block/blockAttributes";
 import { entryTopBlock } from "../../core/block/blockLibrary";
 import type { LibraryEntry } from "../../core/block/blockLibrary";
 import { createGripPreview } from "../../core/grip/gripPreview";
@@ -18,6 +19,7 @@ import { ANY_EDITABILITY, pickEntityAt, pickTargetOf } from "./picking";
 import type { Editability } from "./editability";
 import type { DocumentSession } from "./documentSession";
 import { prepareLibraryImport } from "./blockLibraryImport";
+import { insertAttributesOf } from "./attributeEditing";
 import { resolvedClipboard } from "./clipboard";
 import type { Clipboard } from "./clipboard";
 
@@ -150,6 +152,15 @@ export function createAppEditing(sources: AppEditingSources): AppEditing {
       if (clipboard === null) return () => [];
       const preview = createSelectionPreview(resolvedClipboard(sources.getSession()?.document ?? null, clipboard).entities);
       return (offset) => preview([translationMatrix(offset.x, offset.y)]);
+    },
+    blockAttributes: (name, source = "drawing") => {
+      const block = blockFrom(name, source);
+      return block === undefined ? [] : attributeDefinitionsOf(block).map(({ tag, prompt, defaultValue }) => ({ tag, prompt, defaultValue }));
+    },
+    attributesOf: (id) => {
+      const session = sources.getSession();
+      const entity = session === null ? undefined : getEntity(session.document, id);
+      return entity === undefined || entity.type !== "INSERT" ? null : insertAttributesOf(entity).map(({ tag, prompt, value }) => ({ tag, prompt, value }));
     },
     blockAnchors: (name, source = "drawing") => {
       const block = blockFrom(name, source);

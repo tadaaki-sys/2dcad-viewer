@@ -51,6 +51,8 @@ libraryNames: NO_EDITING.libraryNames,
 blockAnchors: NO_EDITING.blockAnchors,
 clipboardInfo: NO_EDITING.clipboardInfo,
 createClipboardPreview: NO_EDITING.createClipboardPreview,
+blockAttributes: NO_EDITING.blockAttributes,
+attributesOf: NO_EDITING.attributesOf,
     ...overrides,
   };
   return createAppCommandSession(() => makeContext({ editing }));

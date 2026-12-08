@@ -13,6 +13,7 @@ import {
   validateBlockName,
   validateInsertScale,
 } from "../../core/block/blockRules";
+import { attributeDefinitionsOf, attributeRulesError, attributeShown, initialAttributes, syncAttributes, attributeValuesError } from "../../core/block/blockAttributes";
 import type { Change } from "../../core/history";
 import { getBlock, getEntity, indexOfEntity } from "../../core/model";
 import type { CadDocument, EntityId } from "../../core/model";
@@ -79,7 +80,8 @@ export function cascadeBlocks(
   const retarget = (entity: CadEntity): CadEntity => {
     if (entity.type !== "INSERT") return entity;
     const next = updated.get(keyOf(entity.block.name));
-    return next === undefined ? entity : { ...entity, block: next };
+    // 属性の値も、新しい定義の属性定義にそろえる(Phase 20d。同じタグの値は残し、新しいタグは既定値、無くなったタグは外す)
+    return next === undefined ? entity : syncAttributes({ ...entity, block: next });
   };
   for (const block of innerFirst(document.blocks)) {
     const start = replaced.get(keyOf(block.name)) ?? block;
@@ -135,7 +137,8 @@ function inDrawingOrder(document: CadDocument, ids: readonly EntityId[]): Array<
     .sort((a, b) => a.index - b.index);
 }
 
-function insertEntity(id: EntityId, block: CadBlock, position: Point2D, scale: number, rotation: number, style: InsertStyle): CadInsert {
+function insertEntity(id: EntityId, block: CadBlock, position: Point2D, scale: number, rotation: number, style: InsertStyle, values?: Readonly<Record<string, string>>): CadInsert {
+  const attributes = initialAttributes(block, values);
   return {
     id,
     type: "INSERT",
@@ -148,6 +151,7 @@ function insertEntity(id: EntityId, block: CadBlock, position: Point2D, scale: n
     position: { x: position.x, y: position.y },
     rotation,
     scale,
+    ...(attributes === undefined ? {} : { attributes }),
   };
 }
 
@@ -181,6 +185,8 @@ export function createBlock(session: DocumentSession, editability: Editability, 
   if (existing !== undefined && blockUses(contents, existing.name)) return fail(`ブロックを作れませんでした: 選んだ図形に、ブロック「${existing.name}」自身の参照が含まれています`);
   const tooMany = tooManyLeaves(contents);
   if (tooMany !== null) return fail(`ブロックを作れませんでした: ${tooMany}`);
+  const attributeError = attributeRulesError(contents);
+  if (attributeError !== null) return fail(`ブロックを作れませんでした: ${attributeError}`);
   const block: CadBlock = {
     name: name.value,
     ...(category.value === null ? {} : { category: category.value }),
@@ -224,18 +230,30 @@ export function createBlock(session: DocumentSession, editability: Editability, 
   const skipped = targets.skipped > 0 ? `(編集できない図形 ${targets.skipped} 個は除きました)` : "";
   const others = repoints.filter((change) => change.kind === "replace" && change.after.type === "INSERT").length;
   const note = existing !== undefined && others > 0 ? `。ほかの参照 ${others} 個も、新しい定義で描きます` : "";
-  return { ok: true, message: `ブロック「${block.name}」を${verb}しました(${members.length} 個の図形)${skipped}${note}` };
+  const attributeCount = attributeDefinitionsOf(block).length;
+  const attributeNote = attributeCount > 0 ? `。属性 ${attributeCount} 個(値は既定値。ATTEDIT で直せます)` : "";
+  return { ok: true, message: `ブロック「${block.name}」を${verb}しました(${members.length} 個の図形)${skipped}${note}${attributeNote}` };
 }
 
 /** ブロックの参照を、図面に置く(現在のレイヤー・描画順の末尾) */
-export function insertBlock(session: DocumentSession, name: string, position: Point2D, scale: number, rotation: number, style: InsertStyle): EditOutcome {
+export function insertBlock(
+  session: DocumentSession,
+  name: string,
+  position: Point2D,
+  scale: number,
+  rotation: number,
+  style: InsertStyle,
+  values?: Readonly<Record<string, string>>,
+): EditOutcome {
   const block = getBlock(session.document, name.trim());
   if (block === undefined) return fail(`ブロック「${name.trim()}」がありません`);
   if (!Number.isFinite(position.x) || !Number.isFinite(position.y)) return fail("挿入できませんでした: 挿入点が正しくありません");
   const checkedScale = validateInsertScale(scale);
   if (!checkedScale.ok) return fail(`挿入できませんでした: ${checkedScale.error}`);
   if (!Number.isFinite(rotation)) return fail("挿入できませんでした: 回転角が正しくありません");
-  const insert = insertEntity(session.allocateEntityId(), block, position, checkedScale.value, rotation, style);
+  const valuesError = attributeValuesError(values);
+  if (valuesError !== null) return fail(`挿入できませんでした: ${valuesError}`);
+  const insert = insertEntity(session.allocateEntityId(), block, position, checkedScale.value, rotation, style, values);
   const outcome = session.apply({ label: `ブロック「${block.name}」を挿入`, changes: [{ kind: "add", entity: insert, index: session.document.entities.length }] });
   if (!outcome.ok) return fail(`挿入できませんでした: ${outcome.error}`);
   return { ok: true, message: `ブロック「${block.name}」を挿入しました` };
@@ -245,10 +263,17 @@ export function insertBlock(session: DocumentSession, name: string, position: Po
  * 参照の中身を、図面の座標へ写した、新しい図形(1段だけ。入れ子の参照は、参照のまま)。
  * レイヤー "0" の中身は、参照のレイヤー・色などを受け継ぐ(見た目が変わらない)。寸法の関連付けは外す。
  * 取り込んだ図形から作った中身は、元データとの対応(sourceRecord)に、参照の変換を合成して引き継ぐ(複写と同じ)。
+ * 属性定義は、参照の値の文字(属性定義の印は外す)になる(AutoCAD の BURST と同じ。非表示・空の値の属性は、残さない)。
  */
 function explodedChildren(insert: CadInsert): CadEntity[] {
   const matrix = insertMatrix(insert);
-  return insert.block.entities.map((child) => inheritFromInsert(plain(movedEntity(child, matrix)), insert));
+  const children: CadEntity[] = [];
+  for (const definitionChild of insert.block.entities) {
+    // 属性定義(Phase 20d)は、いまの値の文字になる(非表示・空の値は、残さない)
+    const child = attributeShown(definitionChild, insert);
+    if (child !== null) children.push(inheritFromInsert(plain(movedEntity(child, matrix)), insert));
+  }
+  return children;
 }
 
 /** 選んだ参照(編集できるもの)を、中身の図形に分解する(参照の位置に、中身の順で入れる)。参照でない図形は、除く */
@@ -320,6 +345,8 @@ export function redefineBlockContents(session: DocumentSession, name: string, en
   if (blockUses(contents, block.name)) return fail(`保存できませんでした: ブロック「${block.name}」の中に、ブロック「${block.name}」自身の参照を置くことはできません`);
   const tooMany = tooManyLeaves(contents);
   if (tooMany !== null) return fail(`保存できませんでした: ${tooMany}`);
+  const attributeError = attributeRulesError(contents);
+  if (attributeError !== null) return fail(`保存できませんでした: ${attributeError}`);
   const cascade = cascadeBlocks(document, new Map([[keyOf(block.name), { ...block, entities: contents }]]));
   const repoints = replacesForAll(document, cascade.repoint);
   const outcome = session.apply({ label: `ブロック「${block.name}」を編集`, changes: [...cascade.changes, ...repoints] });

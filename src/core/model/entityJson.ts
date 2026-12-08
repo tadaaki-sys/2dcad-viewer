@@ -1,6 +1,7 @@
 // 図形を JSON(ファイル・ブラウザの保存)に書く形と、読み込んだ JSON の検査(Phase 20b。ブロックライブラリで使う。Phase 21 の保存でも使う予定)。
 // 画面にも保存先にも依存しない純粋な処理。読み込みは、外から来たデータとして、項目ごとに型・範囲を確かめ、知らない項目は捨てる。
 import type {
+  CadAttributeDefinition,
   CadBlock,
   CadDimensionValues,
   CadEntity,
@@ -9,6 +10,7 @@ import type {
   LineDash,
   Point2D,
 } from "../../types/cad";
+import { MAX_ATTRIBUTES, validateAttributeTag, validateAttributeText } from "../block/blockAttributes";
 
 /** 読み込みを断る理由(どこが、なぜ正しくないか) */
 export class JsonFormatError extends Error {}
@@ -131,6 +133,36 @@ function asDimensionValues(value: unknown, path: string): CadDimensionValues {
 }
 
 /** 任意の項目を、あれば読む */
+/** 属性定義の設定(Phase 20d)。問い・既定値は1行の文字、invisible は真偽 */
+function asAttributeDefinition(value: unknown, path: string): CadAttributeDefinition {
+  const raw = asObject(value, path);
+  const prompt = validateAttributeText(asString(raw.prompt, `${path}.prompt`), "問い");
+  if (!prompt.ok) fail(`${path}.prompt`, prompt.error);
+  const defaultValue = validateAttributeText(asString(raw.defaultValue, `${path}.defaultValue`), "既定値");
+  if (!defaultValue.ok) fail(`${path}.defaultValue`, defaultValue.error);
+  const invisible = optional(raw, "invisible", (v) => asBoolean(v, `${path}.invisible`));
+  return { prompt: prompt.value, defaultValue: defaultValue.value, ...(invisible === true ? { invisible } : {}) };
+}
+
+/** 参照の属性の値(Phase 20d)。キーはタグ(大文字にそろえる。重なれば断る)、値は1行の文字。無ければ、空のオブジェクト */
+function optionalAttributes(raw: Raw, path: string): { attributes?: Record<string, string> } {
+  if (raw.attributes === undefined) return {};
+  const at = `${path}.attributes`;
+  const source = asObject(raw.attributes, at);
+  const keys = Object.keys(source);
+  if (keys.length > MAX_ATTRIBUTES) fail(at, `属性が多すぎます(${MAX_ATTRIBUTES} 個まで)`);
+  const attributes: Record<string, string> = {};
+  for (const key of keys) {
+    const tag = validateAttributeTag(key);
+    if (!tag.ok) fail(at, `「${key}」: ${tag.error}`);
+    if (Object.prototype.hasOwnProperty.call(attributes, tag.value)) fail(at, `タグ「${tag.value}」が重なります`);
+    const value = validateAttributeText(asString(source[key], `${at}.${tag.value}`));
+    if (!value.ok) fail(`${at}.${tag.value}`, value.error);
+    attributes[tag.value] = value.value;
+  }
+  return { attributes };
+}
+
 function optional<T>(raw: Raw, key: string, read: (value: unknown) => T): T | undefined {
   return raw[key] === undefined ? undefined : read(raw[key]);
 }
@@ -211,6 +243,14 @@ export function entityFromJson(value: unknown, path: string, resolveBlock: (name
       const boxWidth = optional(raw, "boxWidth", (v) => asNumber(v, `${path}.boxWidth`, Number.MIN_VALUE, MAX_JSON_COORDINATE));
       const isMText = optional(raw, "isMText", (v) => asBoolean(v, `${path}.isMText`));
       const styleName = optional(raw, "styleName", (v) => asString(v, `${path}.styleName`));
+      // 属性定義(Phase 20d): text がタグ(大文字にそろえる)。問い・既定値は1行
+      const attribute = optional(raw, "attribute", (v) => asAttributeDefinition(v, `${path}.attribute`));
+      if (attribute !== undefined) {
+        const tag = validateAttributeTag(text.text);
+        if (!tag.ok) fail(`${path}.text`, tag.error);
+        text.text = tag.value;
+        if (isMText === true) fail(`${path}.isMText`, "属性定義は、1行の文字です");
+      }
       return {
         ...text,
         ...(widthFactor === undefined ? {} : { widthFactor }),
@@ -219,6 +259,7 @@ export function entityFromJson(value: unknown, path: string, resolveBlock: (name
         ...(boxWidth === undefined ? {} : { boxWidth }),
         ...(isMText === undefined ? {} : { isMText }),
         ...(styleName === undefined ? {} : { styleName }),
+        ...(attribute === undefined ? {} : { attribute }),
       };
     }
     case "DIMENSION": {
@@ -255,6 +296,7 @@ export function entityFromJson(value: unknown, path: string, resolveBlock: (name
         rotation: asNumber(raw.rotation, `${path}.rotation`, -1e6, 1e6),
         scale: asNumber(raw.scale, `${path}.scale`, 1e-6, 1e6),
         ...(mirrored === true ? { mirrored } : {}),
+        ...optionalAttributes(raw, path),
       };
     }
     default:

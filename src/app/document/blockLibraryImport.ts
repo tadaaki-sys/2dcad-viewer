@@ -6,6 +6,7 @@
 //  - 入れ子: 図面の定義を使う(AutoCAD の、ファイルからの挿入と同じ。入れ子は定義し直さない)。
 // レイヤー: 図面に同じ名前(大文字小文字を区別しない)のレイヤーがあれば、図面の設定を使う(ByLayer の属性は、図面のレイヤーに合わせる)。
 // 無ければ、ライブラリの設定で作る(線種が図面の線種表に無ければ、実線のレイヤーにする)。破線は、図面の全体の線種尺度で作り直す。
+import { attributeValuesError, initialAttributes, syncAttributes } from "../../core/block/blockAttributes";
 import { blockUses, leafCountOf, MAX_BLOCK_LEAVES } from "../../core/block/blockGeometry";
 import { entryBlocks, layerFromLibrary } from "../../core/block/blockLibrary";
 import type { LibraryConflictMode, LibraryEntry, LibraryLayer } from "../../core/block/blockLibrary";
@@ -112,7 +113,8 @@ function createImporter(document: CadDocument, source: ImportSource): Importer {
         next = rest as CadEntity;
       }
       if (next.layer !== layer.name) next = { ...next, layer: layer.name } as CadEntity;
-      if (next.type === "INSERT") next = { ...next, block: resolveBlock(next.block) };
+      // 参照の属性の値は、使う定義(図面の定義のこともある)の属性定義にそろえる(Phase 20d)
+      if (next.type === "INSERT") next = syncAttributes({ ...next, block: resolveBlock(next.block) });
       next = rescale(next);
       // ByLayer の属性は、図面のレイヤーの設定に合わせる(図面にあったレイヤーは、図面の設定が優先)
       return restyleEntityToLayer(next, layer, documentDashes);
@@ -236,11 +238,14 @@ export function insertLibraryBlock(
   scale: number,
   rotation: number,
   style: InsertStyle,
+  values?: Readonly<Record<string, string>>,
 ): EditOutcome {
   if (!Number.isFinite(position.x) || !Number.isFinite(position.y)) return fail("挿入できませんでした: 挿入点が正しくありません");
   const checkedScale = validateInsertScale(scale);
   if (!checkedScale.ok) return fail(`挿入できませんでした: ${checkedScale.error}`);
   if (!Number.isFinite(rotation)) return fail("挿入できませんでした: 回転角が正しくありません");
+  const valuesError = attributeValuesError(values);
+  if (valuesError !== null) return fail(`挿入できませんでした: ${valuesError}`);
   let prepared: Prepared | string;
   try {
     prepared = prepareLibraryImport(session.document, entry, mode);
@@ -248,6 +253,7 @@ export function insertLibraryBlock(
     return fail(`挿入できませんでした: ${error instanceof Error ? error.message : String(error)}`);
   }
   if (typeof prepared === "string") return fail(`挿入できませんでした: ${prepared}`);
+  const attributes = initialAttributes(prepared.target, values);
   const insert: CadEntity = {
     id: session.allocateEntityId(),
     type: "INSERT",
@@ -260,6 +266,7 @@ export function insertLibraryBlock(
     position: { x: position.x, y: position.y },
     rotation,
     scale: checkedScale.value,
+    ...(attributes === undefined ? {} : { attributes }),
   };
   const name = prepared.target.name;
   const imported = prepared.changes.length > 0;

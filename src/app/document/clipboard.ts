@@ -5,6 +5,7 @@
 // 貼り付け: 図面に無いレイヤー・定義は作る。同じ名前の定義が図面にあれば、図面の定義を使う(AutoCAD と同じ。聞かない)。
 // 元データとの対応・寸法の関連付けは外す(貼り付けた図形は、新しく描いた図形として扱う)。グループは引き継がない。
 // 1回の貼り付けは、レイヤー・定義・図形の追加をまとめた1つの変更(Undo は1段階)。
+import { attributeRulesError, initialAttributes } from "../../core/block/blockAttributes";
 import { insertNamedPoints, leafCountOf, MAX_BLOCK_LEAVES } from "../../core/block/blockGeometry";
 import { styleSourceOf } from "../../core/block/blockLibrary";
 import { validateBlockName } from "../../core/block/blockRules";
@@ -188,7 +189,11 @@ export function pasteClipboard(session: DocumentSession, clipboard: Clipboard, o
   const contents = prepared.entities.map((entity) => ({ ...entity, id: session.allocateEntityId() }) as CadEntity);
   const leaves = leafCountOf(contents);
   if (leaves > MAX_BLOCK_LEAVES) return { ok: false, message: `貼り付けられませんでした: 入れ子を展開すると図形が ${leaves.toLocaleString()} 個になり、上限(${MAX_BLOCK_LEAVES.toLocaleString()} 個)を超えます` };
+  // 写した中に属性定義があれば、新しいブロックの属性になる(Phase 20d。タグが重なるときは断る。値は既定値)
+  const attributeError = attributeRulesError(contents);
+  if (attributeError !== null) return { ok: false, message: `貼り付けられませんでした: ${attributeError}` };
   const block: CadBlock = { name: checked.value, basePoint: { x: clipboard.basePoint.x, y: clipboard.basePoint.y }, entities: contents };
+  const attributes = initialAttributes(block);
   const blockIndex = document.blocks.length + prepared.changes.filter((change) => change.kind === "blockAdd").length;
   const style = options.style;
   const insert: CadEntity = {
@@ -203,6 +208,7 @@ export function pasteClipboard(session: DocumentSession, clipboard: Clipboard, o
     position: { x: clipboard.basePoint.x + offset.x, y: clipboard.basePoint.y + offset.y },
     rotation: 0,
     scale: 1,
+    ...(attributes === undefined ? {} : { attributes }),
   };
   const label = `ブロック「${block.name}」として貼り付け`;
   const changes: Change[] = [...prepared.changes, { kind: "blockAdd", block, index: blockIndex }, { kind: "add", entity: insert, index: document.entities.length }];

@@ -44,6 +44,8 @@ libraryNames: NO_EDITING.libraryNames,
 blockAnchors: NO_EDITING.blockAnchors,
 clipboardInfo: NO_EDITING.clipboardInfo,
 createClipboardPreview: NO_EDITING.createClipboardPreview,
+blockAttributes: NO_EDITING.blockAttributes,
+attributesOf: NO_EDITING.attributesOf,
     ...overrides,
   };
   const context = makeContext({ editing });
@@ -353,6 +355,8 @@ libraryNames: NO_EDITING.libraryNames,
 blockAnchors: NO_EDITING.blockAnchors,
 clipboardInfo: NO_EDITING.clipboardInfo,
 createClipboardPreview: NO_EDITING.createClipboardPreview,
+blockAttributes: NO_EDITING.blockAttributes,
+attributesOf: NO_EDITING.attributesOf,
     };
     const session = createAppCommandSession(() => makeContext({ editing }));
     session.submitText("move");

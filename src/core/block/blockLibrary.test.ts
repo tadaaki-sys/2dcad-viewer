@@ -226,3 +226,69 @@ describe("entry list operations", () => {
     expect(retitleEntry(entry, "motor", "x")).toBeNull();
   });
 });
+
+describe("attributes in the library (Phase 20d)", () => {
+  const attdef = (id: string, tag: string, extra: Record<string, unknown> = {}) => ({
+    id,
+    type: "TEXT",
+    layer: "0",
+    color: "#ffffff",
+    position: pt(0, 0),
+    text: tag,
+    height: 2.5,
+    rotation: 0,
+    horizontalAlign: "left",
+    verticalAlign: "baseline",
+    attribute: { prompt: "型式", defaultValue: "CV-1", invisible: true },
+    ...extra,
+  });
+  const documentWithAttributes = () => {
+    const tagged: CadBlock = { name: "Tagged", basePoint: pt(0, 0), entities: [attdef("t", "MODEL") as CadEntity, line("a", 0, "0")] };
+    const outer: CadBlock = {
+      name: "Outer",
+      basePoint: pt(0, 0),
+      entities: [{ id: "i", type: "INSERT", layer: "0", color: "#ffffff", block: tagged, position: pt(0, 0), rotation: 0, scale: 1, attributes: { MODEL: "BC-9" } } as CadEntity],
+    };
+    return createDocument({ layers: LAYERS, entities: [], blocks: [tagged, outer] });
+  };
+  const fileOf = (entry: LibraryEntry, mutate: (raw: LibraryEntry) => void = () => {}): string => {
+    const raw = JSON.parse(JSON.stringify(entry)) as LibraryEntry;
+    mutate(raw);
+    return JSON.stringify({ format: LIBRARY_FILE_FORMAT, version: 1, blocks: [raw] });
+  };
+
+  it("attribute definitions and the values of nested inserts are written and read back", () => {
+    const entry = entryFromDocument(documentWithAttributes(), "Outer", "2026-12-07T00:00:00.000Z") as LibraryEntry;
+    const read = parseLibraryFile(serializeLibraryFile([entry], "x"));
+    expect(read.ok).toBe(true);
+    if (!read.ok) return;
+    expect(read.entries).toEqual([entry]);
+    const top = entryTopBlock(read.entries[0]);
+    const inner = top.entities[0];
+    expect(inner).toMatchObject({ type: "INSERT", attributes: { MODEL: "BC-9" } });
+    expect(inner.type === "INSERT" && inner.block.entities[0]).toMatchObject({ text: "MODEL", attribute: { prompt: "型式", defaultValue: "CV-1", invisible: true } });
+    expect(flattenInsert(inner as never).length).toBe(1); // 非表示の属性は描かない(線だけ)
+  });
+
+  it("a lower-case tag is upper-cased; bad tags, duplicate tags (also as keys of values), multi-line values and multi-line definitions are refused", () => {
+    const entry = entryFromDocument(documentWithAttributes(), "Outer", "x") as LibraryEntry;
+    const errorOf = (text: string) => {
+      const read = parseLibraryFile(text);
+      return read.ok ? "" : read.error;
+    };
+    const tagged = (raw: LibraryEntry) => raw.blocks.find((block) => block.name === "Tagged")!;
+    const outer = (raw: LibraryEntry) => raw.blocks.find((block) => block.name === "Outer")!;
+    const lower = parseLibraryFile(fileOf(entry, (raw) => (tagged(raw).entities[0].text = "model")));
+    const lowerInner = lower.ok ? entryTopBlock(lower.entries[0]).entities[0] : null;
+    expect(lowerInner?.type === "INSERT" && lowerInner.block.entities[0].type === "TEXT" && lowerInner.block.entities[0].text).toBe("MODEL");
+    expect(errorOf(fileOf(entry, (raw) => (tagged(raw).entities[0].text = "MO DEL")))).toContain("空白");
+    expect(errorOf(fileOf(entry, (raw) => tagged(raw).entities.push(attdef("u", "model"))))).toContain("重なっています");
+    expect(errorOf(fileOf(entry, (raw) => (outer(raw).entities[0].attributes = { MODEL: "a", model: "b" })))).toContain("重なります");
+    expect(errorOf(fileOf(entry, (raw) => (outer(raw).entities[0].attributes = { MODEL: "a\nb" })))).toContain("改行");
+    // Unicode の行区切りも、ファイルから読むときに断る(Codex の指摘)
+    expect(errorOf(fileOf(entry, (raw) => (outer(raw).entities[0].attributes = { MODEL: "a\u2028b" })))).toContain("改行");
+    expect(errorOf(fileOf(entry, (raw) => ((tagged(raw).entities[0].attribute as { prompt: string }).prompt = "a\u2029b")))).toContain("問い");
+    expect(errorOf(fileOf(entry, (raw) => ((tagged(raw).entities[0].attribute as { defaultValue: string }).defaultValue = "a\nb")))).toContain("既定値");
+    expect(errorOf(fileOf(entry, (raw) => (tagged(raw).entities[0].isMText = true)))).toContain("1行");
+  });
+});

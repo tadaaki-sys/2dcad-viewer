@@ -225,3 +225,42 @@ describe("Codex review fixes (Phase 20c)", () => {
     expect({ x: placed.position.x + 9, y: placed.position.y }).toEqual(pt(300, 300));
   });
 });
+
+describe("attributes in the clipboard (Phase 20d)", () => {
+  const attdef = (id: string, tag: string, defaultValue: string): CadEntity =>
+    ({ id, type: "TEXT", layer: "0", color: "#ffffff", position: pt(0, 0), text: tag, height: 2.5, rotation: 0, horizontalAlign: "left", verticalAlign: "baseline", attribute: { prompt: tag, defaultValue } }) as CadEntity;
+  const tagged = (defs: CadEntity[]): CadBlock => ({ name: "Tag", basePoint: pt(0, 0), entities: [line("l", 0), ...defs] });
+
+  it("the values come along; pasted into a drawing whose same-name block has other definitions, they are put in step with the drawing's block", () => {
+    const sourceBlock = tagged([attdef("a", "MODEL", "M"), attdef("b", "OLD", "o")]);
+    const source = new DocumentSession(
+      createDocument({ layers: LAYERS, entities: [{ ...insertOf("n1", sourceBlock, 0), attributes: { MODEL: "BC-7", OLD: "x" } } as CadEntity], blocks: [sourceBlock] }),
+    );
+    const copied = copyToClipboard(source.document, createEditability(null), ["n1"], null);
+    if (!copied.ok) throw new Error(copied.message);
+    // 同じ図面: そのまま
+    expect(pasteClipboard(source, copied.clipboard, options(pt(10, 0))).ok).toBe(true);
+    expect(inserts(source.document)[1].attributes).toEqual({ MODEL: "BC-7", OLD: "x" });
+    // 別の図面の Tag には、MODEL と NEW がある: MODEL は残り、NEW は既定値、OLD は外れる
+    const targetBlock = tagged([attdef("c", "MODEL", "M"), attdef("d", "NEW", "n")]);
+    const target = new DocumentSession(createDocument({ layers: LAYERS, entities: [], blocks: [targetBlock] }));
+    expect(pasteClipboard(target, copied.clipboard, options(pt(0, 0))).ok).toBe(true);
+    const pasted = inserts(target.document)[0];
+    expect(pasted.block).toBe(targetBlock);
+    expect(pasted.attributes).toEqual({ MODEL: "BC-7", NEW: "n" });
+  });
+
+  it("PASTEBLOCK makes copied attribute definitions the new block's attributes (default values); duplicate tags are refused", () => {
+    const session = new DocumentSession(createDocument({ layers: LAYERS, entities: [line("n1", 0), attdef("n2", "MODEL", "M"), attdef("n3", "model", "x")] }));
+    const editability = createEditability(null);
+    const one = copyToClipboard(session.document, editability, ["n1", "n2"], null);
+    if (!one.ok) throw new Error(one.message);
+    expect(pasteClipboard(session, one.clipboard, options(pt(0, 0), { asBlock: true })).ok).toBe(true);
+    expect(inserts(session.document)[0].attributes).toEqual({ MODEL: "M" });
+    const both = copyToClipboard(session.document, editability, ["n2", "n3"], null);
+    if (!both.ok) throw new Error(both.message);
+    const refused = pasteClipboard(session, both.clipboard, options(pt(0, 0), { asBlock: true }));
+    expect(refused.ok).toBe(false);
+    expect(refused.message).toContain("重なって");
+  });
+});

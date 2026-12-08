@@ -1,3 +1,4 @@
+import { downloadTextFile } from "./utils/download";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Toolbar } from "./components/Toolbar";
 import { LayerPanel } from "./components/LayerPanel";
@@ -26,6 +27,9 @@ import { gripKeyOf } from "./cad-view/renderer/gripRender";
 import type { GripMark } from "./cad-view/renderer/gripRender";
 import { addVertexAt, deleteVertexAt, moveGrip, setGeometryProperty, setPolylinesClosed } from "./app/document/gripEditing";
 import { setStyleProperty } from "./app/document/propertyEditing";
+import { setAttributeDefinition, setAttributeValues } from "./app/document/attributeEditing";
+import type { AttributeDefinitionChange } from "./app/document/attributeEditing";
+import { AttributeExportPanel } from "./components/AttributeExportPanel";
 import type { StyleProperty } from "./app/document/propertyEditing";
 import type { GeometryField } from "./core/geometry/propertyGeometry";
 import { withLockedLayers } from "./app/document/editability";
@@ -246,6 +250,8 @@ export default function App() {
     libraryEntriesRef.current = blockLibrary.entries;
   }, [blockLibrary.entries]);
   const [showLibrary, setShowLibrary] = useState(false);
+  // 属性の書き出し(ATTEXT。Phase 20d)のパネル
+  const [showAttributeExport, setShowAttributeExport] = useState(false);
 
   const selectedEntities = useMemo(
     () => cadModel?.entities.filter((entity) => selectedEntityIds.has(entity.id)) ?? [],
@@ -586,6 +592,7 @@ export default function App() {
     setShowGroups(false);
     setGroups([]);
     setShowBlocks(false);
+    setShowAttributeExport(false);
     setBlockTableDocument(null);
     blockEditRef.current?.unsubscribe();
     blockEditRef.current = null;
@@ -1068,14 +1075,23 @@ export default function App() {
   const handleExportLibrary = useCallback(
     (entries: readonly LibraryEntry[]): LibraryOutcome => {
       try {
-        const blob = new Blob([serializeLibraryFile(entries, new Date().toISOString())], { type: "application/json" });
-        const url = URL.createObjectURL(blob);
-        const link = document.createElement("a");
-        link.href = url;
-        link.download = "block-library.json";
-        link.click();
-        window.setTimeout(() => URL.revokeObjectURL(url), 0);
+        downloadTextFile("block-library.json", serializeLibraryFile(entries, new Date().toISOString()), "application/json");
         const outcome: LibraryOutcome = { ok: true, message: `ブロックライブラリの ${entries.length} 件を、ファイル(block-library.json)に書き出しました` };
+        appendCommandLog([outcome.message]);
+        return outcome;
+      } catch (error) {
+        return { ok: false, message: `書き出せませんでした: ${error instanceof Error ? error.message : String(error)}` };
+      }
+    },
+    [appendCommandLog],
+  );
+
+  /** 属性の一覧(ATTEXT。Phase 20d)を、CSV ファイルに書き出す */
+  const handleExportAttributes = useCallback(
+    (csv: string, rowCount: number): EditOutcome => {
+      try {
+        downloadTextFile("attributes.csv", csv, "text/csv");
+        const outcome: EditOutcome = { ok: true, message: `属性の一覧(${rowCount} 行)を、ファイル(attributes.csv)に書き出しました` };
         appendCommandLog([outcome.message]);
         return outcome;
       } catch (error) {
@@ -1122,6 +1138,7 @@ export default function App() {
         request.type === "openBlockEditor" ||
         request.type === "closeBlockEditor" ||
         request.type === "addBasePoint" ||
+        request.type === "setAttributes" ||
         (request.type === "copyToClipboard" && request.cut) ||
         request.type === "pasteClipboard";
       // ブロック編集の最中は、元の図面の表(レイヤー・グループ・ブロック)を変える依頼と、図面を開く・閉じる依頼を断る
@@ -1277,10 +1294,10 @@ export default function App() {
               appendCommandLog([`ブロック「${request.name}」は、ブロックライブラリにありません(削除された可能性があります)`]);
               break;
             }
-            applyEdit((session) => insertLibraryBlock(session, entry, library.mode, request.position, request.scale, request.rotation, style.style));
+            applyEdit((session) => insertLibraryBlock(session, entry, library.mode, request.position, request.scale, request.rotation, style.style, request.attributes));
             break;
           }
-          applyEdit((session) => insertBlock(session, request.name, request.position, request.scale, request.rotation, style.style));
+          applyEdit((session) => insertBlock(session, request.name, request.position, request.scale, request.rotation, style.style, request.attributes));
           break;
         }
         case "addBasePoint":
@@ -1288,6 +1305,12 @@ export default function App() {
           break;
         case "openBlockLibrary":
           setShowLibrary(true);
+          break;
+        case "setAttributes":
+          applyEdit((session, editability) => setAttributeValues(session, editability, request.id, request.values));
+          break;
+        case "openAttributeExport":
+          setShowAttributeExport(true);
           break;
         case "copyToClipboard":
           applyEdit((session, editability) => {
@@ -1422,6 +1445,15 @@ export default function App() {
   );
   const handleSetGeometryProperty = useCallback(
     (id: string, field: GeometryField, value: number) => runLayerEdit((session, editability) => setGeometryProperty(session, editability, id, field, value)),
+    [runLayerEdit],
+  );
+  // 属性(Phase 20d): 参照の値と、属性定義の設定
+  const handleSetAttribute = useCallback(
+    (id: string, tag: string, value: string) => runLayerEdit((session, editability) => setAttributeValues(session, editability, id, { [tag]: value })),
+    [runLayerEdit],
+  );
+  const handleSetAttributeDefinition = useCallback(
+    (id: string, change: AttributeDefinitionChange) => runLayerEdit((session, editability) => setAttributeDefinition(session, editability, id, change)),
     [runLayerEdit],
   );
 
@@ -1938,6 +1970,9 @@ export default function App() {
               onClose={() => setShowLibrary(false)}
             />
           )}
+          {showAttributeExport && cadModel !== null && (
+            <AttributeExportPanel entities={cadModel.entities} selectedIds={selectedEntityIds} onExport={handleExportAttributes} onClose={() => setShowAttributeExport(false)} />
+          )}
           {blockEditName !== null && (
             <div className="block-editor-banner" role="status" data-testid="block-editor-banner">
               <span>ブロック編集中: {blockEditName}</span>
@@ -1985,6 +2020,8 @@ export default function App() {
                       lineTypes: lineStyle.lineTypes,
                       onSetStyle: handleSetStyleProperty,
                       onSetGeometry: handleSetGeometryProperty,
+                      onSetAttribute: handleSetAttribute,
+                      onSetAttributeDefinition: handleSetAttributeDefinition,
                       onMoveToLayer: handleMoveSelectedToLayer,
                     }
                   : undefined

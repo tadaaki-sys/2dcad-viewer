@@ -4,6 +4,7 @@
 import { replaceEntitiesChangeSet } from "../../core/history";
 import { getEntity } from "../../core/model";
 import type { EntityId } from "../../core/model";
+import { validateAttributeTag } from "../../core/block/blockAttributes";
 import { checkTextInput } from "../../core/text/textInput";
 import type { CadText } from "../../types/cad";
 import type { Editability } from "./editability";
@@ -21,18 +22,30 @@ export function editTextContent(session: DocumentSession, editability: Editabili
   if (why !== null) return { ok: false, message: `${NAME}できません: ${why}` };
   if (target.type !== "TEXT") return { ok: false, message: `${NAME}できません: ${target.type} は、文字ではありません` };
 
+  // 属性定義(Phase 20d)の内容は、タグ(空白なし・大文字にそろえる)
+  if (target.attribute !== undefined) {
+    const tag = validateAttributeTag(text);
+    if (!tag.ok) return { ok: false, message: `${NAME}できません: ${tag.error}` };
+    if (tag.value === target.text) return { ok: false, message: `${NAME}: 内容が変わっていません` };
+    return applyEdited(session, { ...target, text: tag.value }, target, "属性定義のタグを変更", `属性定義のタグを「${tag.value}」にしました`);
+  }
+
   // 複数行文字(または、もともと改行を含む文字)だけ、複数行にできる。1行の文字は、改行を空白にする
   const multiline = target.isMText === true || target.text.includes("\n");
   const checked = checkTextInput(text, multiline);
   if (!checked.ok) return { ok: false, message: `${NAME}できません: ${checked.message}` };
   if (checked.text === target.text) return { ok: false, message: `${NAME}: 内容が変わっていません` };
 
-  const edited = withReshapedRecord({ ...(target as CadText), text: checked.text }, target);
+  return applyEdited(session, { ...(target as CadText), text: checked.text }, target, "文字を編集", "文字を書き換えました");
+}
+
+function applyEdited(session: DocumentSession, next: CadText, target: CadText, label: string, message: string): EditOutcome {
+  const edited = withReshapedRecord(next, target);
   try {
-    const outcome = session.apply(replaceEntitiesChangeSet(session.document, [edited], "文字を編集"));
+    const outcome = session.apply(replaceEntitiesChangeSet(session.document, [edited], label));
     if (!outcome.ok) return { ok: false, message: `${NAME}できませんでした: ${outcome.error}` };
   } catch (error) {
     return { ok: false, message: `${NAME}できませんでした: ${error instanceof Error ? error.message : String(error)}` };
   }
-  return { ok: true, message: "文字を書き換えました" };
+  return { ok: true, message };
 }

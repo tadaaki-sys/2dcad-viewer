@@ -7,6 +7,7 @@ import type { CadDocument } from "../model";
 import type { CadBlock, CadBlockPoint, CadEntity, CadLayer, CadLineType } from "../../types/cad";
 import { asArray, asColor, asNumber, asObject, asPoint, asString, entityFromJson, entityToJson, JsonFormatError } from "../model/entityJson";
 import { blockLeafCount, MAX_BLOCK_DEPTH, MAX_BLOCK_LEAVES } from "./blockGeometry";
+import { attributeRulesError } from "./blockAttributes";
 import { MAX_BASE_POINTS, validateBasePointName, validateBlockCategory, validateBlockName } from "./blockRules";
 
 /** ライブラリファイルの印と、形式の版 */
@@ -226,6 +227,8 @@ function parseEntry(value: unknown, path: string): Parsed {
       return entity;
     });
     visiting.delete(key);
+    const attributeError = attributeRulesError(entities);
+    if (attributeError !== null) throw new JsonFormatError(`${at}.entities: ${attributeError}`);
     const block: CadBlock = { ...head.json, entities };
     built.set(key, block);
     jsons.set(key, { ...head.json, entities: entities.map(entityToJson) });

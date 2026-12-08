@@ -126,6 +126,18 @@ export type CadText = {
   boxWidth?: number;
   isMText?: boolean;
   styleName?: string;
+  /**
+   * 属性定義(Phase 20d。AutoCAD の ATTDEF)の印。あれば、この文字は属性定義で、text がタグ(大文字)。
+   * ブロックの外では、タグをそのまま表示する。ブロックの定義の中では、参照ごとの値(無ければ既定値)に置き換えて描く。
+   */
+  attribute?: CadAttributeDefinition;
+};
+
+/** 属性定義の、タグ以外の設定(Phase 20d)。prompt = 値を聞くときの問い、defaultValue = 既定値、invisible = 参照で値を表示しない */
+export type CadAttributeDefinition = {
+  prompt: string;
+  defaultValue: string;
+  invisible?: boolean;
 };
 
 export type CadDimensionKind = "linear" | "aligned" | "radius" | "diameter" | "angular";
@@ -295,6 +307,11 @@ export type CadInsert = {
   /** 縦横同じ倍率(正の数) */
   scale: number;
   mirrored?: boolean;
+  /**
+   * 属性の値(Phase 20d)。キーは、定義の中の属性定義のタグ(大文字)。定義にあるタグだけを持つ(定義を直すと、そろえ直す)。
+   * 値の無いタグは、既定値で描く。定義に属性定義が無ければ、省略
+   */
+  attributes?: Readonly<Record<string, string>>;
 };
 
 /** 点の表示設定。modeはDXFの$PDMODE(0=点,1=非表示,2=+,3=×,4=縦線。+32で円、+64で四角を重ねる)、sizeは$PDSIZE */

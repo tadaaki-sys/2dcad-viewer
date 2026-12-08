@@ -1,4 +1,5 @@
-// ブロックのコマンド(BLOCK・INSERT・EXPLODE・BLOCKINDEP・BEDIT・BCLOSE・BLOCKS。Phase 20a。BLOCKLIB・LIBINSERT・BPOINT と、INSERT の基準点の選択・ライブラリからの挿入は Phase 20b)。
+// ブロックのコマンド(BLOCK・INSERT・EXPLODE・BLOCKINDEP・BEDIT・BCLOSE・BLOCKS。Phase 20a。BLOCKLIB・LIBINSERT・BPOINT と、INSERT の基準点の選択・ライブラリからの挿入は Phase 20b。
+// INSERT で属性の値を聞くのは Phase 20d)。
 // React にも画面にも依存しない。図面は直接変更せず、依頼を返す(app/document/blocks.ts が適用する)。
 import { normalizeCommandName } from "../../core/commands";
 import { anchoredPosition } from "../../core/block/blockGeometry";
@@ -8,6 +9,7 @@ import type { CadBlockPoint, Point2D } from "../../types/cad";
 import { isSamePoint } from "../drawing/newEntities";
 import { endedMessage, guideLine, NOT_READY_MESSAGE, startWithTargets } from "./editCommands";
 import type { Step, Targets } from "./editCommands";
+import { withAttributeValues } from "./attributeCommands";
 import { NO_DOCUMENT_MESSAGE } from "./types";
 import type { AppCommandContext, AppCommandDefinition, BlockSource } from "./types";
 
@@ -117,14 +119,24 @@ function positionFor(context: AppCommandContext, target: InsertTarget, anchor: A
   return anchors === null ? picked : anchoredPosition(anchors.basePoint, anchor.point, picked, scale, rotation);
 }
 
-function insertRequest(target: InsertTarget, position: Point2D, scale: number, rotation: number) {
-  return { type: "insertBlock" as const, name: target.name, position, scale, rotation, ...(target.library === undefined ? {} : { library: target.library }) };
+function insertRequest(target: InsertTarget, position: Point2D, scale: number, rotation: number, attributes?: Record<string, string>) {
+  return {
+    type: "insertBlock" as const,
+    name: target.name,
+    position,
+    scale,
+    rotation,
+    ...(target.library === undefined ? {} : { library: target.library }),
+    ...(attributes === undefined ? {} : { attributes }),
+  };
 }
 
 function insertRotationStep(context: AppCommandContext, target: InsertTarget, anchor: Anchor, picked: Point2D, scale: number): Step {
   const preview = context.editing.createBlockPreview(target.name, target.source);
   const at = (rotation: number): Point2D => positionFor(context, target, anchor, picked, scale, rotation);
-  const finish = (rotation: number) => ({ type: "done" as const, requests: [insertRequest(target, at(rotation), scale, rotation)] });
+  // ブロックに属性があれば、置く位置が決まったあとで、値を順に聞く(Phase 20d。Enter = 既定値)
+  const finish = (rotation: number) =>
+    withAttributeValues(context.editing.blockAttributes(target.name, target.source), (attributes) => ({ type: "done" as const, requests: [insertRequest(target, at(rotation), scale, rotation, attributes)] }));
   const step: Step = {
     type: "prompt",
     prompt: "回転角を指示するか、数値(度)で入力してください(Enter = 0度)",
