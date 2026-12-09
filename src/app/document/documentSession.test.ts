@@ -165,3 +165,32 @@ describe("renderModelFromDocument", () => {
     expect(model.bounds).toBeNull();
   });
 });
+
+describe("what Phase 21 (save and automatic backup) needs from the session", () => {
+  it("a change tells how many changes it had and the drawing before it (for the backup before a large change)", () => {
+    const session = newSession();
+    const changes: DocumentChange[] = [];
+    session.subscribe((change) => changes.push(change));
+    const before = session.document;
+    session.apply(addEntitiesChangeSet(session.document, [line("n0"), line("n1"), line("n2")], "線を追加"));
+    expect(changes[0]).toMatchObject({ kind: "apply", changeCount: 3 });
+    expect(changes[0].previous).toBe(before);
+    session.undo();
+    expect(changes[1]).toMatchObject({ kind: "undo", changeCount: 0 });
+    expect(changes[1].previous).toBe(changes[0].document);
+  });
+
+  it("a drawing restored from a backup is unsaved, even after undoing back to where it opened; saving clears it", () => {
+    const session = newSession();
+    const changes: DocumentChange[] = [];
+    session.subscribe((change) => changes.push(change));
+    session.markUnsaved();
+    expect(session.isDirty).toBe(true);
+    expect(changes.at(-1)).toMatchObject({ kind: "saved", state: { isDirty: true } });
+    session.apply(addEntitiesChangeSet(session.document, [line("n0")], "線を追加"));
+    session.undo();
+    expect(session.isDirty).toBe(true);
+    session.markSaved(session.saveToken);
+    expect(session.isDirty).toBe(false);
+  });
+});

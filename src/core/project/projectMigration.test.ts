@@ -1,0 +1,58 @@
+// プロジェクトファイルの版の確かめと移行(Phase 21。要件 #77・#78)
+import { describe, expect, it } from "vitest";
+import { JsonFormatError } from "../model/entityJson";
+import { PROJECT_FORMAT, PROJECT_VERSION } from "./projectFormat";
+import { migrateProject, PROJECT_MIGRATIONS, readProjectVersion } from "./projectMigration";
+import type { ProjectMigration } from "./projectMigration";
+
+const file = (version: number, extra: Record<string, unknown> = {}) => ({ format: PROJECT_FORMAT, projectVersion: version, ...extra });
+
+describe("version", () => {
+  it("the current version needs no migration; there is no migration yet (only version 1 exists)", () => {
+    const raw = file(PROJECT_VERSION);
+    expect(migrateProject(raw)).toEqual({ raw, from: PROJECT_VERSION, migrated: false });
+    expect(Object.keys(PROJECT_MIGRATIONS)).toEqual([]);
+  });
+
+  it("refuses a file without the mark, and a broken version", () => {
+    expect(() => readProjectVersion({ projectVersion: 1 })).toThrow("プロジェクトファイルではありません");
+    expect(() => readProjectVersion(file(1.5))).toThrow("版が正しくありません");
+    expect(() => readProjectVersion(file(-1))).toThrow(JsonFormatError);
+    expect(() => readProjectVersion([])).toThrow(JsonFormatError);
+  });
+
+  it("refuses a file newer than this application (it could not be read correctly)", () => {
+    expect(() => migrateProject(file(PROJECT_VERSION + 1))).toThrow(`版 ${PROJECT_VERSION + 1}`);
+    expect(() => migrateProject(file(PROJECT_VERSION + 1))).toThrow("アプリを新しくしてから");
+  });
+});
+
+describe("migration (with made-up older versions)", () => {
+  // 版 0 は model を drawing と呼んでいた、版 1 は単位を持たなかった、という架空の歴史
+  const migrations: Record<number, ProjectMigration> = {
+    0: (raw) => {
+      const { drawing, ...rest } = raw as Record<string, unknown>;
+      return { ...rest, projectVersion: 1, model: drawing };
+    },
+    1: (raw) => ({ ...raw, projectVersion: 2, model: { ...(raw.model as object), units: "mm" } }),
+  };
+
+  it("applies one step at a time up to the current version, without changing the input", () => {
+    const old = file(0, { drawing: { layers: [] } });
+    const result = migrateProject(old, migrations, 2);
+    expect(result).toEqual({ raw: { format: PROJECT_FORMAT, projectVersion: 2, model: { layers: [], units: "mm" } }, from: 0, migrated: true });
+    expect(old).toEqual(file(0, { drawing: { layers: [] } }));
+  });
+
+  it("refuses when a step is missing, fails, or gives a wrong version", () => {
+    expect(() => migrateProject(file(0), { 1: migrations[1] }, 2)).toThrow("版 0 のプロジェクトを、新しい形式に直す方法がありません");
+    expect(() =>
+      migrateProject(file(0), {
+        0: () => {
+          throw new Error("壊れた");
+        },
+      }, 1),
+    ).toThrow("版 0 から 1 への移行に失敗しました: 壊れた");
+    expect(() => migrateProject(file(0), { 0: (raw) => ({ ...raw, projectVersion: 5 }) }, 1)).toThrow("結果の版");
+  });
+});

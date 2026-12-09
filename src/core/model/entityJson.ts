@@ -1,4 +1,4 @@
-// 図形を JSON(ファイル・ブラウザの保存)に書く形と、読み込んだ JSON の検査(Phase 20b。ブロックライブラリで使う。Phase 21 の保存でも使う予定)。
+// 図形を JSON(ファイル・ブラウザの保存)に書く形と、読み込んだ JSON の検査(Phase 20b。ブロックライブラリで使う。Phase 21 のプロジェクトファイルでも使う)。
 // 画面にも保存先にも依存しない純粋な処理。読み込みは、外から来たデータとして、項目ごとに型・範囲を確かめ、知らない項目は捨てる。
 import type {
   CadAttributeDefinition,
@@ -7,8 +7,11 @@ import type {
   CadEntity,
   CadHorizontalAlign,
   CadVerticalAlign,
+  DimensionAnchor,
+  DimensionRef,
   LineDash,
   Point2D,
+  SourceRecord,
 } from "../../types/cad";
 import { MAX_ATTRIBUTES, validateAttributeTag, validateAttributeText } from "../block/blockAttributes";
 
@@ -43,6 +46,16 @@ export function entityToJson(entity: CadEntity): Record<string, unknown> {
   void _source;
   const result: Record<string, unknown> = { ...rest };
   if (entity.type === "DIMENSION") delete result.refs;
+  if (entity.type === "INSERT") result.block = entity.block.name;
+  return result;
+}
+
+/**
+ * 図形を、プロジェクトファイル(Phase 21)に書く形にする。entityToJson と同じだが、元データとの対応(sourceRecord)と、
+ * 寸法の関連付け(refs)も書く(同じ図面の中で意味を持つため)。
+ */
+export function entityToProjectJson(entity: CadEntity): Record<string, unknown> {
+  const result: Record<string, unknown> = { ...entity };
   if (entity.type === "INSERT") result.block = entity.block.name;
   return result;
 }
@@ -302,4 +315,49 @@ export function entityFromJson(value: unknown, path: string, resolveBlock: (name
     default:
       return fail(`${path}.type`, `知らない図形の種類です: ${type}`);
   }
+}
+
+const REF_SLOTS = ["p1", "p2", "p3", "figure", "line1", "line2"] as const;
+const ANCHOR_KINDS = ["start", "end", "mid", "center", "vertex", "whole"] as const;
+/** 寸法の関連付けの数の上限(1つの寸法が持てる参照は、最大で3つ) */
+const MAX_REFS = 16;
+/** 元データとの対応の変換の、要素の絶対値の上限(倍率・移動量) */
+const MAX_MATRIX_VALUE = 1e15;
+
+function asSourceRecord(value: unknown, path: string): SourceRecord {
+  const raw = asObject(value, path);
+  const id = asString(raw.id, `${path}.id`);
+  if (id === "") fail(`${path}.id`, "空です");
+  const items = asArray(raw.matrix, `${path}.matrix`, 6);
+  if (items.length !== 6) fail(`${path}.matrix`, "要素が 6 個ではありません");
+  const m = items.map((item, i) => asNumber(item, `${path}.matrix[${i}]`, -MAX_MATRIX_VALUE, MAX_MATRIX_VALUE));
+  const reshaped = optional(raw, "reshaped", (v) => asBoolean(v, `${path}.reshaped`));
+  return { id, matrix: [m[0], m[1], m[2], m[3], m[4], m[5]], ...(reshaped === true ? { reshaped } : {}) };
+}
+
+function asDimensionRef(value: unknown, path: string): DimensionRef {
+  const raw = asObject(value, path);
+  const id = asString(raw.id, `${path}.id`);
+  if (id === "") fail(`${path}.id`, "空です");
+  const anchorRaw = asObject(raw.anchor, `${path}.anchor`);
+  const kind = oneOf(anchorRaw.kind, `${path}.anchor.kind`, ANCHOR_KINDS);
+  const anchor: DimensionAnchor = kind === "vertex" ? { kind, index: asInteger(anchorRaw.index, `${path}.anchor.index`, 0, MAX_JSON_POINTS) } : { kind };
+  const broken = optional(raw, "broken", (v) => asBoolean(v, `${path}.broken`));
+  return { slot: oneOf(raw.slot, `${path}.slot`, REF_SLOTS), id, anchor, ...(broken === true ? { broken: true as const } : {}) };
+}
+
+/**
+ * プロジェクトファイル(Phase 21)の図形を確かめて、図形にする。entityFromJson と同じだが、元データとの対応(sourceRecord)と、
+ * 寸法の関連付け(refs)も読む(どちらも、形を確かめる。指す図形があるかは、図面全体を読んでから確かめる)。
+ */
+export function entityFromProjectJson(value: unknown, path: string, resolveBlock: (name: string) => CadBlock | undefined): CadEntity {
+  const entity = entityFromJson(value, path, resolveBlock);
+  const raw = value as Raw;
+  const sourceRecord = optional(raw, "sourceRecord", (v) => asSourceRecord(v, `${path}.sourceRecord`));
+  let result: CadEntity = sourceRecord === undefined ? entity : { ...entity, sourceRecord };
+  if (result.type === "DIMENSION" && raw.refs !== undefined) {
+    const refs = asArray(raw.refs, `${path}.refs`, MAX_REFS).map((item, i) => asDimensionRef(item, `${path}.refs[${i}]`));
+    if (refs.length > 0) result = { ...result, refs };
+  }
+  return result;
 }

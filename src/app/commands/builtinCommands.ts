@@ -55,6 +55,10 @@ function documentCommand(
 export const BUILTIN_COMMANDS: readonly AppCommandDefinition[] = [
   { name: "OPEN", description: "図面を開く", start: () => ({ type: "done", requests: [{ type: "openFile" }] }) },
   documentCommand("CLOSE", [], "図面を閉じる", { type: "closeDocument" }),
+  { name: "NEW", description: "白紙の図面を作る", start: () => ({ type: "done", requests: [{ type: "newDocument" }] }) },
+  documentCommand("QSAVE", ["SAVE"], "上書き保存(プロジェクトファイル)", { type: "saveProject", saveAs: false }),
+  documentCommand("SAVEAS", [], "名前を付けて保存(プロジェクトファイル)", { type: "saveProject", saveAs: true }),
+  { name: "RECOVER", description: "自動バックアップから復元する", start: () => ({ type: "done", requests: [{ type: "recoverBackup" }] }) },
   documentCommand("FIT", ["F"], "全体表示", { type: "fitDrawing" }),
   documentCommand("MEASURE", ["M", "DI"], "測定の開始・終了", { type: "toggleMeasurement" }),
   { name: "FULLSCREEN", description: "全画面表示の切り替え", start: () => ({ type: "done", requests: [{ type: "toggleFullscreen" }] }) },

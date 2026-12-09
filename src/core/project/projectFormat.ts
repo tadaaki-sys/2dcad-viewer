@@ -1,0 +1,322 @@
+// プロジェクトファイル(Phase 21)の中身(project.json)の形と、図面との変換。画面にも、ファイル形式(ZIP)にも、保存先にも依存しない。
+//
+// プロジェクトファイル = 1つの図面。中身は、図面(モデル: 図形・レイヤー・線種・ブロック・グループなど)、文字・寸法のスタイル、
+// 取り込んだ元の DXF の情報(DXF・DWG から開いた図面だけ。DXF そのものは、ZIP の別の項目に入れる)。
+// まだ機能の無い項目(レイアウト・参照・図面情報・改訂・コメント・パラメータ)は、空の欄として場所だけを用意する(後の Phase で、形式を変えずに足す)。
+//
+// 読み込みは、外から来たデータとして、項目ごとに型・範囲・つながり(レイヤー・ブロック・グループの図形)を確かめる。知らない項目は捨てる。
+import { createDocument } from "../model/document";
+import type { CadDocument } from "../model/document";
+import { asArray, asColor, asNumber, asObject, asPoint, asString, entityFromProjectJson, entityToProjectJson, JsonFormatError } from "../model/entityJson";
+import { MAX_BLOCK_DEPTH } from "../block/blockGeometry";
+import { attributeRulesError } from "../block/blockAttributes";
+import { MAX_BASE_POINTS, validateBasePointName, validateBlockCategory, validateBlockName } from "../block/blockRules";
+import { normalizeTextStyleTable } from "../text/textStyle";
+import type { TextStyleTable } from "../text/textStyle";
+import { normalizeDimensionStyleTable } from "../dimension/dimensionStyle";
+import type { DimensionStyleTable } from "../dimension/dimensionStyle";
+import type { CadBlock, CadBlockPoint, CadEntity, CadGroup, CadLayer, CadLineType, CadModelStats, CadPointStyle } from "../../types/cad";
+
+/** プロジェクトファイルの印(project.json の format) */
+export const PROJECT_FORMAT = "2dcad-project";
+/** いまの形式の版(project.json の projectVersion)。形を変えるときは上げて、移行(projectMigration.ts)を足す */
+export const PROJECT_VERSION = 1;
+/** プロジェクトファイルの拡張子 */
+export const PROJECT_FILE_EXTENSION = ".cadproj";
+
+/** 図形の数の上限(図面・1つのブロックの中身) */
+export const MAX_PROJECT_ENTITIES = 10_000_000;
+const MAX_LAYERS = 100_000;
+const MAX_BLOCKS = 100_000;
+const MAX_GROUPS = 1_000_000;
+const MAX_LINE_TYPES = 10_000;
+
+/** プロジェクトが持つスタイル(保存したときの文字・寸法のスタイルの一覧。開いたら、このスタイルを使う) */
+export type ProjectStyles = { text: TextStyleTable; dimension: DimensionStyleTable };
+
+/**
+ * 取り込んだ元の DXF の情報(DXF・DWG から開いた図面だけ)。DXF そのもの(DWG なら変換後)は、ZIP の別の項目に入れる。
+ * fingerprint = 取り込んだときの図形の ID と種類の並びの印(importFingerprint)。開くときに DXF を読み直して同じ印になれば、
+ * 取り込んだ図形を、元データと対応づけ直せる(違えば、取り込んだ図形は編集できないものとして開く)。
+ * fromDwg = DWG から変換した DXF か(読み直すとき、取り込んだときと同じ読み方にするため)
+ */
+export type ProjectSourceInfo = { fileName: string; byteLength: number; fingerprint: string; fromDwg: boolean };
+
+/** プロジェクトの中身(図面と、図面と一緒に保存するもの) */
+export type ProjectContent = {
+  document: CadDocument;
+  styles: ProjectStyles;
+  source: ProjectSourceInfo | null;
+  /** 保存した日時(ISO 8601)。読み込んだときは、ファイルの値 */
+  savedAt: string;
+};
+
+// ---- 書く ----
+
+function layerToJson(layer: CadLayer): Record<string, unknown> {
+  return {
+    name: layer.name,
+    color: layer.color,
+    visible: layer.visible,
+    ...(layer.lineType === undefined ? {} : { lineType: layer.lineType }),
+    ...(layer.lineWeight === undefined ? {} : { lineWeight: layer.lineWeight }),
+    ...(layer.locked === true ? { locked: true } : {}),
+  };
+}
+
+function blockToJson(block: CadBlock): Record<string, unknown> {
+  return {
+    name: block.name,
+    ...(block.category === undefined ? {} : { category: block.category }),
+    basePoint: { x: block.basePoint.x, y: block.basePoint.y },
+    ...(block.basePoints === undefined || block.basePoints.length === 0 ? {} : { basePoints: block.basePoints.map((p) => ({ name: p.name, point: { x: p.point.x, y: p.point.y } })) }),
+    entities: block.entities.map((entity) => entityToProjectJson(entity)),
+  };
+}
+
+/** プロジェクトの中身を、project.json に書く形(JSON.stringify できるオブジェクト)にする */
+export function projectToJson(content: ProjectContent): Record<string, unknown> {
+  const document = content.document;
+  return {
+    format: PROJECT_FORMAT,
+    projectVersion: PROJECT_VERSION,
+    savedAt: content.savedAt,
+    model: {
+      units: document.units,
+      layers: document.layers.map(layerToJson),
+      lineTypes: document.lineTypes.map((lineType) => ({ name: lineType.name, elements: lineType.elements.slice() })),
+      ltScale: document.ltScale,
+      pointStyle: { mode: document.pointStyle.mode, size: document.pointStyle.size },
+      nextNewId: document.nextNewId,
+      importStats: document.importStats,
+      blocks: document.blocks.map(blockToJson),
+      entities: document.entities.map((entity) => entityToProjectJson(entity)),
+      groups: document.groups.map((group) => ({ name: group.name, ids: group.ids.slice() })),
+    },
+    styles: { text: content.styles.text, dimension: content.styles.dimension },
+    source: content.source === null ? null : { fileName: content.source.fileName, byteLength: content.source.byteLength, fingerprint: content.source.fingerprint, fromDwg: content.source.fromDwg },
+    // 後の Phase で使う欄(いまは空)
+    layouts: [],
+    references: [],
+    projectInformation: {},
+    revisions: [],
+    comments: [],
+    parametric: {},
+  };
+}
+
+/** プロジェクトの中身を、project.json の文字列にする */
+export function serializeProject(content: ProjectContent): string {
+  return JSON.stringify(projectToJson(content));
+}
+
+// ---- 読む ----
+
+type Raw = Record<string, unknown>;
+
+function fail(path: string, why: string): never {
+  throw new JsonFormatError(`${path}: ${why}`);
+}
+
+function readLayer(value: unknown, path: string): CadLayer {
+  const raw = asObject(value, path);
+  const name = asString(raw.name, `${path}.name`, 255);
+  if (name === "") fail(`${path}.name`, "空です");
+  if (typeof raw.visible !== "boolean") fail(`${path}.visible`, "真偽値ではありません");
+  if (raw.locked !== undefined && typeof raw.locked !== "boolean") fail(`${path}.locked`, "真偽値ではありません");
+  const lineType = raw.lineType === undefined ? undefined : asString(raw.lineType, `${path}.lineType`, 255);
+  const lineWeight = raw.lineWeight === undefined ? undefined : asNumber(raw.lineWeight, `${path}.lineWeight`, 0, 1000);
+  return {
+    name,
+    color: asColor(raw.color, `${path}.color`),
+    visible: raw.visible,
+    ...(lineType === undefined ? {} : { lineType }),
+    ...(lineWeight === undefined ? {} : { lineWeight }),
+    ...(raw.locked === true ? { locked: true } : {}),
+  };
+}
+
+function readLineType(value: unknown, path: string): CadLineType {
+  const raw = asObject(value, path);
+  const elements = asArray(raw.elements, `${path}.elements`, 64).map((item, i) => asNumber(item, `${path}.elements[${i}]`, -1e6, 1e6));
+  return { name: asString(raw.name, `${path}.name`, 255), elements };
+}
+
+function readPointStyle(value: unknown, path: string): CadPointStyle {
+  const raw = asObject(value, path);
+  return { mode: asNumber(raw.mode, `${path}.mode`, -1e6, 1e6), size: asNumber(raw.size, `${path}.size`, -1e12, 1e12) };
+}
+
+function readImportStats(value: unknown, path: string): CadModelStats | null {
+  if (value === null || value === undefined) return null;
+  const raw = asObject(value, path);
+  const breakdownRaw = asObject(raw.unsupportedBreakdown, `${path}.unsupportedBreakdown`);
+  const breakdown: Record<string, number> = {};
+  const keys = Object.keys(breakdownRaw);
+  if (keys.length > 10_000) fail(`${path}.unsupportedBreakdown`, "項目が多すぎます");
+  for (const key of keys) breakdown[asString(key, `${path}.unsupportedBreakdown`)] = asNumber(breakdownRaw[key], `${path}.unsupportedBreakdown.${key}`, 0, 1e12);
+  return {
+    totalEntityCount: asNumber(raw.totalEntityCount, `${path}.totalEntityCount`, 0, 1e12),
+    supportedEntityCount: asNumber(raw.supportedEntityCount, `${path}.supportedEntityCount`, 0, 1e12),
+    unsupportedEntityCount: asNumber(raw.unsupportedEntityCount, `${path}.unsupportedEntityCount`, 0, 1e12),
+    unsupportedBreakdown: breakdown,
+  };
+}
+
+function readBasePoints(value: unknown, path: string): CadBlockPoint[] {
+  const items = asArray(value, path, MAX_BASE_POINTS);
+  const points: CadBlockPoint[] = [];
+  items.forEach((item, i) => {
+    const raw = asObject(item, `${path}[${i}]`);
+    const name = validateBasePointName(asString(raw.name, `${path}[${i}].name`), points);
+    if (!name.ok) fail(`${path}[${i}].name`, name.error);
+    points.push({ name: name.value, point: asPoint(raw.point, `${path}[${i}].point`) });
+  });
+  return points;
+}
+
+/**
+ * ブロック表を読む。定義の中の参照は、名前で、同じ表の定義を指す(内側が先とは限らないので、必要になったときに作る)。
+ * 自分自身を(入れ子を含めて)参照する定義・深すぎる入れ子・無い定義の参照は、断る。並びは、ファイルの順のまま。
+ */
+function readBlocks(value: unknown, path: string, layerNames: ReadonlySet<string>): CadBlock[] {
+  const items = asArray(value ?? [], path, MAX_BLOCKS);
+  const heads = new Map<string, { raw: Raw; index: number; head: Omit<CadBlock, "entities"> }>();
+  items.forEach((item, i) => {
+    const at = `${path}[${i}]`;
+    const raw = asObject(item, at);
+    const name = validateBlockName(asString(raw.name, `${at}.name`, 255), []);
+    if (!name.ok) fail(`${at}.name`, name.error);
+    const key = name.value.toUpperCase();
+    if (heads.has(key)) fail(`${at}.name`, `ブロック「${name.value}」が重なります`);
+    const category = raw.category === undefined ? { ok: true as const, value: null } : validateBlockCategory(asString(raw.category, `${at}.category`, 255));
+    if (!category.ok) fail(`${at}.category`, category.error);
+    const basePoints = raw.basePoints === undefined ? [] : readBasePoints(raw.basePoints, `${at}.basePoints`);
+    heads.set(key, {
+      raw,
+      index: i,
+      head: {
+        name: name.value,
+        ...(category.value === null ? {} : { category: category.value }),
+        basePoint: asPoint(raw.basePoint, `${at}.basePoint`),
+        ...(basePoints.length === 0 ? {} : { basePoints }),
+      },
+    });
+  });
+  const built = new Map<string, CadBlock>();
+  const visiting = new Set<string>();
+  const build = (key: string, depth: number): CadBlock => {
+    const done = built.get(key);
+    if (done !== undefined) return done;
+    const entry = heads.get(key);
+    if (entry === undefined) fail(path, "入れ子のブロックの定義がありません");
+    const at = `${path}[${entry.index}]`;
+    if (visiting.has(key)) fail(at, `ブロック「${entry.head.name}」が、自分自身を参照しています`);
+    if (depth >= MAX_BLOCK_DEPTH) fail(at, `入れ子が深すぎます(${MAX_BLOCK_DEPTH} 段まで)`);
+    visiting.add(key);
+    const raws = asArray(entry.raw.entities, `${at}.entities`, MAX_PROJECT_ENTITIES);
+    const ids = new Set<string>();
+    const entities: CadEntity[] = raws.map((item, i) => {
+      const entity = entityFromProjectJson(item, `${at}.entities[${i}]`, (inner) => (heads.has(inner.toUpperCase()) ? build(inner.toUpperCase(), depth + 1) : undefined));
+      if (ids.has(entity.id)) fail(`${at}.entities[${i}].id`, `図形の ID「${entity.id}」が重なります`);
+      ids.add(entity.id);
+      if (!layerNames.has(entity.layer)) fail(`${at}.entities[${i}].layer`, `レイヤー「${entity.layer}」がありません`);
+      return entity;
+    });
+    visiting.delete(key);
+    const attributeError = attributeRulesError(entities);
+    if (attributeError !== null) fail(`${at}.entities`, attributeError);
+    const block: CadBlock = { ...entry.head, entities };
+    built.set(key, block);
+    return block;
+  };
+  // ファイルの順に作る(参照された定義は、その時点で先に作られる)。表の並びは、ファイルの順
+  return [...heads.keys()].map((key) => build(key, 0));
+}
+
+function readGroups(value: unknown, path: string, ids: ReadonlySet<string>): CadGroup[] {
+  const items = asArray(value ?? [], path, MAX_GROUPS);
+  const names = new Set<string>();
+  const members = new Set<string>();
+  return items.map((item, i) => {
+    const at = `${path}[${i}]`;
+    const raw = asObject(item, at);
+    const name = asString(raw.name, `${at}.name`, 255);
+    if (name === "") fail(`${at}.name`, "空です");
+    if (names.has(name.toUpperCase())) fail(`${at}.name`, `グループ「${name}」が重なります`);
+    names.add(name.toUpperCase());
+    const groupIds = asArray(raw.ids, `${at}.ids`, MAX_PROJECT_ENTITIES).map((id, k) => asString(id, `${at}.ids[${k}]`));
+    for (const id of groupIds) {
+      if (!ids.has(id)) fail(`${at}.ids`, `図形 ${id} が、図面にありません`);
+      if (members.has(id)) fail(`${at}.ids`, `図形 ${id} が、2つのグループに入っています`);
+      members.add(id);
+    }
+    return { name, ids: groupIds };
+  });
+}
+
+function readSource(value: unknown, path: string): ProjectSourceInfo | null {
+  if (value === null || value === undefined) return null;
+  const raw = asObject(value, path);
+  const byteLength = asNumber(raw.byteLength, `${path}.byteLength`, 0, 1e12);
+  if (!Number.isInteger(byteLength)) fail(`${path}.byteLength`, "整数ではありません");
+  if (typeof raw.fromDwg !== "boolean") fail(`${path}.fromDwg`, "true か false ではありません");
+  return { fileName: asString(raw.fileName, `${path}.fileName`, 1000), byteLength, fingerprint: asString(raw.fingerprint, `${path}.fingerprint`, 200), fromDwg: raw.fromDwg };
+}
+
+/**
+ * project.json(いまの版に移行済みのオブジェクト)を確かめて、プロジェクトの中身にする。正しくなければ JsonFormatError。
+ * 版・印の確かめと、古い版からの移行は、projectMigration.ts(この関数の前に行う)。
+ */
+export function parseProject(value: unknown): ProjectContent {
+  const raw = asObject(value, "project");
+  if (raw.format !== PROJECT_FORMAT) fail("project.format", "プロジェクトファイルではありません");
+  if (raw.projectVersion !== PROJECT_VERSION) fail("project.projectVersion", `版が ${PROJECT_VERSION} ではありません`);
+  const savedAt = raw.savedAt === undefined ? "" : asString(raw.savedAt, "project.savedAt", 100);
+  const model = asObject(raw.model, "project.model");
+  if (model.units !== "mm") fail("project.model.units", "単位が mm ではありません");
+  const layers = asArray(model.layers, "project.model.layers", MAX_LAYERS).map((item, i) => readLayer(item, `project.model.layers[${i}]`));
+  if (layers.length === 0) fail("project.model.layers", "レイヤーがありません");
+  const layerNames = new Set<string>();
+  for (const layer of layers) {
+    if (layerNames.has(layer.name)) fail("project.model.layers", `レイヤー名「${layer.name}」が重なります`);
+    layerNames.add(layer.name);
+  }
+  const lineTypes = asArray(model.lineTypes ?? [], "project.model.lineTypes", MAX_LINE_TYPES).map((item, i) => readLineType(item, `project.model.lineTypes[${i}]`));
+  const ltScale = asNumber(model.ltScale, "project.model.ltScale", Number.MIN_VALUE, 1e9);
+  const pointStyle = readPointStyle(model.pointStyle, "project.model.pointStyle");
+  const nextNewId = asNumber(model.nextNewId, "project.model.nextNewId", 0, Number.MAX_SAFE_INTEGER);
+  if (!Number.isInteger(nextNewId)) fail("project.model.nextNewId", "整数ではありません");
+  const importStats = readImportStats(model.importStats, "project.model.importStats");
+  const blocks = readBlocks(model.blocks, "project.model.blocks", layerNames);
+  const blockByKey = new Map(blocks.map((block) => [block.name.toUpperCase(), block]));
+  const ids = new Set<string>();
+  const entities = asArray(model.entities, "project.model.entities", MAX_PROJECT_ENTITIES).map((item, i) => {
+    const at = `project.model.entities[${i}]`;
+    const entity = entityFromProjectJson(item, at, (name) => blockByKey.get(name.toUpperCase()));
+    if (ids.has(entity.id)) fail(`${at}.id`, `図形の ID「${entity.id}」が重なります`);
+    ids.add(entity.id);
+    if (!layerNames.has(entity.layer)) fail(`${at}.layer`, `レイヤー「${entity.layer}」がありません`);
+    return entity;
+  });
+  // 寸法の関連付けの先が図面に無ければ、切れた関連付けにする(図形を消したときと同じ。あとで同じ ID の図形ができても、追従しない)
+  for (let i = 0; i < entities.length; i++) {
+    const entity = entities[i];
+    if (entity.type !== "DIMENSION" || entity.refs === undefined || entity.refs.every((ref) => ref.broken === true || ids.has(ref.id))) continue;
+    entities[i] = { ...entity, refs: entity.refs.map((ref) => (ref.broken === true || ids.has(ref.id) ? ref : { ...ref, broken: true as const })) };
+  }
+  const groups = readGroups(model.groups, "project.model.groups", ids);
+  const styles = asObject(raw.styles ?? {}, "project.styles");
+  let document: CadDocument;
+  try {
+    document = createDocument({ layers, entities, lineTypes, ltScale, groups, blocks, pointStyle, importStats });
+  } catch (error) {
+    fail("project.model", error instanceof Error ? error.message : String(error));
+  }
+  return {
+    document: { ...document, nextNewId },
+    styles: { text: normalizeTextStyleTable(styles.text), dimension: normalizeDimensionStyleTable(styles.dimension) },
+    source: readSource(raw.source, "project.source"),
+    savedAt,
+  };
+}

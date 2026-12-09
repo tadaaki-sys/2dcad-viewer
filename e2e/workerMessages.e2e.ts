@@ -66,10 +66,15 @@ async function emitSuccess(page: Page, workerIndex: number, layerName: string) {
 async function emitSource(page: Page, workerIndex: number, recordCount: number) {
   await page.evaluate(
     ([i, count]) => {
+      const bytes = new Uint8Array(10);
       window.__fakeWorkers[i as number].emit({
         type: "source",
+        // 取り込んだ元の DXF と、図形の並びの印(Phase 21。本物のワーカーは、元データが作れなくても必ず送る)
+        sourceBytes: bytes,
+        fingerprint: "0:0000000000000000",
+        fromDwg: false,
         source: {
-          bytes: new Uint8Array(10),
+          bytes,
           index: { recordCount: count },
           recordOfParserEntity: new Int32Array(0),
           origin: { parserIndex: new Int32Array(0), nested: new Uint8Array(0) },
@@ -163,7 +168,7 @@ test.describe("messages from the DXF worker (controlled order)", () => {
     await chooseFile(page, "first.dxf");
     await expect.poll(() => page.evaluate(() => window.__fakeWorkers.length)).toBe(1);
     await emitSuccess(page, 0, "FIRST_LAYER");
-    await page.evaluate(() => window.__fakeWorkers[0].emit({ type: "source", source: null }));
+    await page.evaluate(() => window.__fakeWorkers[0].emit({ type: "source", source: null, sourceBytes: new Uint8Array(10), fingerprint: "0:0000000000000000", fromDwg: false }));
     await expect(page.locator(".status-bar")).toContainText("first.dxf");
     await expect(overlay(page)).toContainText("Source: -");
     expect((await workerState(page, 0)).terminated).toBe(true);

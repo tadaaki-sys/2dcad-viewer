@@ -13,6 +13,12 @@ import type { DrawOrderPlacement } from "../../core/history";
 export type AppRequest =
   | { type: "openFile" }
   | { type: "closeDocument" }
+  /** 白紙の図面を作る(NEW。Phase 21) */
+  | { type: "newDocument" }
+  /** プロジェクトファイルに保存する(QSAVE = 上書き保存、SAVEAS = 名前を付けて保存。Phase 21) */
+  | { type: "saveProject"; saveAs: boolean }
+  /** 自動バックアップの一覧から、復元する(RECOVER。Phase 21) */
+  | { type: "recoverBackup" }
   | { type: "fitDrawing" }
   | { type: "toggleMeasurement" }
   | { type: "toggleFullscreen" }

@@ -16,7 +16,7 @@ function session(isDocumentOpen = true) {
 describe("built-in commands", () => {
   it("registers every command without name conflicts", () => {
     const registry = createAppCommandRegistry();
-    expect(registry.list().map((d) => d.name)).toEqual(["OPEN", "CLOSE", "FIT", "MEASURE", "FULLSCREEN", "UNDO", "REDO", "LINE", "PLINE", "RECT", "CIRCLE", "ARC", "MOVE", "COPY", "ROTATE", "DELETE", "MIRROR", "SCALE", "STRETCH", "TRIM", "EXTEND", "OFFSET", "BREAK", "FILLET", "CHAMFER", "TEXT", "MTEXT", "TEXTEDIT", "TEXTSTYLE", "DIMHORIZONTAL", "DIMVERTICAL", "DIMALIGNED", "DIMRADIUS", "DIMDIAMETER", "DIMANGULAR", "DIMREASSOC", "DIMSTYLE", "LAYER", "LINETYPE", "LINEWEIGHT", "LTSCALE", "LAYMOVE", "GRIPEDIT", "VERTEXADD", "VERTEXDEL", "PCLOSE", "POPEN", "GROUP", "UNGROUP", "GROUPEDIT", "GROUPS", "PICKSTYLE", "DRAWORDER", "TEXTTOFRONT", "BLOCK", "INSERT", "EXPLODE", "BLOCKINDEP", "BEDIT", "BCLOSE", "BLOCKS",
+    expect(registry.list().map((d) => d.name)).toEqual(["OPEN", "CLOSE", "NEW", "QSAVE", "SAVEAS", "RECOVER", "FIT", "MEASURE", "FULLSCREEN", "UNDO", "REDO", "LINE", "PLINE", "RECT", "CIRCLE", "ARC", "MOVE", "COPY", "ROTATE", "DELETE", "MIRROR", "SCALE", "STRETCH", "TRIM", "EXTEND", "OFFSET", "BREAK", "FILLET", "CHAMFER", "TEXT", "MTEXT", "TEXTEDIT", "TEXTSTYLE", "DIMHORIZONTAL", "DIMVERTICAL", "DIMALIGNED", "DIMRADIUS", "DIMDIAMETER", "DIMANGULAR", "DIMREASSOC", "DIMSTYLE", "LAYER", "LINETYPE", "LINEWEIGHT", "LTSCALE", "LAYMOVE", "GRIPEDIT", "VERTEXADD", "VERTEXDEL", "PCLOSE", "POPEN", "GROUP", "UNGROUP", "GROUPEDIT", "GROUPS", "PICKSTYLE", "DRAWORDER", "TEXTTOFRONT", "BLOCK", "INSERT", "EXPLODE", "BLOCKINDEP", "BEDIT", "BCLOSE", "BLOCKS",
       "BLOCKLIB",
       "LIBINSERT",
       "BPOINT",
@@ -32,6 +32,11 @@ describe("built-in commands", () => {
     const requestOf = (text: string) => s.submitText(text).requests;
     expect(requestOf("open")).toEqual([{ type: "openFile" }]);
     expect(requestOf("close")).toEqual([{ type: "closeDocument" }]);
+    expect(requestOf("new")).toEqual([{ type: "newDocument" }]);
+    expect(requestOf("qsave")).toEqual([{ type: "saveProject", saveAs: false }]);
+    expect(requestOf("save")).toEqual([{ type: "saveProject", saveAs: false }]);
+    expect(requestOf("saveas")).toEqual([{ type: "saveProject", saveAs: true }]);
+    expect(requestOf("recover")).toEqual([{ type: "recoverBackup" }]);
     expect(requestOf("fit")).toEqual([{ type: "fitDrawing" }]);
     expect(requestOf("f")).toEqual([{ type: "fitDrawing" }]);
     expect(requestOf("measure")).toEqual([{ type: "toggleMeasurement" }]);
@@ -45,15 +50,17 @@ describe("built-in commands", () => {
     expect(requestOf("toback")).toEqual([{ type: "reorder", direction: "back" }]);
   });
 
-  it("needs an open document, except for OPEN and FULLSCREEN", () => {
+  it("needs an open document, except for OPEN, NEW, RECOVER and FULLSCREEN", () => {
     const { s } = session(false);
-    for (const name of ["close", "fit", "measure", "id", "undo", "u", "redo", "line", "l", "pline", "pl", "rect", "rec", "tofront", "toback"]) {
+    for (const name of ["close", "qsave", "save", "saveas", "fit", "measure", "id", "undo", "u", "redo", "line", "l", "pline", "pl", "rect", "rec", "tofront", "toback"]) {
       const result = s.submitText(name);
       expect(result.requests, name).toEqual([]);
       expect(result.messages, name).toEqual(["図面が開かれていません"]);
       expect(result.active, name).toBeNull();
     }
     expect(s.submitText("open").requests).toEqual([{ type: "openFile" }]);
+    expect(s.submitText("new").requests).toEqual([{ type: "newDocument" }]);
+    expect(s.submitText("recover").requests).toEqual([{ type: "recoverBackup" }]);
     expect(s.submitText("fullscreen").requests).toEqual([{ type: "toggleFullscreen" }]);
   });
 

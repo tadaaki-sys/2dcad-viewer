@@ -4,6 +4,7 @@ import "./LoadingOverlay.css";
 
 const STAGE_LABELS: Record<DxfLoadingStage, string> = {
   reading: "ファイル読込",
+  projectReading: "プロジェクト読込",
   dwgConverting: "DWG変換",
   parsing: "DXF解析",
   converting: "内部形式変換",
@@ -12,6 +13,7 @@ const STAGE_LABELS: Record<DxfLoadingStage, string> = {
 
 const STAGE_PERCENT: Record<DxfLoadingStage, number> = {
   reading: 10,
+  projectReading: 20,
   dwgConverting: 30,
   parsing: 50,
   converting: 80,

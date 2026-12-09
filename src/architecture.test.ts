@@ -40,7 +40,8 @@ const IO_RULE: LayerRule = {
   name: "io",
   root: IO,
   allowedRoots: [IO, CORE, TYPES, LIBREDWG_WASM],
-  allowedPackages: ["dxf-parser", "@mlightcad/libredwg-web"],
+  // fflate: プロジェクトファイル(ZIP)の読み書き(Phase 21。承認済み)
+  allowedPackages: ["dxf-parser", "@mlightcad/libredwg-web", "fflate"],
 };
 const TYPES_RULE: LayerRule = { name: "types", root: TYPES, allowedRoots: [TYPES], allowedPackages: [], typesOnly: true };
 /**

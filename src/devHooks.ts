@@ -19,6 +19,10 @@ export type CadDevHooks = {
   /** 線の位置を置き換える(Undoできる変更。IDは変わらない) */
   moveLine: (id: string, x1: number, y1: number, x2: number, y2: number) => void;
   history: () => { canUndo: boolean; canRedo: boolean; nextUndoLabel: string | null; nextRedoLabel: string | null };
+  /** 図面の表(ブロック名・グループ名と人数・レイヤー名)と、未保存か(保存・開き直しの確かめ。Phase 21) */
+  tables: () => { blocks: string[]; groups: Array<{ name: string; size: number }>; layers: string[]; dirty: boolean };
+  /** いまの図面を、すぐに自動バックアップする(5 分待たずに、復元を確かめるため。Phase 21) */
+  backupNow: () => Promise<void>;
 };
 
 declare global {
@@ -27,7 +31,7 @@ declare global {
   }
 }
 
-export function installDevHooks(options: { getSession: () => DocumentSession | null }): () => void {
+export function installDevHooks(options: { getSession: () => DocumentSession | null; backupNow: () => Promise<void> }): () => void {
   const session = (): DocumentSession => {
     const current = options.getSession();
     if (current === null) throw new Error("図面の準備ができていません");
@@ -63,6 +67,16 @@ export function installDevHooks(options: { getSession: () => DocumentSession | n
       const s = session();
       return { canUndo: s.canUndo, canRedo: s.canRedo, nextUndoLabel: s.nextUndoLabel, nextRedoLabel: s.nextRedoLabel };
     },
+    tables: () => {
+      const s = session();
+      return {
+        blocks: s.document.blocks.map((block) => block.name),
+        groups: s.document.groups.map((group) => ({ name: group.name, size: group.ids.length })),
+        layers: s.document.layers.map((layer) => layer.name),
+        dirty: s.isDirty,
+      };
+    },
+    backupNow: () => options.backupNow(),
   };
 
   window.__cadDev = hooks;

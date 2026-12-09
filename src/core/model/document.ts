@@ -5,8 +5,12 @@ import { buildLineTypeTable } from "../style/lineTypes";
 import { newEntityId } from "./ids";
 import type { EntityId } from "./ids";
 
-/** 内部のスキーマ番号。0は「まだ保存形式に使わない内部用」の意味。ファイルに保存する段階(Phase 21)で1から始める */
-export const DOCUMENT_SCHEMA_VERSION = 0;
+/**
+ * 内部のスキーマ番号。Phase 21 で、ファイルへの保存(プロジェクトファイル)を始めたので 1 にした。
+ * ファイルの形式の版は、別に projectVersion(core/project/projectFormat.ts の PROJECT_VERSION)で管理する。
+ * ドキュメントの形を変えたら、両方を見直し、古い版のファイルの移行(core/project/projectMigration.ts)を足す
+ */
+export const DOCUMENT_SCHEMA_VERSION = 1;
 
 export const DEFAULT_POINT_STYLE: CadPointStyle = { mode: 0, size: 0 };
 

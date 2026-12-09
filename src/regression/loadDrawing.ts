@@ -3,14 +3,11 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import DxfParser from "dxf-parser";
-import { convertToCadModelWithOrigin } from "../io/dxf/DxfParserAdapter";
 import type { EntityOrigin } from "../io/dxf/origin";
 import type { IDxf } from "dxf-parser";
-import { decodeDxfBuffer } from "../io/dxf/dxfEncoding";
+import { convertDxfBytes } from "../io/dxf/convertDxfBytes";
 import { detectDwgVersion } from "../io/dxf/dwgFormat";
 import { convertDwgToDxfBuffer } from "../io/dxf/dwgToDxf";
-import { extractLayerStyles } from "../io/dxf/layerStyles";
 import type { CadModel } from "../types/cad";
 
 export const REGRESSION_DIR = path.resolve("regression-local");
@@ -52,16 +49,7 @@ export async function loadDrawing(file: string): Promise<LoadedDrawing> {
   } else {
     dxfBuffer = arrayBuffer;
   }
-  const text = decodeDxfBuffer(dxfBuffer);
-
-  const parseStarted = performance.now();
-  const raw = new DxfParser().parseSync(text);
-  if (!raw) throw new Error(`DXFの解析結果が空です: ${file}`);
-  const parseMs = performance.now() - parseStarted;
-
-  const convertStarted = performance.now();
-  const { model, origin } = convertToCadModelWithOrigin(raw, { layerStyles: extractLayerStyles(text), ignoreLayerOffFlag: isDwg });
-  const convertMs = performance.now() - convertStarted;
+  const { raw, model, origin, parseMs, convertMs } = convertDxfBytes(dxfBuffer, { fromDwg: isDwg });
 
   return { model, origin, raw, dxfBytes: new Uint8Array(dxfBuffer), isDwg, timings: { dwgConvertMs, parseMs, convertMs } };
 }

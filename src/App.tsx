@@ -118,6 +118,15 @@ import { addEntitiesChangeSet } from "./core/history";
 import type { AppRequest } from "./app/commands/builtinCommands";
 import { isTypingTarget } from "./utils/dom";
 import { summarizeSource } from "./io/dxf/source";
+import { isLargeChange } from "./app/document/backupPolicy";
+import type { BackupEntry, RecoverableSession } from "./app/document/backupPolicy";
+import type { ProjectSourceInfo } from "./core/project/projectFormat";
+import type { ProjectContent } from "./core/project/projectFormat";
+import { BackupController, discardSession, findRecoverableSessions, listBackupSessions, markSessionHandled, readBackup } from "./utils/backupController";
+import type { BackupSnapshot } from "./utils/backupController";
+import { buildProjectInWorker } from "./utils/projectBuilder";
+import { canWriteFiles, downloadBytes, ensureWritePermission, pickFileToOpen, pickSaveTarget, projectFileNameFor, writeVerified } from "./utils/projectFileAccess";
+import { RecoveryDialog } from "./components/RecoveryDialog";
 import type { DxfSource, SourceSummary } from "./io/dxf/source";
 import "./App.css";
 
@@ -170,16 +179,28 @@ const TRACKING_FUNCTION_KEYS: Record<string, TrackingToggleSetting> = { F8: "ort
 
 /**
  * 取り込んだ図形の分類(元データ)を、編集可否の判断に使う形に直す(io/ の分類を、app/ の層へ渡す橋渡し)。
+ * importedIds = 取り込んだときの図形の ID の並び(分類の添字の順)。
  * 元データが無い、または元データとの対応づけに失敗した図面は、null(取り込んだ図形は、編集できない)。
  */
-function editabilitySourceOf(model: CadModel | null, source: DxfSource | null): EditabilitySource | null {
-  if (model === null || source === null || source.recordOfParserEntity === null || source.classification === null) return null;
+function editabilitySourceOf(importedIds: readonly string[] | null, source: DxfSource | null): EditabilitySource | null {
+  if (importedIds === null || source === null || source.recordOfParserEntity === null || source.classification === null) return null;
   return {
-    importedIndexById: new Map(model.entities.map((entity, index) => [entity.id, index])),
+    importedIndexById: new Map(importedIds.map((id, index) => [id, index])),
     nested: source.origin.nested,
     parserIndex: source.origin.parserIndex,
   };
 }
+
+/** 白紙の図面(NEW)の名前 */
+const NEW_DRAWING_NAME = "新規図面";
+
+/** プロジェクトファイルの名前か(開けなかったときの、メッセージの出し分け) */
+const isProjectFileName = (name: string): boolean => name.toLowerCase().endsWith(".cadproj");
+
+/** 読み込む図面: ファイル(handle = 上書き保存のための扱い。プロジェクトファイルを選ぶ画面から開いたときだけ)か、自動バックアップ */
+type LoadInput =
+  | { kind: "file"; file: File; handle: FileSystemFileHandle | null }
+  | { kind: "backup"; bytes: Uint8Array; source: Uint8Array | null; title: string; fromSessionId: string };
 
 /** コマンドラインに残すメッセージの最大行数 */
 const COMMAND_LOG_LIMIT = 100;
@@ -331,6 +352,57 @@ export default function App() {
     saveDimensionStyleTable(dimensionStyles);
   }, [dimensionStyles]);
   const [showDimensionStyles, setShowDimensionStyles] = useState(false);
+  // 保存と自動バックアップ(Phase 21)が読む、最新のスタイル(コールバックを作り直さずに読めるように、参照にも写す)
+  const textStylesRef = useRef(textStyles);
+  const dimensionStylesRef = useRef(dimensionStyles);
+  // スタイルを変えた回数(スタイルもプロジェクトに保存するので、変えたら未保存にする。保存の間に変えたかを、保存の後で確かめる)
+  const styleRevisionRef = useRef(0);
+  useLayoutEffect(() => {
+    textStylesRef.current = textStyles;
+    dimensionStylesRef.current = dimensionStyles;
+  });
+  // 取り込んだ元の DXF(DXF・DWG から開いた図面だけ)。プロジェクトに埋め込む(Phase 21)
+  const importRef = useRef<{ info: ProjectSourceInfo; bytes: Uint8Array } | null>(null);
+  // いま開いているプロジェクトファイル(上書き保存の先)。handle が null なら、上書きできない(名前を付けて保存になる)。
+  // DXF・DWG から開いた図面・新規図面・バックアップから復元した図面は null(元の DXF を上書きしない)
+  const projectFileRef = useRef<{ handle: FileSystemFileHandle | null; name: string } | null>(null);
+  const savingRef = useRef(false);
+  // 自動バックアップからの復元のダイアログ(startup = 起動時に尋ねる、list = RECOVER)
+  const [recovery, setRecovery] = useState<{ mode: "startup" | "list"; sessions: RecoverableSession[] } | null>(null);
+  /** バックアップする図面の、いまの状態。ブロック編集の間は、元の図面(編集中の定義の中身は、まだ図面に入っていない) */
+  const backupSnapshot = useCallback((): BackupSnapshot | null => {
+    const editing = blockEditRef.current;
+    const session = editing?.main ?? documentSessionRef.current;
+    if (session === null) return null;
+    const content: ProjectContent = {
+      document: session.document,
+      styles: { text: textStylesRef.current, dimension: dimensionStylesRef.current },
+      source: importRef.current?.info ?? null,
+      savedAt: new Date().toISOString(),
+    };
+    const isDirty = session.isDirty || (editing !== null && (documentSessionRef.current?.isDirty ?? false));
+    return { content, sourceBytes: importRef.current?.bytes ?? null, stateToken: `${session.saveToken}:${styleRevisionRef.current}`, isDirty };
+  }, []);
+  /** 文字・寸法スタイルを、利用者が変えた。開いている図面を未保存にする(ブロック編集の間は、元の図面) */
+  const noteStyleEdit = useCallback(() => {
+    styleRevisionRef.current++;
+    (blockEditRef.current?.main ?? documentSessionRef.current)?.markUnsaved();
+  }, []);
+  const handleTextStylesChange = useCallback(
+    (table: TextStyleTable) => {
+      setTextStyles(table);
+      noteStyleEdit();
+    },
+    [noteStyleEdit],
+  );
+  const handleDimensionStylesChange = useCallback(
+    (table: DimensionStyleTable) => {
+      setDimensionStyles(table);
+      noteStyleEdit();
+    },
+    [noteStyleEdit],
+  );
+  const [backup] = useState(() => new BackupController());
   useEffect(() => {
     commands.setContext({
       isDocumentOpen,
@@ -368,6 +440,9 @@ export default function App() {
     });
   }, [commands, isDocumentOpen, isDocumentEditable, layers, currentLayerName, loadingProgress, textStyles, dimensionStyles, dashes, lineStyle.ltScale, blockEditName]);
   const [commandLog, setCommandLog] = useState<string[]>([]);
+  useLayoutEffect(() => {
+    backup.connect(backupSnapshot, (message) => setCommandLog((prev) => [...prev, message].slice(-COMMAND_LOG_LIMIT)));
+  }, [backup, backupSnapshot]);
   const [activeCommand, setActiveCommand] = useState<ActiveCommand | null>(null);
   // グリップ(選択した、編集できる図形のつかむ点)。コマンド・測定・読み込みの最中は出さない。選択が多すぎる・グリップが多すぎるときも出さない
   // ロックされたレイヤー(Phase 19)。図形を選べず、編集できない(グリップ・プロパティの編集欄にも出さない)
@@ -455,7 +530,14 @@ export default function App() {
   const handleDocumentChange = useCallback((change: DocumentChange) => {
     // ブロック編集の間は、元の図面の未保存の変更も、未保存として扱う(ページを閉じる前の確認が、元の図面の変更を見落とさないように)
     const editing = blockEditRef.current;
-    setSessionState(editing === null ? change.state : { ...change.state, isDirty: change.state.isDirty || editing.main.isDirty });
+    const state = editing === null ? change.state : { ...change.state, isDirty: change.state.isDirty || editing.main.isDirty };
+    setSessionState(state);
+    backup.noteDirty(state.isDirty);
+    // 大きな変更(1000 図形以上)の前の状態を、自動バックアップに残す(Phase 21)。ブロック編集の中の変更は、元の図面ではないので除く
+    if (change.kind === "apply" && editing === null && isLargeChange(change.changeCount)) {
+      const before = backupSnapshot();
+      if (before !== null) void backup.backup("largeChange", { content: { ...before.content, document: change.previous } });
+    }
     // 履歴の破棄・保存済みの記録では、図面は変わらない(状態だけが変わる)
     if (change.kind === "reset" || change.kind === "saved") return;
     // レイヤー表(作成・変更・削除・表示の切り替え)が変わったときだけ、画面のレイヤー一覧と線種尺度を更新する
@@ -474,19 +556,78 @@ export default function App() {
       const kept = [...previous].filter((id) => hasEntity(change.document, id));
       return kept.length === previous.size ? previous : new Set(kept);
     });
-  }, []);
+  }, [backup, backupSnapshot]);
 
-  const startDxfLoad = useCallback((file: File) => {
+  /** 図面を表示する(開いた・作った直後)。前の図面の状態(選択・測定・コマンドの途中経過・元データ・保存先)は、持ち越さない */
+  const beginDrawing = useCallback(
+    (model: CadModel, info: DocumentInfo, elapsedMs: number) => {
+      setLoadingProgress(null);
+      setLoadStartedAt(null);
+      setFileInfo(info);
+      addRecentFile(info.fileName);
+      setLayers(model.layers);
+      setCadModel(model);
+      // 元データは、図面の表示を遅らせないよう、続けて届く(sourceメッセージ)。それまでは、前の図面の分を残さない
+      sourceRef.current = null;
+      importRef.current = null;
+      projectFileRef.current = null;
+      editabilityRef.current = createEditability(null);
+      setEditabilityState(editabilityRef.current);
+      documentSessionRef.current = null;
+      setIsDocumentEditable(false);
+      setSessionState(NO_HISTORY_STATE);
+      setCurrentLayerName(defaultLayerName(model.layers));
+      setDrawingKey((key) => key + 1);
+      setSourceSummary(null);
+      // 前の図面のコマンドの途中経過と直前の点は、新しい図面には持ち越さない
+      commandSession.reset();
+      setActiveCommand(null);
+      setSelectedEntityIds(new Set());
+      setMeasurements([]);
+      setSelectedMeasurementId(null);
+      setParseTimeMs(elapsedMs);
+    },
+    [addRecentFile, commandSession],
+  );
+
+  /** 図面のドキュメントと履歴を用意して、編集できるようにする。自動バックアップの作業も、ここから始める */
+  const attachSession = useCallback(
+    (document: CadDocument, editabilitySource: EditabilitySource | null, title: string): DocumentSession => {
+      editabilityRef.current = createEditability(editabilitySource);
+      setEditabilityState(editabilityRef.current);
+      const session = new DocumentSession(document);
+      session.subscribe(handleDocumentChange);
+      documentSessionRef.current = session;
+      documentLayersRef.current = session.document.layers;
+      setGroups(session.document.groups);
+      setBlockTableDocument(session.document);
+      setLineStyle({ lineTypes: session.document.lineTypes, ltScale: session.document.ltScale });
+      setIsDocumentEditable(true);
+      setSessionState(session.state);
+      backup.start(title);
+      return session;
+    },
+    [handleDocumentChange, backup],
+  );
+
+  /** 図面を読み込む(DXF・DWG・プロジェクトファイル・自動バックアップ)。読み込みは、ワーカーで行う */
+  const startLoad = useCallback((input: LoadInput) => {
     terminateWorker();
     setErrorMessage(null);
     setLoadStartedAt(Date.now());
-    setLoadingProgress({ stage: "reading", entityCount: null });
+    setLoadingProgress({ stage: input.kind === "backup" ? "projectReading" : "reading", entityCount: null });
 
     const worker = new Worker(new URL("./io/dxf/dxf.worker.ts", import.meta.url), { type: "module" });
     workerRef.current = worker;
     // このワーカーが、図面のデータ(success)を送り終えたか。送った後の異常で、表示中の図面を止めないために使う
     let succeeded = false;
     let pendingModel: CadModel | null = null;
+    const loadName = input.kind === "file" ? input.file.name : input.title;
+    const failureMessage = (detail: string | null): string => {
+      if (input.kind === "backup") return `バックアップを開けませんでした${detail ? `: ${detail}` : ""}`;
+      if (isProjectFileName(input.file.name)) return `プロジェクトファイルを開けませんでした${detail ? `: ${detail}` : ""}`;
+      return loadErrorMessageFor(input.file);
+    };
 
     worker.onmessage = (event: MessageEvent<DxfWorkerResponse>) => {
       // 別の図面を開き直した・閉じた後に、前のワーカーから遅れて届いたメッセージは捨てる
@@ -495,60 +636,66 @@ export default function App() {
       const message = event.data;
       if (message.type === "progress") {
         setLoadingProgress({ stage: message.stage, entityCount: message.entityCount });
-      } else if (message.type === "success") {
+      } else if (message.type === "success" && input.kind === "file") {
         console.log("[App] DXF parse succeeded", {
           elapsedMs: message.elapsedMs,
           stats: message.cadModel.stats,
         });
-        setLoadingProgress(null);
-        setLoadStartedAt(null);
-        setFileInfo({ fileName: file.name, fileSizeBytes: file.size });
-        addRecentFile(file.name);
-        setLayers(message.cadModel.layers);
-        setCadModel(message.cadModel);
-        // 元データは、図面の表示を遅らせないよう、続けて届く(sourceメッセージ)。それまでは、前の図面の分を残さない
-        sourceRef.current = null;
-        editabilityRef.current = createEditability(null);
-        setEditabilityState(editabilityRef.current);
-        documentSessionRef.current = null;
-        setIsDocumentEditable(false);
-        setSessionState(NO_HISTORY_STATE);
-        setCurrentLayerName(defaultLayerName(message.cadModel.layers));
-        setDrawingKey((key) => key + 1);
-        setSourceSummary(null);
-        // 前の図面のコマンドの途中経過と直前の点は、新しい図面には持ち越さない
-        commandSession.reset();
-        setActiveCommand(null);
+        beginDrawing(message.cadModel, { fileName: input.file.name, fileSizeBytes: input.file.size }, message.elapsedMs);
         succeeded = true;
         pendingModel = message.cadModel;
-        setSelectedEntityIds(new Set());
-        setMeasurements([]);
-        setSelectedMeasurementId(null);
-        setParseTimeMs(message.elapsedMs);
         // ワーカーは、元データを送り終えるまで止めない(sourceメッセージで止める)
-      } else if (message.type === "source") {
+      } else if (message.type === "source" && input.kind === "file") {
         sourceRef.current = message.source;
-        editabilityRef.current = createEditability(editabilitySourceOf(pendingModel, message.source));
-        setEditabilityState(editabilityRef.current);
+        // 取り込んだ元の DXF と、取り込んだ図形の並びの印(プロジェクトに保存する)
+        importRef.current = {
+          info: { fileName: input.file.name, byteLength: message.sourceBytes.byteLength, fingerprint: message.fingerprint, fromDwg: message.fromDwg },
+          bytes: message.sourceBytes,
+        };
         if (pendingModel) {
-          const session = new DocumentSession(documentFromCadModel(pendingModel));
-          session.subscribe(handleDocumentChange);
-          documentSessionRef.current = session;
-          documentLayersRef.current = session.document.layers;
-          setGroups(session.document.groups);
-          setBlockTableDocument(session.document);
-          setLineStyle({ lineTypes: session.document.lineTypes, ltScale: session.document.ltScale });
-          setIsDocumentEditable(true);
-          setSessionState(session.state);
+          attachSession(documentFromCadModel(pendingModel), editabilitySourceOf(pendingModel.entities.map((entity) => entity.id), message.source), input.file.name);
         }
         pendingModel = null;
         setSourceSummary(summarizeSource(message.source));
         terminateWorker();
+      } else if (message.type === "project") {
+        // プロジェクトファイル・自動バックアップを開いた(Phase 21)。図面・スタイル・元データが、1つのメッセージで届く
+        const document = message.content.document;
+        const info: DocumentInfo = input.kind === "file" ? { fileName: input.file.name, fileSizeBytes: input.file.size } : { fileName: input.title, fileSizeBytes: input.bytes.byteLength };
+        beginDrawing(renderModelFromDocument(document), info, message.elapsedMs);
+        succeeded = true;
+        sourceRef.current = message.source;
+        importRef.current = message.content.source !== null && message.sourceBytes !== null ? { info: message.content.source, bytes: message.sourceBytes } : null;
+        // 上書き保存の先: プロジェクトファイルを開いたときだけ(バックアップから復元した図面は、名前を付けて保存する)
+        projectFileRef.current = input.kind === "file" ? { handle: input.handle, name: input.file.name } : null;
+        // 保存したときのスタイルを使う(決定事項: 保存して、開いたら使う)
+        setTextStyles(message.content.styles.text);
+        setDimensionStyles(message.content.styles.dimension);
+        const session = attachSession(document, editabilitySourceOf(message.importedIds, message.source), info.fileName);
+        const lines: string[] = [`${info.fileName} を開きました(図形 ${document.entities.length.toLocaleString()} 個)`];
+        if (input.kind === "backup") {
+          // 復元した図面は、どのファイルにも保存されていない(未保存として扱う)。元の作業は、次から自動では尋ねない
+          session.markUnsaved();
+          void markSessionHandled(input.fromSessionId);
+          lines.push("バックアップから復元しました。保存するには、名前を付けて保存してください(Ctrl+Shift+S)");
+        }
+        if (message.mappingIssue !== null) lines.push(`${message.mappingIssue}。取り込んだ図形は、編集できません(新しく描いた図形は、編集できます)`);
+        if (message.migratedFrom !== null) {
+          lines.push(`古い版(${message.migratedFrom})のプロジェクトを、いまの版に直して開きました。上書き保存すると、いまの版で保存されます`);
+          if (message.originalBytes !== null) {
+            void backup.backupOriginal(message.originalBytes, document.entities.length);
+            lines.push("直す前のファイルは、自動バックアップに残しました(RECOVER)");
+          }
+        }
+        setCommandLog((prev) => [...prev, ...lines].slice(-COMMAND_LOG_LIMIT));
+        setSourceSummary(summarizeSource(message.source));
+        terminateWorker();
       } else if (message.type === "error") {
-        console.error("[App] DXF parse failed", message.message);
+        console.error("[App] load failed", message.message);
         setLoadingProgress(null);
         setLoadStartedAt(null);
-        setErrorMessage(loadErrorMessageFor(file));
+        setErrorMessage(failureMessage(message.message));
+        if (input.kind === "backup" || isProjectFileName(loadName)) setCommandLog((prev) => [...prev, failureMessage(message.message)].slice(-COMMAND_LOG_LIMIT));
         terminateWorker();
       }
     };
@@ -563,28 +710,35 @@ export default function App() {
       }
       setLoadingProgress(null);
       setLoadStartedAt(null);
-      setErrorMessage(loadErrorMessageFor(file));
+      setErrorMessage(failureMessage(null));
       terminateWorker();
     };
 
-    const request: DxfWorkerRequest = { type: "parse", file };
+    const request: DxfWorkerRequest = input.kind === "file" ? { type: "parse", file: input.file } : { type: "openProject", bytes: input.bytes, externalSource: input.source };
     worker.postMessage(request);
-  }, [terminateWorker, addRecentFile, commandSession, handleDocumentChange]);
+  }, [terminateWorker, beginDrawing, attachSession, backup]);
 
   const handleFileSelected = useCallback(
-    async (file: File) => {
+    async (file: File, handle: FileSystemFileHandle | null = null) => {
       const result = await validateDxfFile(file);
       if (!result.valid) {
         setErrorMessage(DXF_ERROR_MESSAGE);
         return;
       }
-      startDxfLoad(file);
+      // 未保存の変更を捨てて別の図面を開く前に、いまの図面を自動バックアップに残す(RECOVER で戻せる。Phase 21)
+      if (backupSnapshot()?.isDirty) void backup.backup("beforeOpen");
+      // 上書き保存の扱いは、プロジェクトファイルのときだけ使う(DXF・DWG は、上書きしない)
+      startLoad({ kind: "file", file, handle: isProjectFileName(file.name) ? handle : null });
     },
-    [startDxfLoad],
+    [startLoad, backup, backupSnapshot],
   );
 
   const handleCloseDocument = useCallback(() => {
     terminateWorker();
+    // 自動バックアップの作業を終える(未保存の変更を捨てて閉じたときは、それまでのバックアップを RECOVER 用に残す)
+    backup.end(backupSnapshot()?.isDirty ?? false);
+    importRef.current = null;
+    projectFileRef.current = null;
     setFileInfo(null);
     setLayers([]);
     documentLayersRef.current = null;
@@ -613,11 +767,23 @@ export default function App() {
     setIsMeasurementMode(false);
     commandSession.reset();
     setActiveCommand(null);
-  }, [terminateWorker, commandSession]);
+  }, [terminateWorker, commandSession, backup, backupSnapshot]);
 
+  /** 開く図面を選ぶ。上書き保存ができるブラウザでは、ファイルを選ぶ画面(上書きの扱いも受け取る)。できなければ、ファイルの入力欄 */
   const handleOpenFileRequest = useCallback(() => {
-    openFileInputRef.current?.click();
-  }, []);
+    if (!canWriteFiles()) {
+      openFileInputRef.current?.click();
+      return;
+    }
+    pickFileToOpen()
+      .then((picked) => {
+        if (picked !== null) void handleFileSelected(picked.file, picked.handle);
+      })
+      .catch((error: unknown) => {
+        console.error("[App] failed to pick a file", error);
+        setErrorMessage(`ファイルを選べませんでした: ${error instanceof Error ? error.message : String(error)}`);
+      });
+  }, [handleFileSelected]);
 
   const handleOpenFileInputChange = useCallback(
     (event: React.ChangeEvent<HTMLInputElement>) => {
@@ -727,22 +893,145 @@ export default function App() {
   );
 
   /**
-   * 未保存の変更があるとき、図面を閉じる・別の図面を開く前に確認する。続けてよければ true。
-   * (保存の機能は、まだ無い。確認なしに閉じると、描いたものを失う)
+   * 未保存の変更があるとき、図面を閉じる・別の図面を開く・新しく作る前に確認する。続けてよければ true。
+   * (確認なしに閉じると、描いたものを失う。保存は、キャンセルしてから QSAVE・Ctrl+S)
    */
   const confirmDiscardChanges = useCallback(
-    (action: "close" | "open"): boolean => {
+    (action: "close" | "open" | "new"): boolean => {
       // いまの状態を、ドキュメントから直接読む。画面の状態(sessionState)は、同じ処理の中で図形を追加した直後は、まだ古い
       // (作図の途中で「閉じる」を押すと、描きかけの図形を確定してから閉じる依頼が続くため)
-      if (!(documentSessionRef.current?.isDirty ?? false)) return true;
-      const message =
-        action === "close"
-          ? "未保存の変更があります。図面を閉じると、変更は失われます(保存の機能は、まだありません)。閉じますか?"
-          : "未保存の変更があります。別の図面を開くと、変更は失われます(保存の機能は、まだありません)。開きますか?";
-      return window.confirm(message);
+      if (!(backupSnapshot()?.isDirty ?? false)) return true;
+      const what = action === "close" ? "図面を閉じる" : action === "open" ? "別の図面を開く" : "新しい図面を作る";
+      const verb = action === "close" ? "閉じますか" : action === "open" ? "開きますか" : "作りますか";
+      return window.confirm(`未保存の変更があります。${what}と、変更は失われます(保存するには、キャンセルして Ctrl+S)。${verb}?`);
     },
-    [],
+    [backupSnapshot],
   );
+
+  /** 白紙の図面を作る(NEW。Phase 21)。レイヤーは「0」だけ。スタイルは、いまのまま */
+  const createNewDrawing = useCallback(() => {
+    terminateWorker();
+    setErrorMessage(null);
+    if (backupSnapshot()?.isDirty) void backup.backup("beforeOpen");
+    const document = createDocument({ layers: [{ name: "0", color: "#ffffff", visible: true }], entities: [] });
+    beginDrawing(renderModelFromDocument(document), { fileName: NEW_DRAWING_NAME, fileSizeBytes: 0 }, 0);
+    attachSession(document, null, NEW_DRAWING_NAME);
+    setCommandLog((prev) => [...prev, "白紙の図面を作りました"].slice(-COMMAND_LOG_LIMIT));
+  }, [terminateWorker, backup, backupSnapshot, beginDrawing, attachSession]);
+
+  /**
+   * プロジェクトファイルに保存する(QSAVE・SAVEAS。Phase 21。要件 #73〜#75)。
+   * 上書き保存の先が無い(DXF・DWG から開いた・新規・復元した図面)ときは、名前を付けて保存になる(元の DXF は上書きしない)。
+   * 保存の確かめ: ワーカーで作ったバイト列を読み戻して同じことを確かめ(作れなければ書かない)、書いたファイルも読み直して確かめる。
+   * 保存の途中で編集が進んでも、保存を始めた時点の状態だけを保存済みにする
+   */
+  const saveProject = useCallback(
+    async (saveAs: boolean) => {
+      const log = (line: string) => setCommandLog((prev) => [...prev, line].slice(-COMMAND_LOG_LIMIT));
+      if (blockEditRef.current !== null) {
+        log("ブロック編集中は保存できません。BCLOSE で編集を終えてから保存してください");
+        return;
+      }
+      const session = documentSessionRef.current;
+      const snapshot = backupSnapshot();
+      if (session === null || snapshot === null) {
+        log(DOCUMENT_NOT_READY_MESSAGE);
+        return;
+      }
+      if (savingRef.current) {
+        log("保存しています。終わってから、もう一度お試しください");
+        return;
+      }
+      const token = session.saveToken;
+      const styleRevision = styleRevisionRef.current;
+      const current = projectFileRef.current;
+      const suggestedName = projectFileNameFor(current?.name ?? fileInfo?.fileName ?? NEW_DRAWING_NAME);
+      let handle = saveAs ? null : (current?.handle ?? null);
+      savingRef.current = true;
+      try {
+        // 保存先を選ぶ・書き込みの許可を尋ねるのは、キー・クリックの直後でないとできないので、図面を作る前に行う
+        if (canWriteFiles()) {
+          if (handle === null) {
+            handle = await pickSaveTarget(suggestedName);
+            if (handle === null) {
+              log("保存を取り消しました");
+              return;
+            }
+          }
+          await ensureWritePermission(handle);
+        }
+        const name = handle?.name ?? suggestedName;
+        log(`保存しています: ${name}`);
+        const built = await buildProjectInWorker(snapshot.content, snapshot.sourceBytes);
+        if (handle !== null) await writeVerified(handle, built.bytes);
+        else downloadBytes(name, built.bytes);
+        // 保存の間に、別の図面を開いた・閉じたときは、いまの図面の状態を変えない
+        if (documentSessionRef.current === session) {
+          session.markSaved(token);
+          // 保存の間にスタイルを変えたときは、未保存のまま
+          if (styleRevisionRef.current !== styleRevision) session.markUnsaved();
+          projectFileRef.current = { handle, name };
+          setFileInfo({ fileName: name, fileSizeBytes: built.bytes.byteLength });
+          addRecentFile(name);
+          // 保存の間の編集は、未保存のまま(バックアップも消さない)。ダウンロードは、保存できたか確かめられないので、バックアップを残す
+          backup.saved({ stillDirty: session.isDirty, keepBackups: handle === null });
+          backup.setTitle(name);
+        }
+        const megabytes = (built.bytes.byteLength / 1024 / 1024).toFixed(1);
+        log(`${handle === null ? "ダウンロードとして保存しました" : "保存しました"}: ${name}(図形 ${built.entityCount.toLocaleString()} 個、${megabytes}MB、${(built.elapsedMs / 1000).toFixed(1)} 秒)`);
+        if (handle === null) log("このブラウザでは上書き保存ができないため、ダウンロードのフォルダーに保存しました");
+      } catch (error) {
+        console.error("[App] failed to save", error);
+        log(`保存できませんでした: ${error instanceof Error ? error.message : String(error)}`);
+      } finally {
+        savingRef.current = false;
+      }
+    },
+    [backupSnapshot, fileInfo, addRecentFile, backup],
+  );
+
+  /** 自動バックアップから復元する(Phase 21。要件 #95)。いまの図面に未保存の変更があれば、確かめてから開く */
+  const restoreBackup = useCallback(
+    (entry: BackupEntry, target: RecoverableSession) => {
+      if (!confirmDiscardChanges("open")) return;
+      setRecovery(null);
+      readBackup(entry.id)
+        .then((data) => {
+          if (data === null) {
+            setErrorMessage("バックアップを読めませんでした(消えた可能性があります)");
+            return;
+          }
+          if (backupSnapshot()?.isDirty) void backup.backup("beforeOpen");
+          startLoad({ kind: "backup", bytes: data.bytes, source: data.source, title: `${target.session.title}(復元)`, fromSessionId: target.session.sessionId });
+        })
+        .catch((error: unknown) => setErrorMessage(`バックアップを読めませんでした: ${error instanceof Error ? error.message : String(error)}`));
+    },
+    [confirmDiscardChanges, backupSnapshot, backup, startLoad],
+  );
+
+  /** 作業のバックアップを捨てる(元に戻せないので、確かめる) */
+  const discardBackupSession = useCallback((target: RecoverableSession) => {
+    if (!window.confirm(`「${target.session.title}」のバックアップを破棄します。元に戻せません。よろしいですか?`)) return;
+    void discardSession(target.session.sessionId)
+      .catch((error: unknown) => console.error("[App] failed to discard backups", error))
+      .finally(() =>
+        setRecovery((previous) => {
+          if (previous === null) return null;
+          const sessions = previous.sessions.filter((item) => item.session.sessionId !== target.session.sessionId);
+          return sessions.length === 0 ? null : { ...previous, sessions };
+        }),
+      );
+  }, []);
+
+  /** RECOVER: バックアップのある作業の一覧を開く(いまの作業は除く) */
+  const openRecoveryList = useCallback(() => {
+    listBackupSessions(backup.sessionId)
+      .then((sessions) => {
+        if (sessions.length === 0) setCommandLog((prev) => [...prev, "復元できるバックアップはありません"].slice(-COMMAND_LOG_LIMIT));
+        else setRecovery({ mode: "list", sessions });
+      })
+      .catch((error: unknown) => setCommandLog((prev) => [...prev, `バックアップの一覧を読めませんでした: ${error instanceof Error ? error.message : String(error)}`].slice(-COMMAND_LOG_LIMIT)));
+  }, [backup]);
 
   /** 作図コマンドが作った図形を、描画順の末尾(最前面)へ追加する(Undoの1段階) */
   const applyNewEntities = useCallback(
@@ -1013,6 +1302,8 @@ export default function App() {
         appendCommandLog([`ブロック「${state.name}」は、変更がありませんでした`]);
         return;
       }
+      // ブロック編集の保存(定義の置き換え)の前の図面を、自動バックアップに残す(Phase 21)
+      void backup.backup("blockEdit");
       let outcome: { ok: boolean; message: string };
       try {
         outcome = redefineBlockContents(state.main, state.name, entities);
@@ -1027,7 +1318,7 @@ export default function App() {
         appendCommandLog([`ブロック「${state.name}」の編集に戻りました。直してから BCLOSE で保存するか、破棄(BCLOSE → D)してください`]);
       }
     },
-    [appendCommandLog, commandSession, showSessionDocument, enterBlockEditor],
+    [appendCommandLog, commandSession, showSessionDocument, enterBlockEditor, backup],
   );
 
   // ブロックの一覧のパネル
@@ -1140,7 +1431,9 @@ export default function App() {
         request.type === "addBasePoint" ||
         request.type === "setAttributes" ||
         (request.type === "copyToClipboard" && request.cut) ||
-        request.type === "pasteClipboard";
+        request.type === "pasteClipboard" ||
+        request.type === "newDocument" ||
+        request.type === "saveProject";
       // ブロック編集の最中は、元の図面の表(レイヤー・グループ・ブロック)を変える依頼と、図面を開く・閉じる依頼を断る
       const tableChange =
         request.type === "setLineTypeScale" ||
@@ -1156,7 +1449,9 @@ export default function App() {
         // ブロックとしての貼り付けは、ブロック表を変える(図形だけの貼り付けは、表を変えないときだけ認める。pasteClipboard の中で判断)
         (request.type === "pasteClipboard" && request.asBlock) ||
         request.type === "openFile" ||
-        request.type === "closeDocument";
+        request.type === "closeDocument" ||
+        request.type === "newDocument" ||
+        request.type === "recoverBackup";
       if (tableChange && blockEditRef.current !== null) {
         appendCommandLog([IN_BLOCK_EDITOR_MESSAGE]);
         return;
@@ -1171,6 +1466,15 @@ export default function App() {
           break;
         case "closeDocument":
           if (confirmDiscardChanges("close")) handleCloseDocument();
+          break;
+        case "newDocument":
+          if (confirmDiscardChanges("new")) createNewDrawing();
+          break;
+        case "saveProject":
+          void saveProject(request.saveAs);
+          break;
+        case "recoverBackup":
+          openRecoveryList();
           break;
         case "fitDrawing":
           handleFitDrawing();
@@ -1294,6 +1598,8 @@ export default function App() {
               appendCommandLog([`ブロック「${request.name}」は、ブロックライブラリにありません(削除された可能性があります)`]);
               break;
             }
+            // ライブラリの定義で、図面の定義を置き換える前の図面を、自動バックアップに残す(Phase 21)
+            if (library.mode === "redefine") void backup.backup("libraryRedefine");
             applyEdit((session) => insertLibraryBlock(session, entry, library.mode, request.position, request.scale, request.rotation, style.style, request.attributes));
             break;
           }
@@ -1384,6 +1690,9 @@ export default function App() {
     [
       handleOpenFileRequest,
       handleCloseDocument,
+      createNewDrawing,
+      saveProject,
+      openRecoveryList,
       handleFitDrawing,
       handleToggleMeasurementMode,
       handleToggleFullscreen,
@@ -1401,6 +1710,7 @@ export default function App() {
       insertStyle,
       openBlockEditor,
       closeBlockEditor,
+      backup,
     ],
   );
 
@@ -1623,6 +1933,12 @@ export default function App() {
         if (isDocumentOpen && !event.repeat) handleToggleTracking(trackingSetting);
         return;
       }
+      // Ctrl+S = 上書き保存、Ctrl+Shift+S = 名前を付けて保存(Phase 21)。ブラウザの「ページを保存」は出さない。実行中のコマンドは終わらせない
+      if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === "s") {
+        event.preventDefault();
+        if (isDocumentOpen && !event.repeat) executeRequest({ type: "saveProject", saveAs: event.shiftKey });
+        return;
+      }
       // 入力欄に文字を打っているときは、ショートカットとして扱わない(コマンドラインへの「f」で全体表示しないように)
       if (isTypingTarget(event.target)) return;
       // コマンドが数値を待っているときの、数字・小数点・マイナスのキーは、コマンドラインへ移して打ち始める
@@ -1733,6 +2049,7 @@ export default function App() {
     handleToggleTracking,
     confirmSelectionStep,
     handleTogglePickStyle,
+    executeRequest,
   ]);
 
   /** コマンドラインの入力欄でのCtrl+Z。作図中なら「1点戻す(U)」として受け取る。受け取れないときは false(入力欄の文字の取り消し) */
@@ -1779,6 +2096,34 @@ export default function App() {
     return () => window.removeEventListener("beforeunload", handleBeforeUnload);
   }, [hasUnsavedWork]);
 
+  // 起動したとき、前回、未保存の変更を残したまま終わった作業があれば、復元するか尋ねる(Phase 21。要件 #95)
+  useEffect(() => {
+    let cancelled = false;
+    findRecoverableSessions()
+      .then((sessions) => {
+        if (!cancelled && sessions.length > 0) setRecovery((previous) => previous ?? { mode: "startup", sessions });
+      })
+      .catch((error: unknown) => console.warn("[App] failed to look for backups", error));
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // 未保存の変更があれば、5 分ごとに自動バックアップする(30 秒ごとに確かめる)。ページを閉じるときは、正しく閉じた印を付ける
+  useEffect(() => {
+    const timer = window.setInterval(() => backup.tick(), 30_000);
+    const handlePageHide = () => backup.pageHide(backupSnapshot()?.isDirty ?? false);
+    window.addEventListener("pagehide", handlePageHide);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("pagehide", handlePageHide);
+    };
+  }, [backup, backupSnapshot]);
+
+  const recoveryDialog = recovery && (
+    <RecoveryDialog mode={recovery.mode} sessions={recovery.sessions} onRestore={restoreBackup} onDiscard={discardBackupSession} onClose={() => setRecovery(null)} />
+  );
+
   // 開発サーバーのときだけ、E2Eテスト用の入口(window.__cadDev)を用意する。本番ビルドには含まれない
   useEffect(() => {
     if (!import.meta.env.DEV) return;
@@ -1786,13 +2131,13 @@ export default function App() {
     let dispose: (() => void) | null = null;
     import("./devHooks").then((module) => {
       if (cancelled) return;
-      dispose = module.installDevHooks({ getSession: () => documentSessionRef.current });
+      dispose = module.installDevHooks({ getSession: () => documentSessionRef.current, backupNow: () => backup.backup("interval") });
     });
     return () => {
       cancelled = true;
       dispose?.();
     };
-  }, []);
+  }, [backup]);
 
   useEffect(() => {
     return () => terminateWorker();
@@ -1801,7 +2146,14 @@ export default function App() {
   if (!isDocumentOpen) {
     return (
       <>
-        <StartScreen recentFiles={recentFiles} errorMessage={errorMessage} onFileSelected={handleFileSelected} />
+        <StartScreen
+          recentFiles={recentFiles}
+          errorMessage={errorMessage}
+          onFileSelected={(file) => void handleFileSelected(file)}
+          onBrowse={canWriteFiles() ? handleOpenFileRequest : undefined}
+          onNew={createNewDrawing}
+        />
+        {recoveryDialog}
         {loadingProgress && loadStartedAt !== null && (
           <LoadingOverlay
             stage={loadingProgress.stage}
@@ -1818,10 +2170,11 @@ export default function App() {
       <input
         ref={openFileInputRef}
         type="file"
-        accept=".dxf,.dwg"
+        accept=".dxf,.dwg,.cadproj"
         style={{ display: "none" }}
         onChange={handleOpenFileInputChange}
       />
+      {recoveryDialog}
       <Toolbar
         isDocumentOpen={isDocumentOpen}
         isMeasurementMode={isMeasurementMode}
@@ -1984,9 +2337,9 @@ export default function App() {
               </button>
             </div>
           )}
-          {showTextStyles && <TextStylePanel table={textStyles} onChange={setTextStyles} onClose={() => setShowTextStyles(false)} />}
+          {showTextStyles && <TextStylePanel table={textStyles} onChange={handleTextStylesChange} onClose={() => setShowTextStyles(false)} />}
           {showDimensionStyles && (
-            <DimensionStylePanel table={dimensionStyles} layerNames={layers.map((layer) => layer.name)} onChange={setDimensionStyles} onClose={() => setShowDimensionStyles(false)} />
+            <DimensionStylePanel table={dimensionStyles} layerNames={layers.map((layer) => layer.name)} onChange={handleDimensionStylesChange} onClose={() => setShowDimensionStyles(false)} />
           )}
           {import.meta.env.DEV && (
             <PerformanceOverlay

@@ -1,5 +1,6 @@
 const BINARY_DXF_SENTINEL = "AutoCAD Binary DXF";
-const SUPPORTED_EXTENSIONS = [".dxf", ".dwg"];
+// .cadproj = プロジェクトファイル(Phase 21。中身は ZIP。ワーカーが、先頭の印で見分ける)
+const SUPPORTED_EXTENSIONS = [".dxf", ".dwg", ".cadproj"];
 
 export type DxfValidationResult = { valid: true } | { valid: false; reason: "extension" | "binary" };
 

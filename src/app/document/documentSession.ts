@@ -30,6 +30,10 @@ export type DocumentChange = {
   document: CadDocument;
   /** 変更後の状態 */
   state: DocumentSessionState;
+  /** apply の、変更の数(追従の分を含む)。それ以外は 0。大きな変更の前の自動バックアップ(Phase 21)に使う */
+  changeCount: number;
+  /** apply の、変更前のドキュメント(それ以外は、変更後と同じ)。大きな変更の前の状態を、バックアップに残すため */
+  previous: CadDocument;
 };
 
 export type DocumentChangeListener = (change: DocumentChange) => void;
@@ -70,7 +74,16 @@ export class DocumentSession {
    */
   markSaved(token: number = this.history.currentStateId): void {
     this.savedStateId = token;
-    this.notify({ kind: "saved", label: "保存", document: this.current, state: this.state });
+    this.notify({ kind: "saved", label: "保存", document: this.current, state: this.state, changeCount: 0, previous: this.current });
+  }
+
+  /**
+   * 未保存として扱う(自動バックアップから復元した図面。どのファイルにも、まだ保存されていない。Phase 21)。
+   * 履歴の状態番号は 0 以上なので、-1 は、どの状態とも一致しない(Undo で開いた時点に戻っても、未保存のまま)
+   */
+  markUnsaved(): void {
+    this.savedStateId = -1;
+    this.notify({ kind: "saved", label: "未保存", document: this.current, state: this.state, changeCount: 0, previous: this.current });
   }
 
   get state(): DocumentSessionState {
@@ -115,10 +128,11 @@ export class DocumentSession {
     const notice = [planned.notice, grouped.notice].filter((n): n is string => n !== null).join("。") || null;
     const result = applyChangeSet(this.current, grouped.changeSet);
     if (!result.ok) return { ok: false, error: result.error };
+    const previous = this.current;
     this.current = result.document;
     this.history.record(grouped.changeSet);
     this.pendingNotice = notice;
-    this.notify({ kind: "apply", label: changeSet.label, document: this.current, state: this.state });
+    this.notify({ kind: "apply", label: changeSet.label, document: this.current, state: this.state, changeCount: grouped.changeSet.changes.length, previous });
     return notice === null ? { ok: true } : { ok: true, notice };
   }
 
@@ -159,7 +173,7 @@ export class DocumentSession {
     const layers = this.current.layers.slice();
     layers[index] = { ...layer, visible };
     this.current = { ...this.current, layers };
-    this.notify({ kind: "view", label: "レイヤーの表示", document: this.current, state: this.state });
+    this.notify({ kind: "view", label: "レイヤーの表示", document: this.current, state: this.state, changeCount: 0, previous: this.current });
     return true;
   }
 
@@ -173,11 +187,12 @@ export class DocumentSession {
 
   private step(kind: "undo" | "redo", outcome: HistoryOutcome): HistoryOutcome {
     if (outcome.type === "done") {
+      const previous = this.current;
       this.current = outcome.document;
-      this.notify({ kind, label: outcome.label, document: this.current, state: this.state });
+      this.notify({ kind, label: outcome.label, document: this.current, state: this.state, changeCount: 0, previous });
     } else if (outcome.type === "error") {
       // 履歴が破棄された。図面は変わらないが、元に戻す・やり直しの可否と、未保存の状態が変わるので知らせる
-      this.notify({ kind: "reset", label: "履歴を破棄", document: this.current, state: this.state });
+      this.notify({ kind: "reset", label: "履歴を破棄", document: this.current, state: this.state, changeCount: 0, previous: this.current });
     }
     return outcome;
   }

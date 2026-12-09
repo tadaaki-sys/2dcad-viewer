@@ -55,6 +55,9 @@ export type CadCanvasPerformanceStats = {
   lastSelectionMs: number | null;
 };
 
+/** 図形が1つも無い図面で見せる範囲(mm) */
+const EMPTY_DRAWING_VIEW = { min: { x: 0, y: 0 }, max: { x: 10_000, y: 7_000 } };
+
 export type CadCanvasHandle = {
   fitToDrawing: () => void;
   getPerformanceStats: () => CadCanvasPerformanceStats;
@@ -330,9 +333,11 @@ export const CadCanvas = forwardRef<CadCanvasHandle, CadCanvasProps>(function Ca
     if (!container || !currentModel) return;
     // 表示中のレイヤーの図形だけで範囲を決める(非表示の図形が遠くにあっても、見えている図面が小さくならない)。
     // 表示中の図形が無いときは、図面全体の範囲にする。
+    // 図形が1つも無い図面(新規図面。Phase 21)は、原点を左下にした 10m × 7m の範囲を見せる(座標を打って描いた図形が、画面に入るように)
     const bounds =
       unionOfVisibleEntityBounds(currentModel.entities, currentModel.entityBounds, stateRef.current.visibleLayerNames) ??
-      currentModel.bounds;
+      currentModel.bounds ??
+      (currentModel.entities.length === 0 ? EMPTY_DRAWING_VIEW : null);
     if (bounds) cameraRef.current.fit(bounds, container.clientWidth, container.clientHeight);
   }
 

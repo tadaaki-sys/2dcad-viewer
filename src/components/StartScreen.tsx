@@ -10,9 +10,13 @@ type StartScreenProps = {
   recentFiles: RecentFileEntry[];
   errorMessage: string | null;
   onFileSelected: (file: File) => void;
+  /** ファイルを選ぶ画面を開く(上書き保存ができるブラウザ。Phase 21)。無ければ、ファイルの入力欄を使う */
+  onBrowse?: () => void;
+  /** 白紙の図面を作る(NEW。Phase 21) */
+  onNew: () => void;
 };
 
-export function StartScreen({ recentFiles, errorMessage, onFileSelected }: StartScreenProps) {
+export function StartScreen({ recentFiles, errorMessage, onFileSelected, onBrowse, onNew }: StartScreenProps) {
   const [isDragActive, setIsDragActive] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -35,7 +39,8 @@ export function StartScreen({ recentFiles, errorMessage, onFileSelected }: Start
   }
 
   function handleBrowseClick() {
-    fileInputRef.current?.click();
+    if (onBrowse) onBrowse();
+    else fileInputRef.current?.click();
   }
 
   function handleFileInputChange(event: React.ChangeEvent<HTMLInputElement>) {
@@ -54,15 +59,18 @@ export function StartScreen({ recentFiles, errorMessage, onFileSelected }: Start
         onDragLeave={handleDragLeave}
         onDrop={handleDrop}
       >
-        <div className="start-screen__message">DXF / DWGファイルをここへドロップ</div>
+        <div className="start-screen__message">DXF / DWG / プロジェクト(.cadproj)ファイルをここへドロップ</div>
         <div className="start-screen__or">または</div>
         <button type="button" className="start-screen__button" onClick={handleBrowseClick}>
           ファイルを選択
         </button>
+        <button type="button" className="start-screen__button start-screen__button--new" onClick={onNew} data-testid="start-new">
+          新規図面
+        </button>
         <input
           ref={fileInputRef}
           type="file"
-          accept=".dxf,.dwg"
+          accept=".dxf,.dwg,.cadproj"
           style={{ display: "none" }}
           onChange={handleFileInputChange}
         />

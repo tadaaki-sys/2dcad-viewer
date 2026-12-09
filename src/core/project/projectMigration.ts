@@ -1,0 +1,48 @@
+// プロジェクトファイルの版の確かめと、古い版からの移行(Phase 21。要件 #77・#78)。画面にも保存先にも依存しない。
+//
+// 移行は、読み込んだ project.json(オブジェクト)を、1版ずつ新しい版の形に直す関数の列。元のファイルは変えない
+// (開く側が、移行の前にバックアップを取り、移行のあとに parseProject で確かめてから開く)。
+// いまは版 1 しか無いので、移行の関数は無い。版を上げるときに、MIGRATIONS に「古い版 → 1つ新しい版」の関数を足す。
+import { asObject, JsonFormatError } from "../model/entityJson";
+import { PROJECT_FORMAT, PROJECT_VERSION } from "./projectFormat";
+
+/** 版 n の project.json を、版 n+1 の形に直す。入力は変えず、新しいオブジェクトを返す */
+export type ProjectMigration = (raw: Readonly<Record<string, unknown>>) => Record<string, unknown>;
+
+/** 古い版 → 1つ新しい版への移行(鍵は、古い版の番号) */
+export const PROJECT_MIGRATIONS: Readonly<Record<number, ProjectMigration>> = {};
+
+/** 移行の結果。from = ファイルの版(移行しなかったときは、いまの版) */
+export type MigrationResult = { raw: Record<string, unknown>; from: number; migrated: boolean };
+
+/** project.json の版を読む(印が違う・版が正しくなければ JsonFormatError) */
+export function readProjectVersion(value: unknown): number {
+  const raw = asObject(value, "project");
+  if (raw.format !== PROJECT_FORMAT) throw new JsonFormatError("プロジェクトファイルではありません(印がありません)");
+  const version = raw.projectVersion;
+  if (typeof version !== "number" || !Number.isSafeInteger(version) || version < 0) throw new JsonFormatError("プロジェクトファイルの版が正しくありません");
+  return version;
+}
+
+/**
+ * project.json を、いまの版の形にする。いまの版より新しいファイルは、断る(このアプリでは、正しく読めないため)。
+ * 移行の関数が足りないとき・移行の途中で失敗したときも、断る(JsonFormatError)。
+ */
+export function migrateProject(value: unknown, migrations: Readonly<Record<number, ProjectMigration>> = PROJECT_MIGRATIONS, current: number = PROJECT_VERSION): MigrationResult {
+  const from = readProjectVersion(value);
+  if (from > current) throw new JsonFormatError(`このアプリより新しい形式(版 ${from})のプロジェクトです。アプリを新しくしてから開いてください(このアプリは版 ${current} まで)`);
+  let raw = value as Record<string, unknown>;
+  for (let version = from; version < current; version++) {
+    const migrate = migrations[version];
+    if (migrate === undefined) throw new JsonFormatError(`版 ${version} のプロジェクトを、新しい形式に直す方法がありません`);
+    let next: Record<string, unknown>;
+    try {
+      next = migrate(raw);
+    } catch (error) {
+      throw new JsonFormatError(`版 ${version} から ${version + 1} への移行に失敗しました: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    if (readProjectVersion(next) !== version + 1) throw new JsonFormatError(`版 ${version} から ${version + 1} への移行の結果の版が、正しくありません`);
+    raw = next;
+  }
+  return { raw, from, migrated: from !== current };
+}
