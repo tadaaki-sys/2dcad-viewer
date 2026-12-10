@@ -32,7 +32,8 @@ const MAX_LAYERS = 100_000;
 const MAX_BLOCKS = 100_000;
 const MAX_GROUPS = 1_000_000;
 const MAX_LINE_TYPES = 10_000;
-const MAX_REFERENCES = 1_000;
+/** 外部参照の数の上限(Phase 23。ZIP の外部参照の項目の数の上限にも使う) */
+export const MAX_REFERENCES = 1_000;
 
 /**
  * 外部参照の情報(Phase 23)。中身の DXF(DWG なら変換したもの)は、ZIP の entry の項目に入れる。

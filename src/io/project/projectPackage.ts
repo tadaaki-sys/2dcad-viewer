@@ -3,7 +3,7 @@
 // 解凍ソフトで、中身を見られる。ZIP の読み書きは fflate(MIT)。画面には依存しない(ワーカーの中でも動く)。
 import { unzipSync, zipSync } from "fflate";
 import type { Unzipped, Zippable } from "fflate";
-import { REFERENCE_ENTRY_PATTERN } from "../../core/project/projectFormat";
+import { MAX_REFERENCES, REFERENCE_ENTRY_PATTERN } from "../../core/project/projectFormat";
 
 /** 図面などの JSON の項目名 */
 export const PROJECT_ENTRY = "project.json";
@@ -11,6 +11,8 @@ export const PROJECT_ENTRY = "project.json";
 export const SOURCE_ENTRY = "source.dxf";
 /** 1つの項目の、解凍したあとの大きさの上限(壊れた・悪意のあるファイルで、メモリを使い果たさないように) */
 export const MAX_ENTRY_BYTES = 1024 * 1024 * 1024;
+/** 解凍する項目の合計の大きさの上限(外部参照の項目が多いファイルで、メモリを使い果たさないように。Phase 23) */
+export const MAX_TOTAL_BYTES = 2 * 1024 * 1024 * 1024;
 
 /** 読み込みを断る理由 */
 export class ProjectPackageError extends Error {}
@@ -47,11 +49,18 @@ export type UnpackedProject = { projectJson: string; source: Uint8Array | null; 
 export function unpackProject(bytes: Uint8Array): UnpackedProject {
   if (!looksLikeZip(bytes)) throw new ProjectPackageError("プロジェクトファイル(ZIP)ではありません");
   let files: Unzipped;
+  // 解凍する前に(ZIP の目録の値で)、外部参照の項目の数と、解凍したあとの合計の大きさを確かめる
+  let referenceEntries = 0;
+  let totalBytes = 0;
   try {
     files = unzipSync(bytes, {
       filter: (file) => {
-        if (file.name !== PROJECT_ENTRY && file.name !== SOURCE_ENTRY && !REFERENCE_ENTRY_PATTERN.test(file.name)) return false;
+        const isReference = REFERENCE_ENTRY_PATTERN.test(file.name);
+        if (file.name !== PROJECT_ENTRY && file.name !== SOURCE_ENTRY && !isReference) return false;
         if (file.originalSize > MAX_ENTRY_BYTES) throw new ProjectPackageError(`${file.name} が大きすぎます(${Math.round(file.originalSize / 1024 / 1024)}MB)`);
+        if (isReference && ++referenceEntries > MAX_REFERENCES) throw new ProjectPackageError(`外部参照の項目が多すぎます(${MAX_REFERENCES} 個まで)`);
+        totalBytes += file.originalSize;
+        if (totalBytes > MAX_TOTAL_BYTES) throw new ProjectPackageError(`解凍したあとの大きさが大きすぎます(${MAX_TOTAL_BYTES / 1024 / 1024 / 1024}GB まで)`);
         return true;
       },
     });

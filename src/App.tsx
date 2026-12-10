@@ -45,7 +45,7 @@ import type { ReferenceRow } from "./app/document/references";
 import { referenceNameFor, sameReferenceIn } from "./core/reference/referenceRules";
 import { loadReferenceInWorker } from "./utils/referenceLoader";
 import type { CadGroup } from "./types/cad";
-import { createDocument, documentFromCadModel, getBlock, hasEntity } from "./core/model";
+import { createDocument, documentFromCadModel, getBlock, getEntity, hasEntity } from "./core/model";
 import type { CadDocument } from "./core/model";
 import {
   addBasePoint,
@@ -1504,6 +1504,21 @@ export default function App() {
     },
     [layerTableLocked, runLayerEdit],
   );
+  /** 一覧から、置いた外部参照を選ぶ。クリックで選ぶときと同じ決まり(非表示・ロックのレイヤー、非表示・ロックの参照は選ばない) */
+  const handleSelectReference = useCallback(
+    (id: string) => {
+      const document = documentSessionRef.current?.document;
+      const entity = document === undefined ? undefined : getEntity(document, id);
+      if (document === undefined || entity === undefined) return;
+      const layer = document.layers[document.layerIndexByName.get(entity.layer) ?? -1];
+      if (layer === undefined || !layer.visible || layer.locked === true || isLockedXref(entity) || isHiddenXref(entity)) {
+        appendCommandLog([`レイヤー「${entity.layer}」が非表示かロックされているため、選べません`]);
+        return;
+      }
+      handleSelectionChange(new Set([id]));
+    },
+    [appendCommandLog, handleSelectionChange],
+  );
   const handleDetachReference = useCallback((name: string) => layerTableLocked() ?? runLayerEdit((session) => detachReference(session, name)), [layerTableLocked, runLayerEdit]);
 
   // ブロック編集の最中は、ブロック表を変えない(layerTableLocked が断る)
@@ -1983,7 +1998,7 @@ export default function App() {
         .then(({ reference, elapsedMs }) => {
           const current = documentSessionRef.current;
           if (current !== session || blockEditRef.current !== null) {
-            appendCommandLog(["読み込みの間に、図面が変わったため、外部参照は置きませんでした"]);
+            appendCommandLog(["読み込みの間に、別の図面になった(またはブロック編集を始めた)ため、外部参照は置きませんでした"]);
             return;
           }
           const existing = sameReferenceIn(current.document.references, reference.fileName, reference.fingerprint);
@@ -2596,7 +2611,7 @@ export default function App() {
               rows={referenceRowsShown}
               onSetHidden={(id, hidden) => handleSetXrefState(id, { hidden })}
               onSetLocked={(id, locked) => handleSetXrefState(id, { locked })}
-              onSelect={(id) => setSelectedEntityIds(new Set([id]))}
+              onSelect={handleSelectReference}
               onDetach={handleDetachReference}
               onAttach={() => executeRequest({ type: "attachReference" })}
               onClose={() => setShowReferences(false)}

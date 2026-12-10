@@ -92,7 +92,10 @@ function groupChangesWithout(document: CadDocument, removed: ReadonlySet<EntityI
   return changes;
 }
 
-/** 外部参照を外す: 置いた参照をすべて取り除き、定義を外部参照の表から除く(1つの変更)。グループからも抜く */
+/**
+ * 外部参照を外す: 置いた参照をすべて取り除き、定義を外部参照の表から除く(1つの変更)。グループからも抜く。
+ * 外部参照の表示・ロックは問わない(外部参照そのものを外す操作のため)。ロックされたレイヤーに置いた参照があれば、断る(レイヤーのロックの決まり)
+ */
 export function detachReference(session: DocumentSession, name: string): EditOutcome {
   const document = session.document;
   const reference = getReference(document, name);
@@ -102,6 +105,8 @@ export function detachReference(session: DocumentSession, name: string): EditOut
   for (let i = document.entities.length - 1; i >= 0; i--) {
     const entity = document.entities[i];
     if (isXref(entity) && entity.block === reference.block) {
+      const layer = document.layers[document.layerIndexByName.get(entity.layer) ?? -1];
+      if (layer?.locked === true) return fail(`外部参照「${reference.name}」を外せませんでした: レイヤー「${entity.layer}」はロックされています(置いた参照があります)`);
       removes.push({ kind: "remove", entity, index: i });
       removed.add(entity.id);
     }

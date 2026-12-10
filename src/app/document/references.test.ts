@@ -106,6 +106,19 @@ describe("XDETACH and the panel", () => {
     expect(detachReference(session, "none").ok).toBe(false);
   });
 
+  it("a hidden or locked reference can be detached; a placement on a locked layer stops the detach (nothing changes)", () => {
+    const { session } = setup();
+    attach(session, makeReference());
+    const [placed] = xrefs(session);
+    setXrefState(session, [placed.id], { hidden: true, locked: true });
+    setLayerLocked(session, "P", true);
+    expect(detachReference(session, "plan")).toEqual({ ok: false, message: "外部参照「plan」を外せませんでした: レイヤー「P」はロックされています(置いた参照があります)" });
+    expect(xrefs(session)).toHaveLength(1);
+    setLayerLocked(session, "P", false);
+    expect(detachReference(session, "plan").ok).toBe(true);
+    expect(session.document.references).toEqual([]);
+  });
+
   it("hide / lock are one undo step each; a placement on a locked layer is not changed", () => {
     const { session } = setup();
     attach(session, makeReference());

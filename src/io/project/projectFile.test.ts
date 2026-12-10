@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { strToU8, unzipSync, zipSync } from "fflate";
 import { serializeProject } from "../../core/project/projectFormat";
 import { PROJECT_MIGRATIONS } from "../../core/project/projectMigration";
+import { MAX_REFERENCES } from "../../core/project/projectFormat";
 import { createDocument } from "../../core/model/document";
 import { smallDxf } from "../../regression/fixtures";
 import type { CadEntity, CadInsert, CadXrefState } from "../../types/cad";
@@ -231,5 +232,13 @@ describe("external references in a project file (Phase 23a)", () => {
     const read = readProjectFile(old);
     expect(read.migratedFrom).toBe(1);
     expect(read.content.document.references).toEqual([]);
+  });
+});
+
+describe("limits when unpacking references (Phase 23a)", () => {
+  it("more reference entries than references allowed is refused before unpacking", () => {
+    const files: Record<string, Uint8Array> = { [PROJECT_ENTRY]: strToU8("{}") };
+    for (let i = 1; i <= MAX_REFERENCES + 1; i++) files[`references/${i}.dxf`] = new Uint8Array([1]);
+    expect(() => unpackProject(zipSync(files))).toThrow("外部参照の項目が多すぎます");
   });
 });
