@@ -2,6 +2,7 @@
 import type { ProjectContent } from "../core/project/projectFormat";
 import type { DxfExportVersion } from "../io/dxf/export/dxfTemplate";
 import type { DxfExportMode } from "../io/dxf/export/exportDxf";
+import type { XrefExportChoices } from "../io/dxf/export/dxfXrefs";
 import type { DxfExportWorkerRequest, DxfExportWorkerResponse } from "../io/dxf/export/dxfExportWorkerProtocol";
 
 export type ExportedDxf = Extract<DxfExportWorkerResponse, { type: "exported" }>;
@@ -43,11 +44,11 @@ function getWorker(): Worker {
  * DXF のバイト列を作る(書いた DXF を読み直して確かめたもの)。作れなければ、理由の付いた Error。
  * 図面(content)と元の DXF(sourceBytes)は、ワーカーへコピーして渡す(画面の側の図面は、そのまま使える)
  */
-export function exportDxfInWorker(content: ProjectContent, sourceBytes: Uint8Array | null, version: DxfExportVersion, expectedMode?: DxfExportMode): Promise<ExportedDxf> {
+export function exportDxfInWorker(content: ProjectContent, sourceBytes: Uint8Array | null, version: DxfExportVersion, expectedMode?: DxfExportMode, xrefModes?: XrefExportChoices): Promise<ExportedDxf> {
   return new Promise((resolve, reject) => {
     const id = nextId++;
     pending.set(id, { resolve, reject });
-    const request: DxfExportWorkerRequest = { type: "export", id, content, sourceBytes, version, expectedMode };
+    const request: DxfExportWorkerRequest = { type: "export", id, content, sourceBytes, version, expectedMode, xrefModes };
     try {
       getWorker().postMessage(request);
     } catch (error) {

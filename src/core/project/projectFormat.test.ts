@@ -65,7 +65,8 @@ describe("writing and reading back", () => {
   it("has the mark, the version, and empty places for what later phases add", () => {
     const json = projectToJson(richContent());
     expect(json).toMatchObject({ format: PROJECT_FORMAT, projectVersion: PROJECT_VERSION, layouts: [], references: [], projectInformation: {}, revisions: [], comments: [], parametric: {} });
-    expect(PROJECT_VERSION).toBe(1);
+    // 版 2(Phase 23): 外部参照の欄に、外部参照の情報を書く(外部参照の無い図面では、空)
+    expect(PROJECT_VERSION).toBe(2);
   });
 
   it("a drawing that was not imported has no source; missing styles read as the default styles", () => {
@@ -114,7 +115,7 @@ describe("nested blocks have a depth limit", () => {
 describe("refusing a broken file (says where and why)", () => {
   const cases: Array<[string, (json: Record<string, any>) => void, string]> = [
     ["another kind of file", (json) => (json.format = "x"), "プロジェクトファイルではありません"],
-    ["another version", (json) => (json.projectVersion = 2), "版"],
+    ["another version", (json) => (json.projectVersion = 3), "版"],
     ["another unit", (json) => (json.model.units = "inch"), "mm"],
     ["no layers", (json) => (json.model.layers = []), "レイヤーがありません"],
     ["a duplicated layer", (json) => json.model.layers.push(json.model.layers[0]), "重なります"],

@@ -1,7 +1,9 @@
 // プロジェクトファイル(Phase 21)の入れ物: ZIP。中に project.json(図面など)と、source.dxf(取り込んだ元の DXF。DXF・DWG から開いた図面だけ)を入れる。
+// 外部参照(Phase 23)の中身の DXF は、references/<番号>.dxf に入れる。
 // 解凍ソフトで、中身を見られる。ZIP の読み書きは fflate(MIT)。画面には依存しない(ワーカーの中でも動く)。
 import { unzipSync, zipSync } from "fflate";
 import type { Unzipped, Zippable } from "fflate";
+import { REFERENCE_ENTRY_PATTERN } from "../../core/project/projectFormat";
 
 /** 図面などの JSON の項目名 */
 export const PROJECT_ENTRY = "project.json";
@@ -27,15 +29,19 @@ export const ZIP_LEVEL = 1;
 /**
  * ZIP にまとめる。project.json を先に入れる。日時は固定する(同じ内容なら、同じバイト列になる。保存の確かめと、テストのため)。
  */
-export function packProject(projectJson: string, source: Uint8Array | null): Uint8Array {
+export function packProject(projectJson: string, source: Uint8Array | null, references: ReadonlyArray<{ entry: string; bytes: Uint8Array }> = []): Uint8Array {
   const mtime = new Date(1980, 0, 1);
   const files: Zippable = { [PROJECT_ENTRY]: [new TextEncoder().encode(projectJson), { level: ZIP_LEVEL, mtime }] };
   if (source !== null) files[SOURCE_ENTRY] = [source, { level: ZIP_LEVEL, mtime }];
+  for (const { entry, bytes } of references) {
+    if (!REFERENCE_ENTRY_PATTERN.test(entry) || files[entry] !== undefined) throw new ProjectPackageError(`外部参照の項目名が正しくありません: ${entry}`);
+    files[entry] = [bytes, { level: ZIP_LEVEL, mtime }];
+  }
   return zipSync(files);
 }
 
-/** 解いた ZIP の中身 */
-export type UnpackedProject = { projectJson: string; source: Uint8Array | null };
+/** 解いた ZIP の中身。references = 外部参照の中身の DXF(項目名 → バイト列) */
+export type UnpackedProject = { projectJson: string; source: Uint8Array | null; references: ReadonlyMap<string, Uint8Array> };
 
 /** ZIP を解く。project.json が無い・大きすぎる・壊れていれば、ProjectPackageError。知らない項目は読まない */
 export function unpackProject(bytes: Uint8Array): UnpackedProject {
@@ -44,7 +50,7 @@ export function unpackProject(bytes: Uint8Array): UnpackedProject {
   try {
     files = unzipSync(bytes, {
       filter: (file) => {
-        if (file.name !== PROJECT_ENTRY && file.name !== SOURCE_ENTRY) return false;
+        if (file.name !== PROJECT_ENTRY && file.name !== SOURCE_ENTRY && !REFERENCE_ENTRY_PATTERN.test(file.name)) return false;
         if (file.originalSize > MAX_ENTRY_BYTES) throw new ProjectPackageError(`${file.name} が大きすぎます(${Math.round(file.originalSize / 1024 / 1024)}MB)`);
         return true;
       },
@@ -61,5 +67,7 @@ export function unpackProject(bytes: Uint8Array): UnpackedProject {
   } catch {
     throw new ProjectPackageError(`${PROJECT_ENTRY} が UTF-8 の文字ではありません`);
   }
-  return { projectJson, source: files[SOURCE_ENTRY] ?? null };
+  const references = new Map<string, Uint8Array>();
+  for (const name of Object.keys(files)) if (REFERENCE_ENTRY_PATTERN.test(name)) references.set(name, files[name]);
+  return { projectJson, source: files[SOURCE_ENTRY] ?? null, references };
 }

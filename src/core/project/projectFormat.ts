@@ -2,7 +2,8 @@
 //
 // プロジェクトファイル = 1つの図面。中身は、図面(モデル: 図形・レイヤー・線種・ブロック・グループなど)、文字・寸法のスタイル、
 // 取り込んだ元の DXF の情報(DXF・DWG から開いた図面だけ。DXF そのものは、ZIP の別の項目に入れる)。
-// まだ機能の無い項目(レイアウト・参照・図面情報・改訂・コメント・パラメータ)は、空の欄として場所だけを用意する(後の Phase で、形式を変えずに足す)。
+// まだ機能の無い項目(レイアウト・図面情報・改訂・コメント・パラメータ)は、空の欄として場所だけを用意する(後の Phase で、形式を変えずに足す)。
+// 外部参照(Phase 23。版 2): 情報を references に書き、中身の DXF は ZIP の references/<番号>.dxf に入れる。開くときに、中身を読み直す。
 //
 // 読み込みは、外から来たデータとして、項目ごとに型・範囲・つながり(レイヤー・ブロック・グループの図形)を確かめる。知らない項目は捨てる。
 import { createDocument } from "../model/document";
@@ -15,12 +16,13 @@ import { normalizeTextStyleTable } from "../text/textStyle";
 import type { TextStyleTable } from "../text/textStyle";
 import { normalizeDimensionStyleTable } from "../dimension/dimensionStyle";
 import type { DimensionStyleTable } from "../dimension/dimensionStyle";
-import type { CadBlock, CadBlockPoint, CadEntity, CadGroup, CadLayer, CadLineType, CadModelStats, CadPointStyle } from "../../types/cad";
+import { validateReferenceName } from "../reference/referenceRules";
+import type { CadBlock, CadBlockPoint, CadEntity, CadGroup, CadLayer, CadLineType, CadModelStats, CadPointStyle, CadReference } from "../../types/cad";
 
 /** プロジェクトファイルの印(project.json の format) */
 export const PROJECT_FORMAT = "2dcad-project";
 /** いまの形式の版(project.json の projectVersion)。形を変えるときは上げて、移行(projectMigration.ts)を足す */
-export const PROJECT_VERSION = 1;
+export const PROJECT_VERSION = 2;
 /** プロジェクトファイルの拡張子 */
 export const PROJECT_FILE_EXTENSION = ".cadproj";
 
@@ -30,6 +32,45 @@ const MAX_LAYERS = 100_000;
 const MAX_BLOCKS = 100_000;
 const MAX_GROUPS = 1_000_000;
 const MAX_LINE_TYPES = 10_000;
+const MAX_REFERENCES = 1_000;
+
+/**
+ * 外部参照の情報(Phase 23)。中身の DXF(DWG なら変換したもの)は、ZIP の entry の項目に入れる。
+ * fingerprint = 保存したときの中身の印(開くときに読み直した中身の印と比べる)
+ */
+export type ProjectReferenceInfo = { name: string; fileName: string; fromDwg: boolean; byteLength: number; fingerprint: string; entry: string };
+
+/** 外部参照の情報から、定義(中身を読み直したもの)を得る。読めなければ例外(JsonFormatError など) */
+export type ReferenceLoader = (info: ProjectReferenceInfo) => CadReference;
+
+/** 外部参照の中身の DXF の、ZIP の項目名(1 から数える) */
+export function referenceEntryName(index: number): string {
+  return `references/${index + 1}.dxf`;
+}
+
+/** 外部参照の中身の DXF の項目名の形 */
+export const REFERENCE_ENTRY_PATTERN = /^references\/[1-9][0-9]{0,5}\.dxf$/;
+
+/** 図面の外部参照の情報(ZIP の項目名は、表の順に references/1.dxf, references/2.dxf …) */
+export function projectReferenceInfos(document: CadDocument): ProjectReferenceInfo[] {
+  return document.references.map((reference, i) => ({
+    name: reference.name,
+    fileName: reference.fileName,
+    fromDwg: reference.fromDwg,
+    byteLength: reference.bytes.byteLength,
+    fingerprint: reference.fingerprint,
+    entry: referenceEntryName(i),
+  }));
+}
+
+/** 図面の外部参照の情報を、名前で引いて、図面の定義をそのまま返す読み方(保存の形にそろえるとき。中身は読み直さない) */
+export function referencesOf(document: CadDocument): ReferenceLoader {
+  return (info) => {
+    const found = document.references.find((reference) => reference.name === info.name);
+    if (found === undefined) throw new JsonFormatError(`外部参照「${info.name}」がありません`);
+    return found;
+  };
+}
 
 /** プロジェクトが持つスタイル(保存したときの文字・寸法のスタイルの一覧。開いたら、このスタイルを使う) */
 export type ProjectStyles = { text: TextStyleTable; dimension: DimensionStyleTable };
@@ -95,9 +136,9 @@ export function projectToJson(content: ProjectContent): Record<string, unknown> 
     },
     styles: { text: content.styles.text, dimension: content.styles.dimension },
     source: content.source === null ? null : { fileName: content.source.fileName, byteLength: content.source.byteLength, fingerprint: content.source.fingerprint, fromDwg: content.source.fromDwg },
+    references: projectReferenceInfos(document),
     // 後の Phase で使う欄(いまは空)
     layouts: [],
-    references: [],
     projectInformation: {},
     revisions: [],
     comments: [],
@@ -217,7 +258,8 @@ function readBlocks(value: unknown, path: string, layerNames: ReadonlySet<string
     const raws = asArray(entry.raw.entities, `${at}.entities`, MAX_PROJECT_ENTITIES);
     const ids = new Set<string>();
     const entities: CadEntity[] = raws.map((item, i) => {
-      const entity = entityFromProjectJson(item, `${at}.entities[${i}]`, (inner) => (heads.has(inner.toUpperCase()) ? build(inner.toUpperCase(), depth + 1) : undefined));
+      // ブロックの中に、外部参照は置けない(external なら、引かない)
+      const entity = entityFromProjectJson(item, `${at}.entities[${i}]`, (inner, external) => (!external && heads.has(inner.toUpperCase()) ? build(inner.toUpperCase(), depth + 1) : undefined));
       if (ids.has(entity.id)) fail(`${at}.entities[${i}].id`, `図形の ID「${entity.id}」が重なります`);
       ids.add(entity.id);
       if (!layerNames.has(entity.layer)) fail(`${at}.entities[${i}].layer`, `レイヤー「${entity.layer}」がありません`);
@@ -255,6 +297,28 @@ function readGroups(value: unknown, path: string, ids: ReadonlySet<string>): Cad
   });
 }
 
+/** 外部参照の情報を読む(名前は、ほかの外部参照・ブロックと重ならない。項目名は重ならない) */
+function readReferenceInfos(value: unknown, path: string, blocks: readonly CadBlock[]): ProjectReferenceInfo[] {
+  const items = asArray(value ?? [], path, MAX_REFERENCES);
+  const taken: Array<{ name: string }> = [...blocks];
+  const entries = new Set<string>();
+  return items.map((item, i) => {
+    const at = `${path}[${i}]`;
+    const raw = asObject(item, at);
+    const name = validateReferenceName(asString(raw.name, `${at}.name`, 255), taken);
+    if (!name.ok) fail(`${at}.name`, name.error);
+    taken.push({ name: name.value });
+    if (typeof raw.fromDwg !== "boolean") fail(`${at}.fromDwg`, "true か false ではありません");
+    const byteLength = asNumber(raw.byteLength, `${at}.byteLength`, 0, 1e12);
+    if (!Number.isInteger(byteLength)) fail(`${at}.byteLength`, "整数ではありません");
+    const entry = asString(raw.entry, `${at}.entry`, 100);
+    if (!REFERENCE_ENTRY_PATTERN.test(entry)) fail(`${at}.entry`, "項目名が正しくありません");
+    if (entries.has(entry)) fail(`${at}.entry`, `項目「${entry}」が重なります`);
+    entries.add(entry);
+    return { name: name.value, fileName: asString(raw.fileName, `${at}.fileName`, 1000), fromDwg: raw.fromDwg, byteLength, fingerprint: asString(raw.fingerprint, `${at}.fingerprint`, 200), entry };
+  });
+}
+
 function readSource(value: unknown, path: string): ProjectSourceInfo | null {
   if (value === null || value === undefined) return null;
   const raw = asObject(value, path);
@@ -267,8 +331,9 @@ function readSource(value: unknown, path: string): ProjectSourceInfo | null {
 /**
  * project.json(いまの版に移行済みのオブジェクト)を確かめて、プロジェクトの中身にする。正しくなければ JsonFormatError。
  * 版・印の確かめと、古い版からの移行は、projectMigration.ts(この関数の前に行う)。
+ * loadReference = 外部参照の情報から、定義を得る(外部参照があるのに無ければ、断る)
  */
-export function parseProject(value: unknown): ProjectContent {
+export function parseProject(value: unknown, loadReference?: ReferenceLoader): ProjectContent {
   const raw = asObject(value, "project");
   if (raw.format !== PROJECT_FORMAT) fail("project.format", "プロジェクトファイルではありません");
   if (raw.projectVersion !== PROJECT_VERSION) fail("project.projectVersion", `版が ${PROJECT_VERSION} ではありません`);
@@ -290,10 +355,18 @@ export function parseProject(value: unknown): ProjectContent {
   const importStats = readImportStats(model.importStats, "project.model.importStats");
   const blocks = readBlocks(model.blocks, "project.model.blocks", layerNames);
   const blockByKey = new Map(blocks.map((block) => [block.name.toUpperCase(), block]));
+  // 外部参照(Phase 23): 情報を読み、中身は loadReference から得る
+  const references = readReferenceInfos(raw.references, "project.references", blocks).map((info, i): CadReference => {
+    if (loadReference === undefined) fail(`project.references[${i}]`, `外部参照「${info.name}」の中身がありません`);
+    const reference = loadReference(info);
+    if (reference.name !== info.name || reference.block.name !== info.name) fail(`project.references[${i}]`, `外部参照「${info.name}」の中身の名前が違います`);
+    return reference;
+  });
+  const referenceByKey = new Map(references.map((reference) => [reference.name.toUpperCase(), reference.block]));
   const ids = new Set<string>();
   const entities = asArray(model.entities, "project.model.entities", MAX_PROJECT_ENTITIES).map((item, i) => {
     const at = `project.model.entities[${i}]`;
-    const entity = entityFromProjectJson(item, at, (name) => blockByKey.get(name.toUpperCase()));
+    const entity = entityFromProjectJson(item, at, (name, external) => (external ? referenceByKey : blockByKey).get(name.toUpperCase()));
     if (ids.has(entity.id)) fail(`${at}.id`, `図形の ID「${entity.id}」が重なります`);
     ids.add(entity.id);
     if (!layerNames.has(entity.layer)) fail(`${at}.layer`, `レイヤー「${entity.layer}」がありません`);
@@ -309,7 +382,7 @@ export function parseProject(value: unknown): ProjectContent {
   const styles = asObject(raw.styles ?? {}, "project.styles");
   let document: CadDocument;
   try {
-    document = createDocument({ layers, entities, lineTypes, ltScale, groups, blocks, pointStyle, importStats });
+    document = createDocument({ layers, entities, lineTypes, ltScale, groups, blocks, references, pointStyle, importStats });
   } catch (error) {
     fail("project.model", error instanceof Error ? error.message : String(error));
   }

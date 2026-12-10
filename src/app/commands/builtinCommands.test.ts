@@ -23,7 +23,9 @@ describe("built-in commands", () => {
       "COPYCLIP", "COPYBASE", "CUTCLIP", "PASTECLIP", "PASTEORIG", "PASTEBLOCK",
       "ATTDEF",
       "ATTEDIT",
-      "ATTEXT", "TOFRONT", "TOBACK", "OSNAP", "SNAP", "GRID", "ORTHO", "POLAR", "OTRACK", "ID"]);
+      "ATTEXT",
+      "XATTACH", "XREFPLACE", "XREF", "XDETACH",
+      "TOFRONT", "TOBACK", "OSNAP", "SNAP", "GRID", "ORTHO", "POLAR", "OTRACK", "ID"]);
     expect(BUILTIN_COMMANDS.every((d) => d.description.length > 0)).toBe(true);
   });
 

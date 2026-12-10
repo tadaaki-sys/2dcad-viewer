@@ -6,7 +6,7 @@
 import type { CadDocument } from "../model/document";
 import { getEntity, indexOfEntity } from "../model/document";
 import type { EntityId } from "../model/ids";
-import type { CadBlock, CadEntity, CadGroup, CadLayer } from "../../types/cad";
+import type { CadBlock, CadEntity, CadGroup, CadLayer, CadReference } from "../../types/cad";
 
 /**
  * 図形の変更1つ。位置(index)は、「その変更を適用する直前の、描画順の配列」での位置。
@@ -51,7 +51,13 @@ export type LayerChange =
   /** index の位置の定義(block。同じオブジェクト)を削除する */
   | { kind: "blockRemove"; block: CadBlock; index: number }
   /** index の位置の定義(before。同じオブジェクト)を、after に置き換える(定義の直し・名前の変更。参照の向け直しは、同じ変更の中の図形の置き換えで行う) */
-  | { kind: "blockReplace"; before: CadBlock; after: CadBlock; index: number };
+  | { kind: "blockReplace"; before: CadBlock; after: CadBlock; index: number }
+  /** 外部参照の定義を、外部参照の表の index の位置に足す(Phase 23) */
+  | { kind: "referenceAdd"; reference: CadReference; index: number }
+  /** index の位置の外部参照の定義(reference。同じオブジェクト)を削除する */
+  | { kind: "referenceRemove"; reference: CadReference; index: number }
+  /** index の位置の外部参照の定義(before。同じオブジェクト)を、after に置き換える(読み直し。置いた参照の向け直しは、同じ変更の中の図形の置き換えで行う) */
+  | { kind: "referenceReplace"; before: CadReference; after: CadReference; index: number };
 
 export type Change = EntityChange | LayerChange;
 
@@ -108,6 +114,15 @@ export function invertChangeSet(changeSet: ChangeSet): ChangeSet {
         break;
       case "blockReplace":
         inverted.push({ kind: "blockReplace", before: change.after, after: change.before, index: change.index });
+        break;
+      case "referenceAdd":
+        inverted.push({ kind: "referenceRemove", reference: change.reference, index: change.index });
+        break;
+      case "referenceRemove":
+        inverted.push({ kind: "referenceAdd", reference: change.reference, index: change.index });
+        break;
+      case "referenceReplace":
+        inverted.push({ kind: "referenceReplace", before: change.after, after: change.before, index: change.index });
         break;
     }
   }

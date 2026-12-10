@@ -14,6 +14,8 @@ type PropertyPanelProps = {
   entities: CadEntity[];
   /** 編集の入口(Phase 18)。渡さなければ、表示専用。editable は、選択のうち、編集できる図形 */
   editor?: Omit<PropertyEditorProps, "entities"> & { editable: readonly CadEntity[] };
+  /** 外部参照(Phase 23)の名前から、参照したファイルの名前を引く(置いた外部参照の表示に使う) */
+  referenceFileOf?: (name: string) => string | undefined;
 };
 
 type Row = { label: string; value: string };
@@ -38,7 +40,7 @@ function entityLength(entity: CadEntity): number {
   return polylineLength(entity.vertices, entity.closed);
 }
 
-function buildSingleEntityRows(entity: CadEntity): Row[] {
+function buildSingleEntityRows(entity: CadEntity, referenceFileOf?: (name: string) => string | undefined): Row[] {
   const rows: Row[] = [
     { label: "Entity Type", value: entity.type },
     { label: "Layer", value: entity.layer },
@@ -118,9 +120,16 @@ function buildSingleEntityRows(entity: CadEntity): Row[] {
       { label: "Length", value: formatMm(entityLength(entity)) },
     );
   } else if (entity.type === "INSERT") {
-    // ブロックの参照(Phase 20)
+    // ブロックの参照(Phase 20)。外部参照(Phase 23)は、外部参照の名前・ファイル・表示・ロック
+    const file = entity.xref === undefined ? undefined : referenceFileOf?.(entity.block.name);
     rows.push(
-      { label: "Block Name", value: entity.block.name },
+      ...(entity.xref === undefined
+        ? [{ label: "Block Name", value: entity.block.name }]
+        : [
+            { label: "External Reference", value: entity.block.name },
+            ...(file === undefined ? [] : [{ label: "Reference File", value: file }]),
+            { label: "Xref State", value: `${entity.xref.hidden ? "Hidden" : "Visible"}${entity.xref.locked ? ", Locked" : ""}` },
+          ]),
       { label: "Insertion Point X/Y", value: `${formatMm(entity.position.x)}, ${formatMm(entity.position.y)}` },
       { label: "Rotation", value: `${radiansToDegrees(entity.rotation).toFixed(1)}°` },
       { label: "Scale", value: String(entity.scale) },
@@ -172,12 +181,12 @@ function Rows({ rows }: { rows: Row[] }) {
   );
 }
 
-export function PropertyPanel({ entities, editor }: PropertyPanelProps) {
+export function PropertyPanel({ entities, editor, referenceFileOf }: PropertyPanelProps) {
   return (
     <div className="property-panel">
       <div className="property-panel__title">Properties</div>
       {entities.length === 0 && <div className="property-panel__empty">選択なし</div>}
-      {entities.length === 1 && <Rows rows={buildSingleEntityRows(entities[0])} />}
+      {entities.length === 1 && <Rows rows={buildSingleEntityRows(entities[0], referenceFileOf)} />}
       {entities.length > 1 && (
         <>
           <div className="property-panel__summary-count">{entities.length} entities selected</div>

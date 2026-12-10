@@ -16,7 +16,7 @@ import { useRecentFiles } from "./hooks/useRecentFiles";
 import { validateDxfFile } from "./io/dxf/validateDxfFile";
 import { isDwgFileName } from "./io/dxf/dwgFormat";
 import type { DxfLoadingStage, DxfWorkerRequest, DxfWorkerResponse } from "./io/dxf/dxfWorkerProtocol";
-import type { CadEntity, CadLayer, CadLineType, CadModel, DocumentInfo, Measurement, Point2D } from "./types/cad";
+import type { CadEntity, CadLayer, CadLineType, CadModel, CadReference, DocumentInfo, Measurement, Point2D } from "./types/cad";
 import { buildLineTypeTable, createDashFactory } from "./core/style/lineTypes";
 import { LayerManagerPanel } from "./components/LayerManagerPanel";
 import { createLayer, deleteLayer, editLayer, moveToLayer, renameLayer, setLineTypeScale } from "./app/document/layering";
@@ -39,6 +39,11 @@ import { expandSelectionChange } from "./core/group/groups";
 import type { SelectionChangeMode } from "./core/group/groups";
 import { setLayerLocked } from "./app/document/layering";
 import { GroupPanel } from "./components/GroupPanel";
+import { ReferencePanel } from "./components/ReferencePanel";
+import { attachReference, detachReference, referenceRows, setXrefState } from "./app/document/references";
+import type { ReferenceRow } from "./app/document/references";
+import { referenceNameFor, sameReferenceIn } from "./core/reference/referenceRules";
+import { loadReferenceInWorker } from "./utils/referenceLoader";
 import type { CadGroup } from "./types/cad";
 import { createDocument, documentFromCadModel, getBlock, hasEntity } from "./core/model";
 import type { CadDocument } from "./core/model";
@@ -55,11 +60,13 @@ import {
   renameBasePoint,
   renameBlock,
   setBlockCategory,
+  takenBlockNames,
 } from "./app/document/blocks";
 import { insertLibraryBlock } from "./app/document/blockLibraryImport";
 import { copyToClipboard, pasteClipboard } from "./app/document/clipboard";
 import type { Clipboard } from "./app/document/clipboard";
 import { entryFromDocument, findEntry, parseLibraryFile, serializeLibraryFile } from "./core/block/blockLibrary";
+import { isHiddenXref, isLockedXref } from "./core/block/blockGeometry";
 import type { LibraryEntry } from "./core/block/blockLibrary";
 import { BlockLibraryPanel } from "./components/BlockLibraryPanel";
 import { useBlockLibrary } from "./hooks/useBlockLibrary";
@@ -132,6 +139,8 @@ import { dxfVersionOf, precheckDxfExport } from "./io/dxf/export/dxfExportPreche
 import type { DxfExportPrecheck } from "./io/dxf/export/dxfExportPrecheck";
 import type { DxfExportVersion } from "./io/dxf/export/dxfTemplate";
 import { exportDxfInWorker } from "./utils/dxfExporter";
+import { xrefExportWarnings } from "./io/dxf/export/dxfXrefs";
+import type { XrefExportChoices } from "./io/dxf/export/dxfXrefs";
 import type { DxfSource, SourceSummary } from "./io/dxf/source";
 import "./App.css";
 
@@ -231,6 +240,8 @@ export default function App() {
   const [groups, setGroups] = useState<readonly CadGroup[]>([]);
   // ブロックの一覧のパネル(BLOCKS)と、画面が読むブロック表(ドキュメントから写す。Phase 20)
   const [showBlocks, setShowBlocks] = useState(false);
+  // 外部参照の一覧のパネル(Phase 23)
+  const [showReferences, setShowReferences] = useState(false);
   // ブロックの参照の数を数える図面(元の図面。ブロック編集の間も、元の図面のまま)
   const [blockTableDocument, setBlockTableDocument] = useState<CadDocument | null>(null);
   // ブロック編集(BEDIT)。編集の間は、定義の中身だけの別のドキュメント(edit)を、いまの図面として扱い、元の図面(main)と、その編集可否の判断を預かる
@@ -294,6 +305,12 @@ export default function App() {
   const [rightCollapsed, setRightCollapsed] = useState(false);
 
   const openFileInputRef = useRef<HTMLInputElement>(null);
+  // 外部参照(Phase 23): 読み込んで、まだ置いていない外部参照。読み込み中か。読み込みを始める関数(依頼の実行より後で作る)
+  const loadReferenceFileRef = useRef<((file: File) => void) | null>(null);
+  const pendingReferenceRef = useRef<CadReference | null>(null);
+  const referenceLoadingRef = useRef(false);
+  // 読み込みが終わってから、置く位置を聞くコマンドを始めるため(applyCommandResult は、依頼の実行より後で作る)
+  const applyCommandResultRef = useRef<((result: SessionResult<AppRequest>, echo?: string) => void) | null>(null);
 
   const isDocumentOpen = fileInfo !== null;
 
@@ -376,7 +393,12 @@ export default function App() {
   const sourceFileHandleRef = useRef<FileSystemFileHandle | null>(null);
   const exportingRef = useRef(false);
   // DXF の書き出しの画面(DXFOUT。Phase 22)。開いたときの図面の状態で、注意を決める
-  const [dxfExport, setDxfExport] = useState<{ initialVersion: DxfExportVersion; precheck: (version: DxfExportVersion) => DxfExportPrecheck } | null>(null);
+  const [dxfExport, setDxfExport] = useState<{
+    initialVersion: DxfExportVersion;
+    precheck: (version: DxfExportVersion) => DxfExportPrecheck;
+    references: ReadonlyArray<{ name: string; fileName: string; fromDwg: boolean }>;
+    xrefWarnings: (choices: XrefExportChoices) => string[];
+  } | null>(null);
   // 自動バックアップからの復元のダイアログ(startup = 起動時に尋ねる、list = RECOVER)
   const [recovery, setRecovery] = useState<{ mode: "startup" | "list"; sessions: RecoverableSession[] } | null>(null);
   /** バックアップする図面の、いまの状態。ブロック編集の間は、元の図面(編集中の定義の中身は、まだ図面に入っていない) */
@@ -436,6 +458,7 @@ export default function App() {
         },
         getLibrary: () => libraryEntriesRef.current,
         getClipboard: () => clipboardRef.current,
+        getPendingReference: () => pendingReferenceRef.current,
       }),
       allocateEntityId: () => {
         const session = documentSessionRef.current;
@@ -691,6 +714,8 @@ export default function App() {
           lines.push("バックアップから復元しました。保存するには、名前を付けて保存してください(Ctrl+Shift+S)");
         }
         if (message.mappingIssue !== null) lines.push(`${message.mappingIssue}。取り込んだ図形は、編集できません(新しく描いた図形は、編集できます)`);
+        if (document.references.length > 0) lines.push(`外部参照 ${document.references.length} 個(${document.references.map((reference) => reference.name).join("・")})を読み込みました`);
+        lines.push(...message.notes);
         if (message.migratedFrom !== null) {
           lines.push(`古い版(${message.migratedFrom})のプロジェクトを、いまの版に直して開きました。上書き保存すると、いまの版で保存されます`);
           if (message.originalBytes !== null) {
@@ -759,6 +784,8 @@ export default function App() {
     setShowGroups(false);
     setGroups([]);
     setShowBlocks(false);
+    setShowReferences(false);
+    pendingReferenceRef.current = null;
     setShowAttributeExport(false);
     setBlockTableDocument(null);
     blockEditRef.current?.unsubscribe();
@@ -845,8 +872,10 @@ export default function App() {
     const selectable = (id: string): boolean => {
       const index = document.indexById.get(id);
       if (index === undefined) return false;
-      const layer = document.layers[document.layerIndexByName.get(document.entities[index].layer) ?? -1];
-      return layer !== undefined && layer.visible && layer.locked !== true;
+      const entity = document.entities[index];
+      const layer = document.layers[document.layerIndexByName.get(entity.layer) ?? -1];
+      // ロック・非表示の外部参照(Phase 23)も、選ばない
+      return layer !== undefined && layer.visible && layer.locked !== true && !isLockedXref(entity) && !isHiddenXref(entity);
     };
     setSelectedEntityIds((previous) => expandSelectionChange(document.groups, previous, entityIds, selectable, mode));
   }, []);
@@ -1039,6 +1068,8 @@ export default function App() {
           unsupportedCount: content.document.importStats?.unsupportedEntityCount ?? 0,
           version,
         }),
+      references: content.document.references.map(({ name, fileName, fromDwg }) => ({ name, fileName, fromDwg })),
+      xrefWarnings: (choices) => xrefExportWarnings(content.document, choices),
     });
   }, [backupSnapshot]);
 
@@ -1047,7 +1078,7 @@ export default function App() {
    * ファイルに書いてから、もう一度読み直して確かめる。書き出しの途中で編集しても、書き出しを始めたときの図面を書く
    */
   const runDxfExport = useCallback(
-    async (version: DxfExportVersion, expectedMode: DxfExportPrecheck["mode"]) => {
+    async (version: DxfExportVersion, expectedMode: DxfExportPrecheck["mode"], xrefModes: XrefExportChoices) => {
       setDxfExport(null);
       const log = (line: string) => setCommandLog((prev) => [...prev, line].slice(-COMMAND_LOG_LIMIT));
       const snapshot = backupSnapshot();
@@ -1088,7 +1119,7 @@ export default function App() {
         }
         const name = handle?.name ?? suggestedName;
         log(`DXF を書き出しています: ${name}`);
-        const exported = await exportDxfInWorker(snapshot.content, snapshot.sourceBytes, version, expectedMode);
+        const exported = await exportDxfInWorker(snapshot.content, snapshot.sourceBytes, version, expectedMode, xrefModes);
         if (handle !== null) await writeVerified(handle, exported.bytes);
         else downloadBytes(name, exported.bytes, "application/dxf");
         const c = exported.counts;
@@ -1307,8 +1338,10 @@ export default function App() {
     const ids = group.ids.filter((id) => {
       const index = document.indexById.get(id);
       if (index === undefined) return false;
-      const layer = document.layers[document.layerIndexByName.get(document.entities[index].layer) ?? -1];
-      return layer !== undefined && layer.visible && layer.locked !== true;
+      const entity = document.entities[index];
+      const layer = document.layers[document.layerIndexByName.get(entity.layer) ?? -1];
+      // ロック・非表示の外部参照(Phase 23)も、選ばない
+      return layer !== undefined && layer.visible && layer.locked !== true && !isLockedXref(entity) && !isHiddenXref(entity);
     });
     setSelectedEntityIds(new Set(ids));
   }, []);
@@ -1362,6 +1395,7 @@ export default function App() {
       setEditabilityState(editabilityRef.current);
       setBlockEditName(name);
       setShowBlocks(false);
+      setShowReferences(false);
       showSessionDocument(edit);
     },
     [handleDocumentChange, showSessionDocument, commandSession],
@@ -1450,6 +1484,28 @@ export default function App() {
       return { block, references: entry?.references ?? 0, usedIn: entry?.usedIn ?? [] };
     });
   }, [showBlocks, blockTableDocument]);
+  // 外部参照の一覧のパネル(Phase 23)。ブロック編集の最中は、開かない(元の図面の表のため)
+  const referenceRowsShown = useMemo((): ReferenceRow[] => (showReferences && blockTableDocument !== null ? referenceRows(blockTableDocument) : []), [showReferences, blockTableDocument]);
+  /** 置いた外部参照の表示・ロックを変える。非表示・ロックにしたら、選択から外す(選べない決まりを、選んであった参照にも当てる) */
+  const handleSetXrefState = useCallback(
+    (id: string, change: { hidden?: boolean; locked?: boolean }) => {
+      const locked = layerTableLocked();
+      if (locked !== null) return locked;
+      const outcome = runLayerEdit((session) => setXrefState(session, [id], change));
+      if (outcome.ok && (change.hidden === true || change.locked === true)) {
+        setSelectedEntityIds((previous) => {
+          if (!previous.has(id)) return previous;
+          const next = new Set(previous);
+          next.delete(id);
+          return next;
+        });
+      }
+      return outcome;
+    },
+    [layerTableLocked, runLayerEdit],
+  );
+  const handleDetachReference = useCallback((name: string) => layerTableLocked() ?? runLayerEdit((session) => detachReference(session, name)), [layerTableLocked, runLayerEdit]);
+
   // ブロック編集の最中は、ブロック表を変えない(layerTableLocked が断る)
   const handleRenameBlock = useCallback((from: string, to: string) => layerTableLocked() ?? runLayerEdit((session) => renameBlock(session, from, to)), [layerTableLocked, runLayerEdit]);
   const handleSetBlockCategory = useCallback((name: string, category: string) => layerTableLocked() ?? runLayerEdit((session) => setBlockCategory(session, name, category)), [layerTableLocked, runLayerEdit]);
@@ -1552,6 +1608,8 @@ export default function App() {
         request.type === "setAttributes" ||
         (request.type === "copyToClipboard" && request.cut) ||
         request.type === "pasteClipboard" ||
+        request.type === "placeReference" ||
+        request.type === "detachReference" ||
         request.type === "newDocument" ||
         request.type === "saveProject";
       // ブロック編集の最中は、元の図面の表(レイヤー・グループ・ブロック)を変える依頼と、図面を開く・閉じる依頼を断る
@@ -1568,6 +1626,10 @@ export default function App() {
         (request.type === "insertBlock" && request.library !== undefined) ||
         // ブロックとしての貼り付けは、ブロック表を変える(図形だけの貼り付けは、表を変えないときだけ認める。pasteClipboard の中で判断)
         (request.type === "pasteClipboard" && request.asBlock) ||
+        // 外部参照の表を変える(Phase 23)
+        request.type === "attachReference" ||
+        request.type === "placeReference" ||
+        request.type === "detachReference" ||
         request.type === "openFile" ||
         request.type === "closeDocument" ||
         request.type === "newDocument" ||
@@ -1775,6 +1837,48 @@ export default function App() {
         case "explodeInserts":
           applyEdit((session, editability) => explodeInserts(session, editability, request.ids));
           break;
+        // ---- 外部参照(Phase 23) ----
+        case "attachReference":
+          if (referenceLoadingRef.current) {
+            appendCommandLog(["外部参照を読み込み中です。終わってから、お試しください"]);
+            break;
+          }
+          {
+            // ファイルを選ぶ入力欄は、その場で作る(画面に置くと、図面を開く入力欄と見分けにくくなるため)
+            const input = window.document.createElement("input");
+            input.type = "file";
+            input.accept = ".dxf,.dwg";
+            input.addEventListener("change", () => {
+              const file = input.files?.[0];
+              if (file !== undefined) loadReferenceFileRef.current?.(file);
+            });
+            input.click();
+          }
+          break;
+        case "placeReference": {
+          const reference = pendingReferenceRef.current;
+          pendingReferenceRef.current = null;
+          if (reference === null) {
+            appendCommandLog(["読み込んだ外部参照がありません(XATTACH から始めてください)"]);
+            break;
+          }
+          const style = insertStyle();
+          if (!style.ok) {
+            appendCommandLog([style.reason]);
+            break;
+          }
+          applyEdit((session) => attachReference(session, { reference, position: request.position, scale: request.scale, rotation: request.rotation, style: style.style }));
+          break;
+        }
+        case "cancelReference":
+          pendingReferenceRef.current = null;
+          break;
+        case "openReferences":
+          setShowReferences(true);
+          break;
+        case "detachReference":
+          applyEdit((session) => detachReference(session, request.name));
+          break;
         case "makeIndependent":
           applyEdit((session, editability) => makeIndependent(session, editability, request.ids));
           break;
@@ -1861,6 +1965,49 @@ export default function App() {
     },
     [appendCommandLog, executeRequest],
   );
+  useEffect(() => {
+    applyCommandResultRef.current = applyCommandResult;
+  }, [applyCommandResult]);
+
+  /**
+   * 外部参照のファイルを選んだ(Phase 23): ワーカーで読み込み、図面に合わせた名前を付けて、置く位置を聞くコマンド(XREFPLACE)を始める。
+   * 図面に同じ中身(同じファイル名・同じ印)の外部参照があれば、それを置く(中身を共有する)。読み込みの間に図面が変わったら、置かない
+   */
+  const loadReferenceFile = useCallback(
+    (file: File) => {
+      const session = documentSessionRef.current;
+      if (session === null) return;
+      referenceLoadingRef.current = true;
+      appendCommandLog([`外部参照「${file.name}」を読み込んでいます…`]);
+      loadReferenceInWorker(file, "XREF")
+        .then(({ reference, elapsedMs }) => {
+          const current = documentSessionRef.current;
+          if (current !== session || blockEditRef.current !== null) {
+            appendCommandLog(["読み込みの間に、図面が変わったため、外部参照は置きませんでした"]);
+            return;
+          }
+          const existing = sameReferenceIn(current.document.references, reference.fileName, reference.fingerprint);
+          const name = existing?.name ?? referenceNameFor(file.name, takenBlockNames(current.document));
+          pendingReferenceRef.current = existing ?? { ...reference, name, block: { ...reference.block, name } };
+          appendCommandLog([`外部参照「${name}」を読み込みました(${reference.block.entities.length} 個の図形・${(elapsedMs / 1000).toFixed(1)} 秒)`]);
+          if (commandSession.active !== null) {
+            appendCommandLog(["実行中のコマンドがあるため、XREFPLACE で置いてください"]);
+            return;
+          }
+          applyCommandResultRef.current?.(commandSession.run("XREFPLACE"));
+        })
+        .catch((error: unknown) => {
+          appendCommandLog([`外部参照を読み込めませんでした: ${error instanceof Error ? error.message : String(error)}`]);
+        })
+        .finally(() => {
+          referenceLoadingRef.current = false;
+        });
+    },
+    [appendCommandLog, commandSession],
+  );
+  useEffect(() => {
+    loadReferenceFileRef.current = loadReferenceFile;
+  }, [loadReferenceFile]);
 
   /** グリップをクリックした: そのグリップを動かすコマンド(GRIPEDIT)を始める */
   const handleGripClick = useCallback(
@@ -2245,7 +2392,14 @@ export default function App() {
   }, [backup, backupSnapshot]);
 
   const dxfExportDialog = dxfExport && (
-    <DxfExportDialog initialVersion={dxfExport.initialVersion} precheck={dxfExport.precheck} onExport={(version, mode) => void runDxfExport(version, mode)} onCancel={() => setDxfExport(null)} />
+    <DxfExportDialog
+      initialVersion={dxfExport.initialVersion}
+      precheck={dxfExport.precheck}
+      references={dxfExport.references}
+      xrefWarnings={dxfExport.xrefWarnings}
+      onExport={(version, mode, xrefModes) => void runDxfExport(version, mode, xrefModes)}
+      onCancel={() => setDxfExport(null)}
+    />
   );
 
   const recoveryDialog = recovery && (
@@ -2437,6 +2591,17 @@ export default function App() {
               onClose={() => setShowBlocks(false)}
             />
           )}
+          {showReferences && (
+            <ReferencePanel
+              rows={referenceRowsShown}
+              onSetHidden={(id, hidden) => handleSetXrefState(id, { hidden })}
+              onSetLocked={(id, locked) => handleSetXrefState(id, { locked })}
+              onSelect={(id) => setSelectedEntityIds(new Set([id]))}
+              onDetach={handleDetachReference}
+              onAttach={() => executeRequest({ type: "attachReference" })}
+              onClose={() => setShowReferences(false)}
+            />
+          )}
           {showLibrary && (
             <BlockLibraryPanel
               entries={blockLibrary.entries}
@@ -2495,6 +2660,7 @@ export default function App() {
           <div className="app-cad-layout__right-content">
             <PropertyPanel
               entities={selectedEntities}
+              referenceFileOf={(name) => blockTableDocument?.references.find((reference) => reference.name === name)?.fileName}
               editor={
                 isDocumentEditable && loadingProgress === null
                   ? {

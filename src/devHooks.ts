@@ -20,7 +20,9 @@ export type CadDevHooks = {
   moveLine: (id: string, x1: number, y1: number, x2: number, y2: number) => void;
   history: () => { canUndo: boolean; canRedo: boolean; nextUndoLabel: string | null; nextRedoLabel: string | null };
   /** 図面の表(ブロック名・グループ名と人数・レイヤー名)と、未保存か(保存・開き直しの確かめ。Phase 21) */
-  tables: () => { blocks: string[]; groups: Array<{ name: string; size: number }>; layers: string[]; dirty: boolean };
+  tables: () => { blocks: string[]; groups: Array<{ name: string; size: number }>; layers: string[]; references: string[]; dirty: boolean };
+  /** 置いた外部参照(Phase 23)。ID・外部参照の名前・表示・ロック・挿入点・尺度 */
+  xrefs: () => Array<{ id: string; name: string; hidden: boolean; locked: boolean; x: number; y: number; scale: number }>;
   /** いまの図面を、すぐに自動バックアップする(5 分待たずに、復元を確かめるため。Phase 21) */
   backupNow: () => Promise<void>;
 };
@@ -73,9 +75,14 @@ export function installDevHooks(options: { getSession: () => DocumentSession | n
         blocks: s.document.blocks.map((block) => block.name),
         groups: s.document.groups.map((group) => ({ name: group.name, size: group.ids.length })),
         layers: s.document.layers.map((layer) => layer.name),
+        references: s.document.references.map((reference) => reference.name),
         dirty: s.isDirty,
       };
     },
+    xrefs: () =>
+      session().document.entities.flatMap((e) =>
+        e.type === "INSERT" && e.xref !== undefined ? [{ id: e.id, name: e.block.name, hidden: e.xref.hidden, locked: e.xref.locked, x: e.position.x, y: e.position.y, scale: e.scale }] : [],
+      ),
     backupNow: () => options.backupNow(),
   };
 

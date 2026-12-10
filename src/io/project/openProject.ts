@@ -21,6 +21,8 @@ export type OpenedProject = {
   importedIds: string[] | null;
   mappingIssue: string | null;
   migratedFrom: number | null;
+  /** 知らせること(外部参照を読み直すと、保存したときと違う中身になった、など。Phase 23) */
+  notes: string[];
 };
 
 /** バイト列が、自分だけの ArrayBuffer の全体か(ワーカーから、コピーせずに渡せるように) */
@@ -37,7 +39,7 @@ export function openProjectBytes(
   options: ReadProjectOptions & { onSourceStage?: (stage: "parsing" | "converting", entityCount: number | null) => void } = {},
 ): OpenedProject {
   const read = readProjectFile(bytes, options);
-  const opened: OpenedProject = { content: read.content, source: null, sourceBytes: null, importedIds: null, mappingIssue: null, migratedFrom: read.migratedFrom };
+  const opened: OpenedProject = { content: read.content, source: null, sourceBytes: null, importedIds: null, mappingIssue: null, migratedFrom: read.migratedFrom, notes: read.notes };
   const info = read.content.source;
   if (info === null || read.source === null) return opened;
   const sourceBytes = ownBytes(read.source);

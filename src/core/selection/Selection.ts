@@ -8,7 +8,7 @@ import {
 } from "../geometry/geometry";
 import { distanceFromPointToDimension, distanceFromPointToText, getEntityPoints, getEntitySegments } from "../geometry/entityGeometry";
 import type { CadEntity, Point2D } from "../../types/cad";
-import { flattenInsert } from "../block/blockGeometry";
+import { flattenInsert, isHiddenXref } from "../block/blockGeometry";
 import type { SpatialIndex } from "../spatial/SpatialIndex";
 
 export type SelectionBox = {
@@ -26,6 +26,8 @@ export function distanceFromEntity(entity: CadEntity, point: Point2D): number {
   if (entity.type === "TEXT") return distanceFromPointToText(entity, point);
   // ブロックの参照は、中身(入れ子を含む)のうち、いちばん近いものまでの距離。中身が空なら、挿入点までの距離
   if (entity.type === "INSERT") {
+    // 非表示の外部参照(Phase 23)は、選べない
+    if (isHiddenXref(entity)) return Infinity;
     const leaves = flattenInsert(entity);
     if (leaves.length === 0) return distance(point, entity.position);
     let min = Infinity;
@@ -122,12 +124,14 @@ function segmentIntersectsBox(a: Point2D, b: Point2D, box: SelectionBox): boolea
 
 /** boxに完全に囲まれている(全頂点がbox内)場合のみtrue(Window Selection) */
 export function isEntityFullyInsideBox(entity: CadEntity, box: SelectionBox): boolean {
+  if (isHiddenXref(entity)) return false;
   return getEntityPoints(entity).every((point) => isPointInBox(point, box));
 }
 
 /** boxに一部でも触れていればtrue(Crossing Selection) */
 export function isEntityTouchingBox(entity: CadEntity, box: SelectionBox): boolean {
   if (entity.type === "INSERT") {
+    if (isHiddenXref(entity)) return false;
     // 中身が空の参照は、挿入点が範囲に入れば触れている(窓の選択と同じく、挿入点で選べる)
     const leaves = flattenInsert(entity);
     return leaves.length === 0 ? isPointInBox(entity.position, box) : leaves.some((leaf) => isEntityTouchingBox(leaf, box));

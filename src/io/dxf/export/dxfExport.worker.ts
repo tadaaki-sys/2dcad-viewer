@@ -10,7 +10,7 @@ ctx.onmessage = (event: MessageEvent<DxfExportWorkerRequest>) => {
   const request = event.data;
   const startedAt = performance.now();
   try {
-    const result = exportDxf({ content: request.content, sourceBytes: request.sourceBytes, version: request.version, expectedMode: request.expectedMode });
+    const result = exportDxf({ content: request.content, sourceBytes: request.sourceBytes, version: request.version, expectedMode: request.expectedMode, xrefModes: request.xrefModes });
     const response: DxfExportWorkerResponse = {
       type: "exported",
       id: request.id,

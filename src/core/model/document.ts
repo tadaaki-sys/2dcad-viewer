@@ -1,6 +1,6 @@
 // ドキュメントモデル(編集の正本)。React・DOM・DXFパーサーに依存しない(src/core/boundary.test.ts で確認している)。
 // Phase 1a では、読み取りの関数だけを持つ。変更(追加・削除・移動)は、コマンドとUndoの Phase で足す。
-import type { CadBlock, CadEntity, CadGroup, CadLayer, CadLineType, CadModelStats, CadPointStyle } from "../../types/cad";
+import type { CadBlock, CadEntity, CadGroup, CadLayer, CadLineType, CadModelStats, CadPointStyle, CadReference } from "../../types/cad";
 import { buildLineTypeTable } from "../style/lineTypes";
 import { newEntityId } from "./ids";
 import type { EntityId } from "./ids";
@@ -35,6 +35,11 @@ export type CadDocument = {
    * 定義の中の参照(入れ子)も、ここにある定義を指す(適用のたびに確かめる)。
    */
   readonly blocks: readonly CadBlock[];
+  /**
+   * 外部参照の表(Phase 23)。名前は、大文字小文字を区別せずに、ほかの外部参照・ブロックと重ならない。
+   * 図面に置いた外部参照(xref のある INSERT)は、どれも、ここにある定義の中身(block。同じオブジェクト)を指す(適用のたびに確かめる)
+   */
+  readonly references: readonly CadReference[];
   readonly pointStyle: CadPointStyle;
   /** 取り込み時の統計(未対応の図形の件数など)。新規に作ったドキュメントでは null */
   readonly importStats: CadModelStats | null;
@@ -53,6 +58,8 @@ export type CreateDocumentInput = {
   groups?: readonly CadGroup[];
   /** ブロック表。省略すると、ブロックなし */
   blocks?: readonly CadBlock[];
+  /** 外部参照の表。省略すると、外部参照なし */
+  references?: readonly CadReference[];
   pointStyle?: CadPointStyle;
   importStats?: CadModelStats | null;
 };
@@ -82,6 +89,7 @@ export function createDocument(input: CreateDocumentInput): CadDocument {
     ltScale: typeof input.ltScale === "number" && input.ltScale > 0 && Number.isFinite(input.ltScale) ? input.ltScale : 1,
     groups: input.groups ?? [],
     blocks: input.blocks ?? [],
+    references: input.references ?? [],
     pointStyle: input.pointStyle ?? DEFAULT_POINT_STYLE,
     importStats: input.importStats ?? null,
     nextNewId: 0,
@@ -111,6 +119,12 @@ export function indexOfEntity(document: CadDocument, id: EntityId): number {
 export function getBlock(document: CadDocument, name: string): CadBlock | undefined {
   const key = name.toUpperCase();
   return document.blocks.find((block) => block.name.toUpperCase() === key);
+}
+
+/** 名前(大文字小文字を区別しない)で外部参照の定義を引く。無ければ undefined */
+export function getReference(document: CadDocument, name: string): CadReference | undefined {
+  const key = name.toUpperCase();
+  return document.references.find((reference) => reference.name.toUpperCase() === key);
 }
 
 export function getLayer(document: CadDocument, name: string): CadLayer | undefined {

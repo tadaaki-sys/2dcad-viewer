@@ -220,7 +220,7 @@ function parseEntry(value: unknown, path: string): Parsed {
     const items = asArray(head.raw.entities, `${at}.entities`, MAX_ENTRY_ENTITIES);
     const ids = new Set<string>();
     const entities: CadEntity[] = items.map((item, i) => {
-      const entity = entityFromJson(item, `${at}.entities[${i}]`, (inner) => (heads.has(keyOf(inner)) ? build(keyOf(inner), depth + 1) : undefined));
+      const entity = entityFromJson(item, `${at}.entities[${i}]`, (inner, external) => (!external && heads.has(keyOf(inner)) ? build(keyOf(inner), depth + 1) : undefined));
       if (ids.has(entity.id)) throw new JsonFormatError(`${at}.entities[${i}].id: 図形の ID「${entity.id}」が重なります`);
       ids.add(entity.id);
       if (!layerNames.has(entity.layer)) throw new JsonFormatError(`${at}.entities[${i}].layer: レイヤー「${entity.layer}」の設定が、件の中にありません`);

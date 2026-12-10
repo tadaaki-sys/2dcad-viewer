@@ -2,7 +2,8 @@
 //
 // 移行は、読み込んだ project.json(オブジェクト)を、1版ずつ新しい版の形に直す関数の列。元のファイルは変えない
 // (開く側が、移行の前にバックアップを取り、移行のあとに parseProject で確かめてから開く)。
-// いまは版 1 しか無いので、移行の関数は無い。版を上げるときに、MIGRATIONS に「古い版 → 1つ新しい版」の関数を足す。
+// 版を上げるときに、MIGRATIONS に「古い版 → 1つ新しい版」の関数を足す。
+// 版 1 → 2(Phase 23): 外部参照の欄(references)を、外部参照の情報の一覧にした(版 1 では、いつも空の欄)。
 import { asObject, JsonFormatError } from "../model/entityJson";
 import { PROJECT_FORMAT, PROJECT_VERSION } from "./projectFormat";
 
@@ -10,7 +11,10 @@ import { PROJECT_FORMAT, PROJECT_VERSION } from "./projectFormat";
 export type ProjectMigration = (raw: Readonly<Record<string, unknown>>) => Record<string, unknown>;
 
 /** 古い版 → 1つ新しい版への移行(鍵は、古い版の番号) */
-export const PROJECT_MIGRATIONS: Readonly<Record<number, ProjectMigration>> = {};
+export const PROJECT_MIGRATIONS: Readonly<Record<number, ProjectMigration>> = {
+  // 版 1 の references は、場所だけの空の欄だった(中身は読まない)
+  1: (raw) => ({ ...raw, projectVersion: 2, references: [] }),
+};
 
 /** 移行の結果。from = ファイルの版(移行しなかったときは、いまの版) */
 export type MigrationResult = { raw: Record<string, unknown>; from: number; migrated: boolean };

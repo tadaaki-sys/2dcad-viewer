@@ -109,7 +109,8 @@ export function blockRecord(name: string, handle: string, owner: string, layoutH
 }
 
 /** ブロックの始まり(BLOCK)。flags: 1 = 名前の無いブロック(寸法の *D など) */
-export function blockBegin(name: string, handle: string, recordHandle: string, basePoint: Point2D, flags: number, layer = "0"): DxfGroup[] {
+/** xrefPath = 外部参照(70 に 4)のときの、参照するファイルの名前(Phase 23) */
+export function blockBegin(name: string, handle: string, recordHandle: string, basePoint: Point2D, flags: number, layer = "0", xrefPath = ""): DxfGroup[] {
   return [
     group(0, "BLOCK"),
     group(5, handle),
@@ -121,7 +122,7 @@ export function blockBegin(name: string, handle: string, recordHandle: string, b
     group(70, flags),
     ...point3(10, basePoint),
     group(3, name),
-    group(1, ""),
+    group(1, xrefPath),
   ];
 }
 

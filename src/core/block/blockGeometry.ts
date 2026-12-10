@@ -2,7 +2,7 @@
 // 画面にも図面データの保存にも依存しない純粋な処理。結果は、参照のオブジェクトごとに覚えておく(参照・定義は変更のたびに新しいオブジェクトになるので、古くならない)。
 import { BYLAYER_COLOR, BYLAYER_LINETYPE, BYLAYER_LINEWEIGHT, byLayerMaskOf } from "../style/byLayer";
 import { composeAffine, transformEntityGeometry } from "../geometry/transform";
-import type { Affine2D, CadBlock, CadEntity, CadInsert, Point2D } from "../../types/cad";
+import type { Affine2D, CadBlock, CadEntity, CadInsert, CadXrefState, Point2D } from "../../types/cad";
 import { attributeShown } from "./blockAttributes";
 
 /** 入れ子のブロックを展開する深さの上限(取り込みの MAX_INSERT_DEPTH と同じ) */
@@ -57,6 +57,31 @@ export function inheritFromInsert(child: CadEntity, insert: CadInsert): CadEntit
   return next as CadEntity;
 }
 
+/** 外部参照(Phase 23)として置いた参照か */
+export function isXref(entity: CadEntity): entity is CadInsert & { xref: CadXrefState } {
+  return entity.type === "INSERT" && entity.xref !== undefined;
+}
+
+/** 非表示の外部参照か(描かず、選べず、吸着もしない) */
+export function isHiddenXref(entity: CadEntity): boolean {
+  return entity.type === "INSERT" && entity.xref?.hidden === true;
+}
+
+/** ロックされた外部参照か(薄く描き、選べず、編集できない。吸着はできる) */
+export function isLockedXref(entity: CadEntity): boolean {
+  return entity.type === "INSERT" && entity.xref?.locked === true;
+}
+
+/**
+ * 外部参照の中身を、置いた参照のレイヤーにする(Phase 23)。色・線種・線の太さは、参照したファイルで決まったものをそのまま使い、
+ * ByLayer の印は外す(図面のレイヤーの設定を変えても、外部参照の中身の色は変わらない)。
+ */
+function xrefLeaf(child: CadEntity, layer: string): CadEntity {
+  const next = { ...child, layer } as CadEntity & { byLayer?: number };
+  delete next.byLayer;
+  return next;
+}
+
 const expandCache = new WeakMap<CadInsert, readonly CadEntity[]>();
 
 /**
@@ -69,13 +94,15 @@ export function expandInsert(insert: CadInsert): readonly CadEntity[] {
   if (children === undefined) {
     const matrix = insertMatrix(insert);
     const result: CadEntity[] = [];
-    for (const definitionChild of insert.block.entities) {
+    // 非表示の外部参照(Phase 23)は、中身を持たないものとして扱う(描画・選択・吸着・範囲のどれにも出ない)
+    const definitionChildren = insert.xref?.hidden === true ? [] : insert.block.entities;
+    for (const definitionChild of definitionChildren) {
       // 属性定義(Phase 20d)は、参照の値の文字に置き換える(非表示・空の値は描かない)
       const child = attributeShown(definitionChild, insert);
       if (child === null) continue;
       try {
-        const moved = transformEntityGeometry(child, matrix);
-        result.push(inheritFromInsert({ ...moved, id: `${insert.id}/${child.id}` } as CadEntity, insert));
+        const moved = { ...transformEntityGeometry(child, matrix), id: `${insert.id}/${child.id}` } as CadEntity;
+        result.push(insert.xref !== undefined ? xrefLeaf(moved, insert.layer) : inheritFromInsert(moved, insert));
       } catch {
         // 倍率 0・桁あふれなど、写せない中身は描かない(図面のデータは変えない)
       }

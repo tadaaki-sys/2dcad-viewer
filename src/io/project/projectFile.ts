@@ -6,8 +6,10 @@
 // 読む: ZIP を解き、版を確かめて移行し(要件 #78)、中身を確かめる。どこかで失敗すれば、ProjectReadError(元のファイルは変えない)。
 import { JsonFormatError } from "../../core/model/entityJson";
 import type { CadDocument } from "../../core/model/document";
-import { parseProject, projectToJson, serializeProject } from "../../core/project/projectFormat";
-import type { ProjectContent } from "../../core/project/projectFormat";
+import { parseProject, projectToJson, referenceEntryName, referencesOf, serializeProject } from "../../core/project/projectFormat";
+import type { ProjectContent, ReferenceLoader } from "../../core/project/projectFormat";
+import type { CadReference } from "../../types/cad";
+import { referenceFromDxfBytes } from "../reference/loadReference";
 import { migrateProject } from "../../core/project/projectMigration";
 import type { ProjectMigration } from "../../core/project/projectMigration";
 import { packProject, ProjectPackageError, unpackProject } from "./projectPackage";
@@ -32,6 +34,7 @@ export function documentSkeletonDifference(a: CadDocument, b: CadDocument): stri
   if (a.layers.length !== b.layers.length || a.layers.some((layer, i) => layer.name !== b.layers[i].name)) return "レイヤーの並びが違います";
   if (a.blocks.length !== b.blocks.length || a.blocks.some((block, i) => block.name !== b.blocks[i].name || block.entities.length !== b.blocks[i].entities.length)) return "ブロックの並びが違います";
   if (a.groups.length !== b.groups.length || a.groups.some((group, i) => group.name !== b.groups[i].name || group.ids.length !== b.groups[i].ids.length)) return "グループが違います";
+  if (a.references.length !== b.references.length || a.references.some((reference, i) => reference.name !== b.references[i].name || reference.block.entities.length !== b.references[i].block.entities.length)) return "外部参照が違います";
   return null;
 }
 
@@ -49,7 +52,8 @@ function sameBytes(a: Uint8Array | null, b: Uint8Array | null): boolean {
 export function normalizeProjectContent(content: ProjectContent): ProjectContent {
   let normalized: ProjectContent;
   try {
-    normalized = parseProject(projectToJson(content));
+    // 外部参照(Phase 23)の中身は、読み直さずに、図面の定義をそのまま使う
+    normalized = parseProject(projectToJson(content), referencesOf(content.document));
   } catch (error) {
     if (error instanceof JsonFormatError) throw new ProjectSaveError(`図面を、保存できる形にできません(${error.message})`);
     throw error;
@@ -77,11 +81,13 @@ export function buildProjectFile(content: ProjectContent, source: Uint8Array | n
   }
   const normalized = normalizeProjectContent(content);
   const text = serializeProject(normalized);
-  const bytes = packProject(text, embedSource ? source : null);
+  const references = normalized.document.references.map((reference, i) => ({ entry: referenceEntryName(i), bytes: reference.bytes }));
+  const bytes = packProject(text, embedSource ? source : null, references);
   if (options.verify !== false) {
     let readBack: ReadProjectFile;
     try {
-      readBack = readProjectFile(bytes, { skipSource: !embedSource });
+      // 外部参照は、中身のバイト列が同じなら、読み直さない(大きな DXF の読み直しで、保存が遅くならないように)
+      readBack = readProjectFile(bytes, { skipSource: !embedSource, knownReferences: normalized.document.references });
     } catch (error) {
       throw new ProjectSaveError(`保存する内容を読み戻せませんでした(${error instanceof Error ? error.message : String(error)})`);
     }
@@ -91,15 +97,24 @@ export function buildProjectFile(content: ProjectContent, source: Uint8Array | n
   return { bytes, entityCount: normalized.document.entities.length };
 }
 
-/** 読んだプロジェクトファイル。migratedFrom = 古い版から移行したとき、その版(移行しなければ null) */
-export type ReadProjectFile = { content: ProjectContent; source: Uint8Array | null; migratedFrom: number | null };
+/**
+ * 読んだプロジェクトファイル。migratedFrom = 古い版から移行したとき、その版(移行しなければ null)。
+ * notes = 知らせること(外部参照を読み直すと、保存したときと違う中身になった、など)
+ */
+export type ReadProjectFile = { content: ProjectContent; source: Uint8Array | null; migratedFrom: number | null; notes: string[] };
 
 /**
  * 読むときの指定。migrations = 古い版からの移行(テスト用に差し替えられる)。
  * externalSource = ZIP の外に保存した元の DXF(自動バックアップ。ZIP の中に source.dxf があれば、そちらを使う)。
  * skipSource = 元の DXF を読まない(自動バックアップを作るときの確かめ。source は null になる)
  */
-export type ReadProjectOptions = { migrations?: Readonly<Record<number, ProjectMigration>>; externalSource?: Uint8Array | null; skipSource?: boolean };
+/** knownReferences = 中身のバイト列が同じなら、読み直さずに使う外部参照の定義(保存の確かめ。Phase 23) */
+export type ReadProjectOptions = {
+  migrations?: Readonly<Record<number, ProjectMigration>>;
+  externalSource?: Uint8Array | null;
+  skipSource?: boolean;
+  knownReferences?: readonly CadReference[];
+};
 
 /** プロジェクトファイルを読む(ZIP を解く → 版の確かめと移行 → 中身の確かめ)。開けなければ ProjectReadError */
 export function readProjectFile(bytes: Uint8Array, options: ReadProjectOptions = {}): ReadProjectFile {
@@ -112,14 +127,31 @@ export function readProjectFile(bytes: Uint8Array, options: ReadProjectOptions =
       throw new ProjectReadError("project.json が、JSON として読めません");
     }
     const migration = migrateProject(json, options.migrations);
-    const content = parseProject(migration.raw);
+    const notes: string[] = [];
+    // 外部参照(Phase 23): 埋め込んだ中身の DXF を、置いたときと同じ手順で読み直す
+    const loadReference: ReferenceLoader = (info) => {
+      const bytes = unpacked.references.get(info.entry);
+      if (bytes === undefined) throw new ProjectReadError(`外部参照「${info.name}」の中身(${info.entry})がありません`);
+      if (bytes.byteLength !== info.byteLength) throw new ProjectReadError(`外部参照「${info.name}」の中身(${info.entry})の大きさが、記録と違います`);
+      const known = options.knownReferences?.find((reference) => reference.name === info.name && reference.fingerprint === info.fingerprint && sameBytes(reference.bytes, bytes));
+      if (known !== undefined) return known;
+      let reference: CadReference;
+      try {
+        reference = referenceFromDxfBytes(bytes, info.fileName, info.fromDwg, info.name);
+      } catch (error) {
+        throw new ProjectReadError(`外部参照「${info.name}」を読み直せませんでした(${error instanceof Error ? error.message : String(error)})`);
+      }
+      if (reference.fingerprint !== info.fingerprint) notes.push(`外部参照「${info.name}」を読み直すと、保存したときと違う図形になりました(アプリの更新で、読み方が変わった可能性があります)`);
+      return reference;
+    };
+    const content = parseProject(migration.raw, loadReference);
     let source: Uint8Array | null = null;
     if (content.source !== null && options.skipSource !== true) {
       source = unpacked.source ?? options.externalSource ?? null;
       if (source === null) throw new ProjectReadError("取り込んだ元の DXF(source.dxf)がありません");
       if (source.byteLength !== content.source.byteLength) throw new ProjectReadError("取り込んだ元の DXF(source.dxf)の大きさが、記録と違います");
     }
-    return { content, source, migratedFrom: migration.migrated ? migration.from : null };
+    return { content, source, migratedFrom: migration.migrated ? migration.from : null, notes };
   } catch (error) {
     if (error instanceof ProjectReadError) throw error;
     if (error instanceof JsonFormatError || error instanceof ProjectPackageError) throw new ProjectReadError(error.message);

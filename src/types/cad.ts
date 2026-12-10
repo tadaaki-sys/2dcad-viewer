@@ -312,6 +312,36 @@ export type CadInsert = {
    * 値の無いタグは、既定値で描く。定義に属性定義が無ければ、省略
    */
   attributes?: Readonly<Record<string, string>>;
+  /**
+   * 外部参照(XREF。Phase 23)として置いた参照のとき。block は、図面の外部参照の表(document.references)にある中身(ブロック表には無い)。
+   * hidden = 非表示(描かず、選べず、吸着もしない)。locked = ロック(薄く描き、選べず、編集できない。吸着はできる)
+   */
+  xref?: CadXrefState;
+};
+
+/** 置いた外部参照ごとの状態(Phase 23) */
+export type CadXrefState = { hidden: boolean; locked: boolean };
+
+/**
+ * 外部参照(XREF。Phase 23)の定義。外部の DXF(DWG は、DXF に変換したもの)を読み込んだ図形を、読み取り専用の中身として持つ。
+ * 図面に置いた参照(xref のある CadInsert)は、block そのもの(同じオブジェクト)を指す。同じ定義を、いくつも置ける(中身は共有する)。
+ * block の中身は、参照したファイルの図形(ブロックは展開済み。非表示のレイヤーの図形は除く)で、基準点は原点。
+ * 中身の図形は、置いた参照のレイヤーで描く(色・線種・線の太さは、参照したファイルで決まったもの)。
+ */
+export type CadReference = {
+  /** 名前(大文字小文字を区別せずに、ほかの外部参照・ブロックと重ならない)。ブロックの名前(block.name)と同じ */
+  name: string;
+  /** 参照したファイルの名前 */
+  fileName: string;
+  /** DWG から変換したか */
+  fromDwg: boolean;
+  /** 中身の DXF(DWG なら、変換したもの)。プロジェクトに埋め込み、開き直すときに読み直す。変更しない */
+  bytes: Uint8Array;
+  /** 中身の DXF の印(プロジェクトを開き直すときに、読み直した中身が同じかを確かめる) */
+  fingerprint: string;
+  block: CadBlock;
+  /** 参照したファイルのレイヤー(DXF の書き出し・取り込みで使う) */
+  layers: readonly CadLayer[];
 };
 
 /** 点の表示設定。modeはDXFの$PDMODE(0=点,1=非表示,2=+,3=×,4=縦線。+32で円、+64で四角を重ねる)、sizeは$PDSIZE */

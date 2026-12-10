@@ -53,6 +53,8 @@ export type DxfWorkerProjectMessage = {
   importedIds: string[] | null;
   mappingIssue: string | null;
   migratedFrom: number | null;
+  /** 知らせること(Phase 23: 外部参照を読み直すと、保存したときと違う中身になった、など) */
+  notes: string[];
   originalBytes: Uint8Array | null;
   elapsedMs: number;
 };

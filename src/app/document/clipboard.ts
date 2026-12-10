@@ -6,18 +6,19 @@
 // 元データとの対応・寸法の関連付けは外す(貼り付けた図形は、新しく描いた図形として扱う)。グループは引き継がない。
 // 1回の貼り付けは、レイヤー・定義・図形の追加をまとめた1つの変更(Undo は1段階)。
 import { attributeRulesError, initialAttributes } from "../../core/block/blockAttributes";
-import { insertNamedPoints, leafCountOf, MAX_BLOCK_LEAVES } from "../../core/block/blockGeometry";
+import { insertNamedPoints, isXref, leafCountOf, MAX_BLOCK_LEAVES } from "../../core/block/blockGeometry";
 import { styleSourceOf } from "../../core/block/blockLibrary";
 import { validateBlockName } from "../../core/block/blockRules";
 import { translationMatrix, transformEntityGeometry } from "../../core/geometry/transform";
 import { addEntitiesChangeSet } from "../../core/history";
 import type { Change } from "../../core/history";
-import { getBlock, getEntity, indexOfEntity } from "../../core/model";
+import { getBlock, getEntity, getReference, indexOfEntity } from "../../core/model";
 import type { CadDocument, EntityId } from "../../core/model";
 import { computeAllEntityBounds, unionOfEntityBounds } from "../../core/spatial/entityBounds";
 import type { CadBlock, CadEntity, Point2D } from "../../types/cad";
 import { prepareEntitiesImport } from "./blockLibraryImport";
 import type { ImportSource } from "./blockLibraryImport";
+import { takenBlockNames } from "./blocks";
 import type { InsertStyle } from "./blocks";
 import { resolveEditTargets } from "./editability";
 import type { Editability } from "./editability";
@@ -85,12 +86,15 @@ export function findClipboardAnchor(anchors: readonly ClipboardAnchor[], label: 
  */
 export function copyToClipboard(document: CadDocument, editability: Editability, ids: readonly EntityId[], basePoint: Point2D | null): CopyResult {
   const targets = resolveEditTargets(editability, ids);
-  const entities = targets.editable
+  const found = targets.editable
     .map((id) => ({ entity: getEntity(document, id), index: indexOfEntity(document, id) }))
     .filter((item): item is { entity: CadEntity; index: number } => item.entity !== undefined)
     .sort((a, b) => a.index - b.index)
     .map((item) => item.entity);
-  const skipped = targets.skipped > 0 ? `(編集できない図形 ${targets.skipped} 個は除きました: ${targets.reason ?? ""})` : "";
+  // 外部参照(Phase 23)は写さない(中身は図面の外のファイルのもので、貼り付け先の図面には無いため)
+  const entities = found.filter((entity) => !isXref(entity));
+  const xrefs = found.length - entities.length;
+  const skipped = `${targets.skipped > 0 ? `(編集できない図形 ${targets.skipped} 個は除きました: ${targets.reason ?? ""})` : ""}${xrefs > 0 ? `(外部参照 ${xrefs} 個は写せないため除きました)` : ""}`;
   if (entities.length === 0) return { ok: false, message: `写せる図形がありません${skipped}` };
   let base = basePoint;
   if (base === null) {
@@ -117,7 +121,7 @@ export function copyToClipboard(document: CadDocument, editability: Editability,
 export function pasteBlockName(document: CadDocument, reserved: ReadonlySet<string> = new Set()): string {
   for (let i = 1; ; i++) {
     const name = `A$C${i}`;
-    if (getBlock(document, name) === undefined && !reserved.has(keyOf(name))) return name;
+    if (getBlock(document, name) === undefined && getReference(document, name) === undefined && !reserved.has(keyOf(name))) return name;
   }
 }
 
@@ -184,7 +188,7 @@ export function pasteClipboard(session: DocumentSession, clipboard: Clipboard, o
   // ---- PASTEBLOCK: 中身を新しい定義にして、その参照を1つ置く ----
   const importing = new Set(prepared.changes.flatMap((change) => (change.kind === "blockAdd" ? [keyOf(change.block.name)] : [])));
   const name = pasteBlockName(document, importing);
-  const checked = validateBlockName(name, document.blocks);
+  const checked = validateBlockName(name, takenBlockNames(document));
   if (!checked.ok) return { ok: false, message: `貼り付けられませんでした: ${checked.error}` };
   const contents = prepared.entities.map((entity) => ({ ...entity, id: session.allocateEntityId() }) as CadEntity);
   const leaves = leafCountOf(contents);

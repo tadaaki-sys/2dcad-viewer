@@ -2,6 +2,11 @@
 import { describe, expect, it } from "vitest";
 import { strToU8, unzipSync, zipSync } from "fflate";
 import { serializeProject } from "../../core/project/projectFormat";
+import { PROJECT_MIGRATIONS } from "../../core/project/projectMigration";
+import { createDocument } from "../../core/model/document";
+import { smallDxf } from "../../regression/fixtures";
+import type { CadEntity, CadInsert, CadXrefState } from "../../types/cad";
+import { referenceFromDxfBytes } from "../reference/loadReference";
 import { richContent } from "../../core/project/projectTestData";
 import { buildProjectFile, documentSkeletonDifference, normalizeProjectContent, ProjectReadError, ProjectSaveError, readProjectFile } from "./projectFile";
 import { looksLikeZip, packProject, PROJECT_ENTRY, SOURCE_ENTRY, unpackProject } from "./projectPackage";
@@ -101,7 +106,7 @@ describe("refusing a file that cannot be opened (the reason is shown; the file i
     const json = JSON.parse(serializeProject(richContent()));
     const old = packProject(JSON.stringify({ ...json, projectVersion: 0 }), SOURCE);
     expect(() => readProjectFile(old)).toThrow("直す方法がありません");
-    const read = readProjectFile(old, { migrations: { 0: (raw) => ({ ...raw, projectVersion: 1 }) } });
+    const read = readProjectFile(old, { migrations: { ...PROJECT_MIGRATIONS, 0: (raw) => ({ ...raw, projectVersion: 1 }) } });
     expect(read.migratedFrom).toBe(0);
     expect(read.content.document.entities).toHaveLength(12);
   });
@@ -140,5 +145,91 @@ describe("refusing a file that cannot be opened (the reason is shown; the file i
     const unpacked = unpackProject(good());
     expect(unpacked.source).toEqual(SOURCE);
     expect(JSON.parse(unpacked.projectJson).format).toBe("2dcad-project");
+  });
+});
+
+// ---- 外部参照(Phase 23a。版 2) ----
+
+const zipFiles = (files: Record<string, Uint8Array>) => zipSync(files);
+
+
+/** 外部参照(線1本の DXF)を2か所に置いた図面(1つは非表示・ロック) */
+function contentWithReference() {
+  const content = { ...richContent(), source: null };
+  const reference = referenceFromDxfBytes(new TextEncoder().encode(smallDxf()), "plan.dxf", false, "plan");
+  const place = (id: string, x: number, xref: CadXrefState): CadEntity =>
+    ({ id, type: "INSERT", layer: content.document.layers[0].name, color: "#ffffff", block: reference.block, position: { x, y: 0 }, rotation: 0.5, scale: 2, xref }) as CadEntity;
+  const d = content.document;
+  const document = {
+    ...createDocument({
+      layers: d.layers,
+      entities: [...d.entities, place("x1", 100, { hidden: false, locked: false }), place("x2", 300, { hidden: true, locked: true })],
+      lineTypes: d.lineTypes,
+      ltScale: d.ltScale,
+      groups: d.groups,
+      blocks: d.blocks,
+      references: [reference],
+      pointStyle: d.pointStyle,
+      importStats: d.importStats,
+    }),
+    nextNewId: d.nextNewId,
+  };
+  return { content: { ...content, document }, reference };
+}
+
+describe("external references in a project file (Phase 23a)", () => {
+  it("the reference DXF is embedded as references/1.dxf; reading it back re-reads the contents and keeps the placements (state, position)", () => {
+    const { content, reference } = contentWithReference();
+    const built = buildProjectFile(content, null);
+    const files = unzipSync(built.bytes);
+    expect(Object.keys(files)).toEqual([PROJECT_ENTRY, "references/1.dxf"]);
+    expect(files["references/1.dxf"]).toEqual(reference.bytes);
+    const json = JSON.parse(new TextDecoder().decode(files[PROJECT_ENTRY]));
+    expect(json.references).toEqual([{ name: "plan", fileName: "plan.dxf", fromDwg: false, byteLength: reference.bytes.byteLength, fingerprint: reference.fingerprint, entry: "references/1.dxf" }]);
+    const read = readProjectFile(built.bytes);
+    expect(read.notes).toEqual([]);
+    const document = read.content.document;
+    expect(document.references.map((item) => [item.name, item.fileName, item.block.entities.length])).toEqual([["plan", "plan.dxf", 1]]);
+    const placed = document.entities.filter((e): e is CadInsert & CadEntity => e.type === "INSERT" && e.xref !== undefined);
+    expect(placed.map((e) => [e.id, e.position.x, e.scale, e.rotation, e.xref])).toEqual([
+      ["x1", 100, 2, 0.5, { hidden: false, locked: false }],
+      ["x2", 300, 2, 0.5, { hidden: true, locked: true }],
+    ]);
+    // 置いた参照は、外部参照の表の中身を指す(同じオブジェクト)
+    expect(placed[0].block).toBe(document.references[0].block);
+    expect(placed[1].block).toBe(document.references[0].block);
+    expect(JSON.parse(serializeProject(read.content))).toEqual(JSON.parse(serializeProject(content)));
+  });
+
+  it("a missing or resized reference entry is refused; a re-read that differs from the saved mark is opened with a note", () => {
+    const { content } = contentWithReference();
+    const files = unzipSync(buildProjectFile(content, null).bytes);
+    const { ["references/1.dxf"]: _dropped, ...withoutReference } = files;
+    void _dropped;
+    expect(() => readProjectFile(zipFiles(withoutReference))).toThrow("外部参照「plan」の中身(references/1.dxf)がありません");
+    expect(() => readProjectFile(zipFiles({ ...files, "references/1.dxf": new Uint8Array([1]) }))).toThrow("大きさ");
+    const json = JSON.parse(new TextDecoder().decode(files[PROJECT_ENTRY]));
+    json.references[0].fingerprint = "other";
+    const read = readProjectFile(zipFiles({ ...files, [PROJECT_ENTRY]: strToU8(JSON.stringify(json)) }));
+    expect(read.notes.join("\n")).toContain("保存したときと違う図形になりました");
+  });
+
+  it("a placement that names a reference not in the file is refused; a reference cannot sit inside a block", () => {
+    const { content } = contentWithReference();
+    const files = unzipSync(buildProjectFile(content, null).bytes);
+    const json = JSON.parse(new TextDecoder().decode(files[PROJECT_ENTRY]));
+    const noReferences = { ...json, references: [] };
+    expect(() => readProjectFile(zipFiles({ [PROJECT_ENTRY]: strToU8(JSON.stringify(noReferences)) }))).toThrow("外部参照「plan」がありません");
+    const inBlock = structuredClone(json);
+    inBlock.model.blocks[0].entities.push(json.model.entities.find((e: { id: string }) => e.id === "x1"));
+    expect(() => readProjectFile(zipFiles({ ...files, [PROJECT_ENTRY]: strToU8(JSON.stringify(inBlock)) }))).toThrow(ProjectReadError);
+  });
+
+  it("a version 1 file (no references) opens as version 2", () => {
+    const json = JSON.parse(serializeProject(richContent()));
+    const old = packProject(JSON.stringify({ ...json, projectVersion: 1, references: [] }), SOURCE);
+    const read = readProjectFile(old);
+    expect(read.migratedFrom).toBe(1);
+    expect(read.content.document.references).toEqual([]);
   });
 });

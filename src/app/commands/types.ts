@@ -119,7 +119,18 @@ export type AppRequest =
   /** 参照の属性の値を変える(タグ → 新しい値)。1つの依頼が、Undoの1段階 */
   | { type: "setAttributes"; id: EntityId; values: Readonly<Record<string, string>> }
   /** 属性の一覧(設備一覧)を CSV に書き出すパネルを開く(ATTEXT) */
-  | { type: "openAttributeExport" };
+  | { type: "openAttributeExport" }
+  // ---- 外部参照(Phase 23) ----
+  /** 外部参照にするファイル(DXF・DWG)を選んで読み込み、置く(XATTACH)。読み込んだら、置く位置を聞くコマンド(XREFPLACE)を始める */
+  | { type: "attachReference" }
+  /** 読み込んだ外部参照を置く(現在のレイヤー)。position は挿入点(参照したファイルの原点が来る位置)。1つの依頼が、Undoの1段階 */
+  | { type: "placeReference"; position: Point2D; scale: number; rotation: number }
+  /** 読み込んだ外部参照を置かずに終える */
+  | { type: "cancelReference" }
+  /** 外部参照の一覧のパネルを開く(XREF) */
+  | { type: "openReferences" }
+  /** 外部参照を外す(置いた参照をすべて取り除く。XDETACH)。1つの依頼が、Undoの1段階 */
+  | { type: "detachReference"; name: string };
 
 /** グリップを指したクリック(どの図形の、何番のグリップか。point は、そのグリップの位置) */
 export type GripTarget = { id: EntityId; index: number; point: Point2D }
@@ -157,7 +168,8 @@ export type PickResult = { ok: true; id: EntityId } | { ok: false; message: stri
 export type PickKind = "curve" | "chain" | "text" | "circular" | "line" | "dimension" | "any" | "reference" | "insert";
 
 /** 挿入するブロックの出どころ。drawing = 図面のブロック表、library = ブロックライブラリ(Phase 20b) */
-export type BlockSource = "drawing" | "library";
+/** reference = 読み込んで、まだ置いていない外部参照(Phase 23。XREFPLACE の仮表示) */
+export type BlockSource = "drawing" | "library" | "reference";
 
 /** ブロックの基準点と、名前付きの基準点(定義の座標) */
 export type BlockAnchors = { basePoint: Point2D; points: readonly CadBlockPoint[] };
@@ -209,7 +221,7 @@ export type AppEditing = {
   createBreakPreview: (id: EntityId, first: Point2D) => (cursor: Point2D) => readonly PreviewShape[];
   /** 図面のブロックの名前(Phase 20。ブロック表の順) */
   blockNames: () => readonly string[];
-  /** 図形がブロックの参照なら、そのブロック名。参照でない・見つからないときは null */
+  /** 図形がブロックの参照なら、そのブロック名。参照でない・見つからない・外部参照(Phase 23)のときは null */
   blockNameOf: (id: EntityId) => string | null;
   /** ブロックを置いた形の仮表示を作る関数を返す(挿入点・倍率・回転[ラジアン]を渡すと、置いた形を返す)。ブロックが無ければ、空を返す関数。source を省くと図面のブロック */
   createBlockPreview: (name: string, source?: BlockSource) => (position: Point2D, scale: number, rotation: number) => readonly PreviewShape[];
@@ -225,6 +237,10 @@ export type AppEditing = {
   clipboardInfo: () => ClipboardInfo | null;
   /** クリップボードの中身を、移動量 offset だけ動かした仮表示(Phase 20c) */
   createClipboardPreview: () => (offset: Point2D) => readonly PreviewShape[];
+  /** 図面の外部参照の名前(Phase 23。外部参照の表の順) */
+  referenceNames: () => readonly string[];
+  /** 読み込んで、まだ置いていない外部参照の名前(Phase 23)。無ければ null */
+  pendingReferenceName: () => string | null;
 };
 
 /** 編集できない状態(図面が無い・準備中)。初期値と、テストで使う */
@@ -253,6 +269,8 @@ export const NO_EDITING: AppEditing = {
   attributesOf: () => null,
   clipboardInfo: () => null,
   createClipboardPreview: () => () => [],
+  referenceNames: () => [],
+  pendingReferenceName: () => null,
 };
 
 /** コマンドを始める時点のアプリの状態 */

@@ -8,10 +8,20 @@ import type { ProjectMigration } from "./projectMigration";
 const file = (version: number, extra: Record<string, unknown> = {}) => ({ format: PROJECT_FORMAT, projectVersion: version, ...extra });
 
 describe("version", () => {
-  it("the current version needs no migration; there is no migration yet (only version 1 exists)", () => {
+  it("the current version needs no migration; the only migration is version 1 → 2 (Phase 23)", () => {
     const raw = file(PROJECT_VERSION);
     expect(migrateProject(raw)).toEqual({ raw, from: PROJECT_VERSION, migrated: false });
-    expect(Object.keys(PROJECT_MIGRATIONS)).toEqual([]);
+    expect(Object.keys(PROJECT_MIGRATIONS)).toEqual(["1"]);
+  });
+
+  it("version 1 → 2: the references place (always empty in version 1) becomes an empty list; nothing else changes", () => {
+    const raw = { ...file(1), model: { units: "mm" }, references: [{ junk: true }], layouts: [] };
+    const migrated = migrateProject(raw);
+    expect(migrated.from).toBe(1);
+    expect(migrated.migrated).toBe(true);
+    expect(migrated.raw).toEqual({ ...raw, projectVersion: 2, references: [] });
+    // 入力は変えない
+    expect(raw.projectVersion).toBe(1);
   });
 
   it("refuses a file without the mark, and a broken version", () => {

@@ -7,6 +7,7 @@ import type {
   CadEntity,
   CadHorizontalAlign,
   CadVerticalAlign,
+  CadXrefState,
   DimensionAnchor,
   DimensionRef,
   LineDash,
@@ -184,7 +185,11 @@ function optional<T>(raw: Raw, key: string, read: (value: unknown) => T): T | un
  * JSON の図形を確かめて、図形にする。知らない項目は捨てる。ブロックの参照の `block`(名前)は、resolveBlock で定義にする
  * (見つからなければ断る)。正しくなければ JsonFormatError。
  */
-export function entityFromJson(value: unknown, path: string, resolveBlock: (name: string) => CadBlock | undefined): CadEntity {
+/**
+ * resolveBlock(name, external): 参照(INSERT)の定義を、名前で引く。external = 外部参照(Phase 23)として置いた参照か(外部参照の表から引く)。
+ * 引けなければ undefined(読み込みを断る)
+ */
+export function entityFromJson(value: unknown, path: string, resolveBlock: (name: string, external: boolean) => CadBlock | undefined): CadEntity {
   const raw = asObject(value, path);
   const id = asString(raw.id, `${path}.id`);
   if (id === "") fail(`${path}.id`, "空です");
@@ -296,8 +301,10 @@ export function entityFromJson(value: unknown, path: string, resolveBlock: (name
     }
     case "INSERT": {
       const name = asString(raw.block, `${path}.block`);
-      const block = resolveBlock(name);
-      if (block === undefined) fail(`${path}.block`, `ブロック「${name}」の定義がありません`);
+      // 外部参照(Phase 23)として置いた参照は、表示・ロックの状態を持ち、外部参照の表の中身を指す
+      const xref = optional(raw, "xref", (v) => asXrefState(v, `${path}.xref`));
+      const block = resolveBlock(name, xref !== undefined);
+      if (block === undefined) fail(`${path}.block`, xref !== undefined ? `外部参照「${name}」がありません` : `ブロック「${name}」の定義がありません`);
       const mirrored = optional(raw, "mirrored", (v) => asBoolean(v, `${path}.mirrored`));
       return {
         ...common,
@@ -310,11 +317,18 @@ export function entityFromJson(value: unknown, path: string, resolveBlock: (name
         scale: asNumber(raw.scale, `${path}.scale`, 1e-6, 1e6),
         ...(mirrored === true ? { mirrored } : {}),
         ...optionalAttributes(raw, path),
+        ...(xref === undefined ? {} : { xref }),
       };
     }
     default:
       return fail(`${path}.type`, `知らない図形の種類です: ${type}`);
   }
+}
+
+/** 置いた外部参照の状態(Phase 23) */
+function asXrefState(value: unknown, path: string): CadXrefState {
+  const raw = asObject(value, path);
+  return { hidden: asBoolean(raw.hidden, `${path}.hidden`), locked: asBoolean(raw.locked, `${path}.locked`) };
 }
 
 const REF_SLOTS = ["p1", "p2", "p3", "figure", "line1", "line2"] as const;
@@ -350,7 +364,7 @@ function asDimensionRef(value: unknown, path: string): DimensionRef {
  * プロジェクトファイル(Phase 21)の図形を確かめて、図形にする。entityFromJson と同じだが、元データとの対応(sourceRecord)と、
  * 寸法の関連付け(refs)も読む(どちらも、形を確かめる。指す図形があるかは、図面全体を読んでから確かめる)。
  */
-export function entityFromProjectJson(value: unknown, path: string, resolveBlock: (name: string) => CadBlock | undefined): CadEntity {
+export function entityFromProjectJson(value: unknown, path: string, resolveBlock: (name: string, external: boolean) => CadBlock | undefined): CadEntity {
   const entity = entityFromJson(value, path, resolveBlock);
   const raw = value as Raw;
   const sourceRecord = optional(raw, "sourceRecord", (v) => asSourceRecord(v, `${path}.sourceRecord`));

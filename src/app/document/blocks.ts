@@ -3,7 +3,7 @@
 //
 // 定義を直すときは、新しい定義のオブジェクトを作り、ブロック表の定義を置き換え、その名前の参照(図面の参照・ほかの定義の中の入れ子の参照)を、
 // すべて新しい定義へ向け直す(cascadeBlocks)。参照は、定義を指すだけなので、定義を直すと、配置済みの参照が、すべて変わる。
-import { blockUses, definitionPoint, expandInsert, inheritFromInsert, insertMatrix, leafCountOf, MAX_BLOCK_LEAVES } from "../../core/block/blockGeometry";
+import { blockUses, definitionPoint, expandInsert, inheritFromInsert, insertMatrix, isXref, leafCountOf, MAX_BLOCK_LEAVES } from "../../core/block/blockGeometry";
 import {
   findBasePoint,
   MAX_BASE_POINTS,
@@ -111,6 +111,14 @@ export function replacesForAll(document: CadDocument, map: (entity: CadEntity) =
   return changes;
 }
 
+/** ブロック名に使えない名前(ブロック・外部参照の名前。Phase 23: 外部参照と同じ名前のブロックは作れない) */
+export function takenBlockNames(document: CadDocument): ReadonlyArray<{ name: string }> {
+  return document.references.length === 0 ? document.blocks : [...document.blocks, ...document.references];
+}
+
+/** 外部参照を除いた理由(ブロックの操作の対象にしない。Phase 23) */
+export const XREF_NOT_BLOCK_REASON = "外部参照は、ブロックの操作の対象にできません";
+
 /** ブロックの参照の数(図面の参照だけ。定義の中の入れ子は、usedIn に名前を集める) */
 export function blockUsage(document: CadDocument): Map<string, { references: number; usedIn: string[] }> {
   const usage = new Map<string, { references: number; usedIn: string[] }>();
@@ -174,13 +182,14 @@ export function createBlock(session: DocumentSession, editability: Editability, 
   if (!Number.isFinite(input.basePoint.x) || !Number.isFinite(input.basePoint.y)) return fail("ブロックを作れませんでした: 基準点が正しくありません");
   const existing = getBlock(document, input.name.trim());
   if (existing !== undefined && !input.redefine) return fail(`ブロックを作れませんでした: ブロック「${existing.name}」は、すでにあります`);
-  const name = existing !== undefined ? { ok: true as const, value: existing.name } : validateBlockName(input.name, document.blocks);
+  const name = existing !== undefined ? { ok: true as const, value: existing.name } : validateBlockName(input.name, takenBlockNames(document));
   if (!name.ok) return fail(`ブロックを作れませんでした: ${name.error}`);
   const category = validateBlockCategory(input.category ?? "");
   if (!category.ok) return fail(`ブロックを作れませんでした: ${category.error}`);
   const targets = resolveEditTargets(editability, ids);
   const members = inDrawingOrder(document, targets.editable);
   if (members.length === 0) return fail(`ブロックを作れませんでした: 編集できる図形が選ばれていません${targets.reason === null ? "" : `(${targets.reason})`}`);
+  if (members.some((member) => isXref(member.entity))) return fail("ブロックを作れませんでした: 外部参照は、ブロックに入れられません(外部参照を選択から外してください)");
   const contents = members.map((member) => plain(member.entity));
   if (existing !== undefined && blockUses(contents, existing.name)) return fail(`ブロックを作れませんでした: 選んだ図形に、ブロック「${existing.name}」自身の参照が含まれています`);
   const tooMany = tooManyLeaves(contents);
@@ -280,8 +289,11 @@ function explodedChildren(insert: CadInsert): CadEntity[] {
 export function explodeInserts(session: DocumentSession, editability: Editability, ids: readonly EntityId[]): EditOutcome {
   const document = session.document;
   const targets = resolveEditTargets(editability, ids);
-  const inserts = inDrawingOrder(document, targets.editable).filter((item): item is { entity: CadInsert; index: number } => item.entity.type === "INSERT");
-  if (inserts.length === 0) return fail(`分解できるブロックの参照がありません${targets.reason === null ? "" : `(${targets.reason})`}`);
+  const all = inDrawingOrder(document, targets.editable).filter((item): item is { entity: CadInsert; index: number } => item.entity.type === "INSERT");
+  // 外部参照(Phase 23)は分解しない(取り込みは、別の操作)
+  const inserts = all.filter((item) => !isXref(item.entity));
+  const reason = all.length > inserts.length ? "外部参照は分解できません" : targets.reason;
+  if (inserts.length === 0) return fail(`分解できるブロックの参照がありません${reason === null ? "" : `(${reason})`}`);
   // まず、全部の形を作る(写せない中身があれば、ID を払い出す前に断る)
   let shaped: CadEntity[][];
   try {
@@ -303,8 +315,10 @@ export function explodeInserts(session: DocumentSession, editability: Editabilit
   });
   const outcome = session.apply({ label: `ブロックの参照を分解(${inserts.length}個)`, changes: [...removes, ...adds] });
   if (!outcome.ok) return fail(`分解できませんでした: ${outcome.error}`);
-  const skipped = targets.editable.length - inserts.length;
-  return { ok: true, message: `ブロックの参照 ${inserts.length} 個を分解しました(${added} 個の図形)${skipped > 0 ? `(参照でない図形 ${skipped} 個は除きました)` : ""}` };
+  const xrefs = all.length - inserts.length;
+  const skipped = targets.editable.length - all.length;
+  const notes = `${skipped > 0 ? `(参照でない図形 ${skipped} 個は除きました)` : ""}${xrefs > 0 ? `(外部参照 ${xrefs} 個は分解できないため除きました)` : ""}`;
+  return { ok: true, message: `ブロックの参照 ${inserts.length} 個を分解しました(${added} 個の図形)${notes}` };
 }
 
 /**
@@ -314,9 +328,11 @@ export function explodeInserts(session: DocumentSession, editability: Editabilit
 export function makeIndependent(session: DocumentSession, editability: Editability, ids: readonly EntityId[]): EditOutcome {
   const document = session.document;
   const targets = resolveEditTargets(editability, ids);
-  const inserts = inDrawingOrder(document, targets.editable).filter((item): item is { entity: CadInsert; index: number } => item.entity.type === "INSERT");
-  if (inserts.length === 0) return fail(`独立させるブロックの参照がありません${targets.reason === null ? "" : `(${targets.reason})`}`);
-  const taken = new Set(document.blocks.map((block) => keyOf(block.name)));
+  const all = inDrawingOrder(document, targets.editable).filter((item): item is { entity: CadInsert; index: number } => item.entity.type === "INSERT");
+  const inserts = all.filter((item) => !isXref(item.entity));
+  const reason = all.length > inserts.length ? XREF_NOT_BLOCK_REASON : targets.reason;
+  if (inserts.length === 0) return fail(`独立させるブロックの参照がありません${reason === null ? "" : `(${reason})`}`);
+  const taken = new Set(takenBlockNames(document).map((block) => keyOf(block.name)));
   const copies = new Map<string, CadBlock>();
   const changes: Change[] = [];
   for (const { entity } of inserts) {
@@ -360,7 +376,7 @@ export function renameBlock(session: DocumentSession, from: string, to: string):
   const document = session.document;
   const block = getBlock(document, from);
   if (block === undefined) return fail(`ブロック「${from}」がありません`);
-  const name = validateBlockName(to, document.blocks, block.name);
+  const name = validateBlockName(to, takenBlockNames(document), block.name);
   if (!name.ok) return fail(`名前を変えられませんでした: ${name.error}`);
   if (name.value === block.name) return fail("名前が同じです");
   const cascade = cascadeBlocks(document, new Map([[keyOf(block.name), { ...block, name: name.value }]]));
@@ -415,6 +431,7 @@ export function addBasePoint(session: DocumentSession, editability: Editability,
   const document = session.document;
   const insert = getEntity(document, insertId);
   if (insert === undefined || insert.type !== "INSERT") return fail("基準点を付けられませんでした: ブロックの参照が見つかりません");
+  if (isXref(insert)) return fail(`基準点を付けられませんでした: ${XREF_NOT_BLOCK_REASON}`);
   const why = editability.reasonFor(insertId);
   if (why !== null) return fail(`基準点を付けられませんでした: ${why}`);
   const block = getBlock(document, insert.block.name);

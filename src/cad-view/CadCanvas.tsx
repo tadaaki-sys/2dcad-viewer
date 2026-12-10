@@ -4,6 +4,7 @@ import { Camera } from "../core/view/Camera";
 import { CanvasRenderer } from "./renderer/CanvasRenderer";
 import type { DragSelectionBox, Renderer } from "./renderer/Renderer";
 import { findEntitiesInBox, findEntitiesNearPoint } from "../core/selection/Selection";
+import { isLockedXref } from "../core/block/blockGeometry";
 import type { SnapCandidate } from "../core/snap/SnapEngine";
 import { ObjectTrackingAcquirer } from "../core/tracking/acquisition";
 import { resolveCursor } from "../core/tracking/resolveCursor";
@@ -615,7 +616,7 @@ export const CadCanvas = forwardRef<CadCanvasHandle, CadCanvasProps>(function Ca
           worldPoint,
           toleranceWorld,
           stateRef.current.spatialIndex,
-        );
+        ).filter((entity) => !isLockedXref(entity));
         overlapCycleRef.current = null; // Ctrl+Clickは巡回選択とは独立した操作として扱う
         const hitEntity = candidates[0] ?? null;
         if (!hitEntity) return; // Ctrl+空白クリックは選択状態を変えない
@@ -643,13 +644,14 @@ export const CadCanvas = forwardRef<CadCanvasHandle, CadCanvasProps>(function Ca
         stateRef.current.onSelectionChange(new Set());
         return;
       }
+      // ロックされた外部参照(Phase 23)は、選べない(ロックされたレイヤーの図形と同じ)
       const candidates = findEntitiesNearPoint(
         currentModel.entities,
         currentVisible,
         worldPoint,
         toleranceWorld,
         stateRef.current.spatialIndex,
-      );
+      ).filter((entity) => !isLockedXref(entity));
 
       if (candidates.length === 0) {
         overlapCycleRef.current = null;
@@ -688,7 +690,7 @@ export const CadCanvas = forwardRef<CadCanvasHandle, CadCanvasProps>(function Ca
         max: { x: Math.max(startWorld.x, endWorld.x), y: Math.max(startWorld.y, endWorld.y) },
       };
       const mode = startScreen.x <= endScreen.x ? "window" : "crossing";
-      const hitEntities = findEntitiesInBox(currentModel.entities, currentVisible, box, mode, stateRef.current.spatialIndex);
+      const hitEntities = findEntitiesInBox(currentModel.entities, currentVisible, box, mode, stateRef.current.spatialIndex).filter((entity) => !isLockedXref(entity));
       const hitIds = hitEntities.map((entity) => entity.id);
 
       if (event.ctrlKey || event.metaKey) {

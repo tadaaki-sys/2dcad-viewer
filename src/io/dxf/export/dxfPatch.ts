@@ -61,6 +61,8 @@ export type PatchInput = {
   templateDimensionValues?: CadDimension["values"];
   /** 新しい図面のとき、空の DXF の文字スタイル Standard のフォントのファイル */
   templateTextFont?: string;
+  /** 外部参照として書くブロック(Phase 23。中身を書かず、参照するファイルの名前を書く) → ファイルの名前 */
+  externalBlocks?: ReadonlyMap<CadBlock, string>;
 };
 
 /** 読み直したときに、こうなるはずの図形(確かめ用)。mode = 比べ方 */
@@ -146,6 +148,14 @@ function braceGroups(groups: readonly DxfGroup[], from: number, to: number): Arr
 function xdataStart(groups: readonly DxfGroup[], end: number): number {
   for (let i = 1; i < end; i++) if (groups[i].code >= 1000) return i;
   return end;
+}
+
+/**
+ * 配列の後ろに、別の配列の要素を足す。push(...items) は、要素が多い(大きな外部参照・ブロックの中身。数十万個)と、
+ * 引数の数の上限でスタックがあふれるため、1つずつ足す
+ */
+function appendAll<T>(target: T[], items: readonly T[]): void {
+  for (const item of items) target.push(item);
 }
 
 export function patchDrawing(input: PatchInput): PatchResult {
@@ -333,10 +343,10 @@ export function patchDrawing(input: PatchInput): PatchResult {
   const renamedBlocks: string[] = [];
   let blockDepth = 0;
 
-  const defineBlock = (name: string, flags: number, basePoint: { x: number; y: number }, writeContents: (recordHandle: string) => DxfGroup[][]): void => {
+  const defineBlock = (name: string, flags: number, basePoint: { x: number; y: number }, writeContents: (recordHandle: string) => DxfGroup[][], xrefPath = ""): void => {
     const recordHandle = addTableRecord(blockRecords, name, (handle, owner) => blockRecord(name, handle, owner));
     usedBlockNames.add(upper(name));
-    const begin = blockBegin(name, allocateHandle(), recordHandle, basePoint, flags);
+    const begin = blockBegin(name, allocateHandle(), recordHandle, basePoint, flags, "0", xrefPath);
     const contents = writeContents(recordHandle);
     newBlocks.push({ groups: [begin, ...contents, blockEnd(allocateHandle(), recordHandle)] });
   };
@@ -365,8 +375,14 @@ export function patchDrawing(input: PatchInput): PatchResult {
       usedBlockNames.add(upper(name));
       blockDepth++;
       try {
-        const flags = attributeDefinitionsOf(block).length > 0 ? 2 : 0;
-        defineBlock(name, flags, block.basePoint, (recordHandle) => block.entities.map((child) => entityRecordGroups(child, context, { handle: allocateHandle(), owner: recordHandle, place: "block" })));
+        const xrefPath = input.externalBlocks?.get(block);
+        if (xrefPath !== undefined) {
+          // 外部参照(70 = 4)。中身は書かない(開くソフトが、参照するファイルから読む)
+          defineBlock(name, 4, block.basePoint, () => [], xrefPath);
+        } else {
+          const flags = attributeDefinitionsOf(block).length > 0 ? 2 : 0;
+          defineBlock(name, flags, block.basePoint, (recordHandle) => block.entities.map((child) => entityRecordGroups(child, context, { handle: allocateHandle(), owner: recordHandle, place: "block" })));
+        }
       } finally {
         blockDepth--;
       }
@@ -534,11 +550,12 @@ export function patchDrawing(input: PatchInput): PatchResult {
       return [{ entity: asRead(entity), mode, what }];
     }
     if (entity.type === "INSERT") {
-      if (depth >= MAX_BLOCK_DEPTH) return [];
+      // 外部参照として書いた参照は、読み直しても、中身が無い(参照するファイルは読まない)
+      if (depth >= MAX_BLOCK_DEPTH || input.externalBlocks?.has(entity.block) === true) return [];
       const result: ExpectedEntity[] = [];
       // 属性定義の文字(参照の値)は、DXF では ATTRIB になり、読み込みでは表示されない
       const withoutAttributes = { ...entity, block: { ...entity.block, entities: entity.block.entities.filter((child) => !isAttributeDefinition(child)) } };
-      for (const child of expandInsert(withoutAttributes)) result.push(...expectedLeaves(child, what, "leaf", depth + 1));
+      for (const child of expandInsert(withoutAttributes)) appendAll(result, expectedLeaves(child, what, "leaf", depth + 1));
       return result;
     }
     if (entity.type === "DIMENSION") {
@@ -704,7 +721,7 @@ export function patchDrawing(input: PatchInput): PatchResult {
   for (const piece of pieces) {
     if (piece.kind === "new") {
       chunks.push(piece.bytes);
-      expected.push(...piece.expected);
+      appendAll(expected, piece.expected);
       if (piece.handle !== null) outputOrder.push({ handle: piece.handle, record: null, glued: false });
       continue;
     }
@@ -715,7 +732,7 @@ export function patchDrawing(input: PatchInput): PatchResult {
       const own = handleOfRecord(piece.record);
       if (own !== null) outputOrder.push({ handle: own, record: piece.record, glued: false });
     }
-    expected.push(...(expectedOfRecord.get(piece.record) ?? []));
+    appendAll(expected, expectedOfRecord.get(piece.record) ?? []);
     for (const follower of glued.get(piece.record) ?? []) keepRecord(follower, true);
   }
   addSplice(entitiesSection.bodyStart, entitiesSection.endSec, concat(chunks));

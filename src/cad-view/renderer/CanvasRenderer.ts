@@ -14,7 +14,7 @@ import { drawTracking } from "./trackingRender";
 import { layoutTextLines, TEXT_LINE_HEIGHT_FACTOR } from "../../core/text/textLayout";
 import { cssFontFamily } from "../../core/text/textStyle";
 import { BOUNDS_STRIDE } from "../../core/spatial/entityBounds";
-import { visibleLeaves } from "../../core/block/blockGeometry";
+import { isLockedXref, visibleLeaves } from "../../core/block/blockGeometry";
 
 const LINE_WIDTH_PX = 1;
 const HIGHLIGHT_LINE_WIDTH_PX = 2.5;
@@ -563,7 +563,8 @@ export class CanvasRenderer implements Renderer {
     const place = (original: CadEntity, boundsAt: number, selected: boolean, faded: boolean): void => {
       if (!visibleLayerNames.has(original.layer)) return;
       if (original.type === "INSERT") {
-        const fadeChildren = faded || isLocked(original.layer);
+        // ロックされた外部参照(Phase 23)も、ロックされたレイヤーと同じく、薄く描く
+        const fadeChildren = faded || isLocked(original.layer) || isLockedXref(original);
         for (const leaf of visibleLeaves(original, visibleLayerNames)) place(leaf, -1, selected, fadeChildren);
         return;
       }

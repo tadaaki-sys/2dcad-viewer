@@ -87,9 +87,16 @@ export function withLockedLayers(base: Editability, getDocument: () => CadDocume
     if (document === null) return null;
     const index = document.indexById.get(id);
     if (index === undefined) return null;
-    const layerName = document.entities[index].layer;
+    const entity = document.entities[index];
+    const layerName = entity.layer;
     const layer = document.layers[document.layerIndexByName.get(layerName) ?? -1];
-    return layer !== undefined && layer.locked === true ? `レイヤー「${layerName}」はロックされています` : null;
+    if (layer !== undefined && layer.locked === true) return `レイヤー「${layerName}」はロックされています`;
+    // 外部参照(Phase 23)の、ロック・非表示
+    if (entity.type === "INSERT" && entity.xref !== undefined) {
+      if (entity.xref.locked) return `外部参照「${entity.block.name}」はロックされています`;
+      if (entity.xref.hidden) return `外部参照「${entity.block.name}」は非表示です`;
+    }
+    return null;
   };
   return { isEditable: (id) => reasonFor(id) === null, reasonFor };
 }

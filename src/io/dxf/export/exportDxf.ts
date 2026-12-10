@@ -28,6 +28,8 @@ import { templateDxfBytes, VERSION_NUMBER } from "./dxfTemplate";
 import type { DxfExportVersion } from "./dxfTemplate";
 import { createDxfStringEncoder } from "./dxfTextEncoding";
 import { entityMismatch } from "./entityCompare";
+import { prepareXrefsForExport } from "./dxfXrefs";
+import type { XrefExportChoices } from "./dxfXrefs";
 import type { ColorsMatch } from "./entityCompare";
 
 /** 版の文字コード(2007 以降は UTF-8。それより前は、日本語の Shift_JIS) */
@@ -40,6 +42,8 @@ export type DxfExportRequest = {
   /** 取り込んだ元の DXF(DWG なら変換後)。新しい図面なら null */
   sourceBytes: Uint8Array | null;
   version: DxfExportVersion;
+  /** 外部参照(Phase 23)ごとの書き方(書き出しの画面で選んだもの)。無い名前は、既定の書き方 */
+  xrefModes?: XrefExportChoices;
 };
 
 export type DxfExportMode = "patch" | "rebuild" | "new";
@@ -242,7 +246,10 @@ function standardTextFont(content: ProjectContent): string {
 
 /** DXF を書き出す。書き出せない・確かめで違いが見つかったときは、例外 */
 export function exportDxf(request: DxfExportRequest): DxfExportResult {
-  const { content, sourceBytes, version } = request;
+  const { sourceBytes, version } = request;
+  // 外部参照(Phase 23)を、書き出す形にする(バインドする参照はブロックに、非表示の参照は取り除く)。以降は、直した図面を書いて確かめる
+  const xrefs = prepareXrefsForExport(request.content.document, request.xrefModes ?? {});
+  const content: ProjectContent = xrefs.document === request.content.document ? request.content : { ...request.content, document: xrefs.document };
   const versionNumber = VERSION_NUMBER[version];
   const notes: string[] = [];
   let mode: DxfExportMode = "new";
@@ -283,8 +290,9 @@ export function exportDxf(request: DxfExportRequest): DxfExportResult {
     imported,
     templateDimensionValues,
     templateTextFont,
+    externalBlocks: xrefs.external,
   });
-  notes.push(...patched.notes);
+  notes.push(...xrefs.notes, ...patched.notes);
 
   let bytes = patched.bytes;
   let converted = false;

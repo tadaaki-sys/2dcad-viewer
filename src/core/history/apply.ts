@@ -3,13 +3,15 @@
 import type { CadDocument } from "../model/document";
 import { parseNewEntityCounter } from "../model/ids";
 import type { EntityId } from "../model/ids";
-import type { CadBlock, CadEntity, CadGroup, CadLayer } from "../../types/cad";
+import type { CadBlock, CadEntity, CadGroup, CadLayer, CadReference } from "../../types/cad";
 import type { Change, ChangeSet } from "./changeSet";
 
 export type ApplyResult = { ok: true; document: CadDocument } | { ok: false; error: string };
 
-/** layers・ltScale・groups・blocks は、この変更でレイヤー表・線種尺度・グループ表・ブロック表が変わったときだけ入る */
-type Applied = { ok: true; entities: CadEntity[]; nextNewId: number; layers?: CadLayer[]; ltScale?: number; groups?: CadGroup[]; blocks?: CadBlock[] } | { ok: false; error: string };
+/** layers・ltScale・groups・blocks・references は、この変更でレイヤー表・線種尺度・グループ表・ブロック表・外部参照の表が変わったときだけ入る */
+type Applied =
+  | { ok: true; entities: CadEntity[]; nextNewId: number; layers?: CadLayer[]; ltScale?: number; groups?: CadGroup[]; blocks?: CadBlock[]; references?: CadReference[] }
+  | { ok: false; error: string };
 
 /** レイヤーの定義(名前・色・線種・線の太さ・ロック)が同じか。表示・非表示は履歴の対象外なので、比べない */
 export function sameLayerDefinition(a: CadLayer, b: CadLayer): boolean {
@@ -57,6 +59,7 @@ function checkBlocks(original: CadDocument, result: ApplyResult, changes: readon
   if (!result.ok) return result;
   const document = result.document;
   const blocksChanged = document.blocks !== original.blocks;
+  const referencesChanged = document.references !== original.references;
   const layersChanged = document.layers !== original.layers;
   // 名前(大文字) → 表の定義。必要になったときに1回だけ作る(参照ごとに表を探さない)
   let byKey: Map<string, CadBlock> | null = null;
@@ -70,19 +73,42 @@ function checkBlocks(original: CadDocument, result: ApplyResult, changes: readon
     }
     return byKey.get(name.toUpperCase());
   };
-  const pointsAtTable = (entity: CadEntity): boolean => entity.type !== "INSERT" || tableOf(entity.block.name) === entity.block;
-  if (blocksChanged) {
+  // 外部参照(Phase 23): 名前(大文字) → 表の定義の中身
+  let referenceByKey: Map<string, CadBlock> | null = null;
+  const referenceOf = (name: string): CadBlock | undefined => {
+    if (referenceByKey === null) {
+      referenceByKey = new Map();
+      for (const reference of document.references) {
+        const key = reference.name.toUpperCase();
+        if (!referenceByKey.has(key)) referenceByKey.set(key, reference.block);
+      }
+    }
+    return referenceByKey.get(name.toUpperCase());
+  };
+  const pointsAtTable = (entity: CadEntity): boolean =>
+    entity.type !== "INSERT" || (entity.xref !== undefined ? referenceOf(entity.block.name) === entity.block : tableOf(entity.block.name) === entity.block);
+  if (blocksChanged || referencesChanged) {
     const names = new Set<string>();
     for (const block of document.blocks) {
       const key = block.name.toUpperCase();
       if (names.has(key)) return fail(`ブロック名「${block.name}」が重なります`);
       names.add(key);
     }
+    for (const reference of document.references) {
+      const key = reference.name.toUpperCase();
+      if (names.has(key)) return fail(`外部参照の名前「${reference.name}」が、ほかの外部参照・ブロックと重なります`);
+      if (reference.block.name !== reference.name) return fail(`外部参照「${reference.name}」の中身の名前が、外部参照の名前と違います`);
+      names.add(key);
+    }
     for (const entity of document.entities) {
-      if (!pointsAtTable(entity)) return fail(`図形 ${entity.id} が、ブロック表に無い(古い)定義「${(entity as { block: CadBlock }).block.name}」を指すことになります`);
+      if (!pointsAtTable(entity)) {
+        const kind = entity.type === "INSERT" && entity.xref !== undefined ? "外部参照の表" : "ブロック表";
+        return fail(`図形 ${entity.id} が、${kind}に無い(古い)定義「${(entity as { block: CadBlock }).block.name}」を指すことになります`);
+      }
     }
     for (const block of document.blocks) {
       for (const entity of block.entities) {
+        if (entity.type === "INSERT" && entity.xref !== undefined) return fail(`ブロック「${block.name}」の中に、外部参照は入れられません`);
         if (!pointsAtTable(entity)) return fail(`ブロック「${block.name}」の中の参照が、ブロック表に無い(古い)定義を指すことになります`);
       }
     }
@@ -91,7 +117,7 @@ function checkBlocks(original: CadDocument, result: ApplyResult, changes: readon
   } else {
     for (const change of changes) {
       const entity = change.kind === "add" ? change.entity : change.kind === "replace" ? change.after : null;
-      if (entity !== null && !pointsAtTable(entity)) return fail(`図形 ${entity.id} が、ブロック表に無い(古い)定義を指しています`);
+      if (entity !== null && !pointsAtTable(entity)) return fail(`図形 ${entity.id} が、${entity.type === "INSERT" && entity.xref !== undefined ? "外部参照の表" : "ブロック表"}に無い(古い)定義を指しています`);
     }
   }
   if ((blocksChanged || layersChanged) && document.blocks.length > 0) {
@@ -168,7 +194,10 @@ const isSideChange = (change: Change): boolean =>
   change.kind === "groupReplace" ||
   change.kind === "blockAdd" ||
   change.kind === "blockRemove" ||
-  change.kind === "blockReplace";
+  change.kind === "blockReplace" ||
+  change.kind === "referenceAdd" ||
+  change.kind === "referenceRemove" ||
+  change.kind === "referenceReplace";
 
 /**
  * 「並びの位置を変えない変更 → 削除だけの並び → 追加だけの並び → 並びの位置を変えない変更」の形の変更を、
@@ -218,7 +247,7 @@ function finish(document: CadDocument, applied: Applied): ApplyResult {
   for (let i = 0; i < entities.length; i++) indexById.set(entities[i].id, i);
   if (indexById.size !== entities.length) return fail("適用すると図形IDが重複します");
   const next: CadDocument = { ...document, entities, indexById, nextNewId };
-  if (applied.layers === undefined && applied.ltScale === undefined && applied.groups === undefined && applied.blocks === undefined) return { ok: true, document: next };
+  if (applied.layers === undefined && applied.ltScale === undefined && applied.groups === undefined && applied.blocks === undefined && applied.references === undefined) return { ok: true, document: next };
   return {
     ok: true,
     document: {
@@ -227,6 +256,7 @@ function finish(document: CadDocument, applied: Applied): ApplyResult {
       ...(applied.ltScale === undefined ? {} : { ltScale: applied.ltScale }),
       ...(applied.groups === undefined ? {} : { groups: applied.groups }),
       ...(applied.blocks === undefined ? {} : { blocks: applied.blocks }),
+      ...(applied.references === undefined ? {} : { references: applied.references }),
     },
   };
 }
@@ -314,6 +344,7 @@ function applySequentially(document: CadDocument, changes: readonly Change[]): A
   let ltScale: number | undefined;
   let groups: CadGroup[] | null = null;
   let blocks: CadBlock[] | null = null;
+  let references: CadReference[] | null = null;
   const structural = changes.some((c) => c.kind === "layerAdd" || c.kind === "layerRemove" || (c.kind === "layerReplace" && c.before.name !== c.after.name));
   const layerExists = (name: string) => document.layerIndexByName.has(name);
 
@@ -388,6 +419,26 @@ function applySequentially(document: CadDocument, changes: readonly Change[]): A
       }
       continue;
     }
+    if (change.kind === "referenceAdd" || change.kind === "referenceRemove" || change.kind === "referenceReplace") {
+      if (references === null) references = document.references.slice();
+      const index = change.index;
+      if (!Number.isInteger(index) || index < 0) return fail(`${where}: 位置が正しくありません: ${index}`);
+      if (change.kind === "referenceAdd") {
+        if (index > references.length) return fail(`${where}: 位置が範囲外です: ${index}`);
+        if (references.some((r) => r.name.toUpperCase() === change.reference.name.toUpperCase())) return fail(`${where}: 外部参照の名前がすでに使われています: ${change.reference.name}`);
+        references.splice(index, 0, change.reference);
+      } else if (change.kind === "referenceRemove") {
+        if (index >= references.length) return fail(`${where}: 位置が範囲外です: ${index}`);
+        if (references[index] !== change.reference) return fail(`${where}: その位置の外部参照が、削除しようとした外部参照と一致しません: ${change.reference.name}`);
+        references.splice(index, 1);
+      } else {
+        if (index >= references.length) return fail(`${where}: 位置が範囲外です: ${index}`);
+        if (references[index] !== change.before) return fail(`${where}: その位置の外部参照が、置き換えようとした外部参照と一致しません: ${change.before.name}`);
+        if (references.some((r, i) => i !== index && r.name.toUpperCase() === change.after.name.toUpperCase())) return fail(`${where}: 外部参照の名前がすでに使われています: ${change.after.name}`);
+        references[index] = change.after;
+      }
+      continue;
+    }
     if (change.kind === "ltScale") {
       const current = ltScale ?? document.ltScale;
       if (current !== change.before) return fail(`${where}: 線種尺度が、変更の前の値と一致しません: ${current}`);
@@ -456,5 +507,6 @@ function applySequentially(document: CadDocument, changes: readonly Change[]): A
     ...(ltScale === undefined ? {} : { ltScale }),
     ...(groups === null ? {} : { groups }),
     ...(blocks === null ? {} : { blocks }),
+    ...(references === null ? {} : { references }),
   };
 }

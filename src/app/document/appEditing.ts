@@ -7,7 +7,7 @@ import { BOUNDS_STRIDE, computeAllEntityBounds } from "../../core/spatial/entity
 import { getBlock, getEntity } from "../../core/model";
 import { composeAffine, rotationMatrix, scaleMatrix, translationMatrix } from "../../core/geometry/transform";
 import type { EntityId } from "../../core/model";
-import type { CadBlock, CadEntity, CadInsert } from "../../types/cad";
+import type { CadBlock, CadEntity, CadInsert, CadReference } from "../../types/cad";
 import { attributeDefinitionsOf } from "../../core/block/blockAttributes";
 import { entryTopBlock } from "../../core/block/blockLibrary";
 import type { LibraryEntry } from "../../core/block/blockLibrary";
@@ -39,6 +39,8 @@ export type AppEditingSources = {
   getLibrary?: () => readonly LibraryEntry[];
   /** クリップボードの中身(Phase 20c)。省略すると、空 */
   getClipboard?: () => Clipboard | null;
+  /** 読み込んで、まだ置いていない外部参照(Phase 23)。省略すると、無し */
+  getPendingReference?: () => CadReference | null;
 }
 
 export function createAppEditing(sources: AppEditingSources): AppEditing {
@@ -124,7 +126,8 @@ export function createAppEditing(sources: AppEditingSources): AppEditing {
     blockNameOf: (id) => {
       const session = sources.getSession();
       const entity = session === null ? undefined : getEntity(session.document, id);
-      return entity !== undefined && entity.type === "INSERT" ? entity.block.name : null;
+      // 外部参照(Phase 23)は、ブロックではない(BEDIT・BPOINT・ATTEDIT の対象にしない)
+      return entity !== undefined && entity.type === "INSERT" && entity.xref === undefined ? entity.block.name : null;
     },
     createBlockPreview: (name, source = "drawing") => {
       const block = blockFrom(name, source);
@@ -162,6 +165,8 @@ export function createAppEditing(sources: AppEditingSources): AppEditing {
       const entity = session === null ? undefined : getEntity(session.document, id);
       return entity === undefined || entity.type !== "INSERT" ? null : insertAttributesOf(entity).map(({ tag, prompt, value }) => ({ tag, prompt, value }));
     },
+    referenceNames: () => sources.getSession()?.document.references.map((reference) => reference.name) ?? [],
+    pendingReferenceName: () => sources.getPendingReference?.()?.name ?? null,
     blockAnchors: (name, source = "drawing") => {
       const block = blockFrom(name, source);
       return block === undefined ? null : { basePoint: block.basePoint, points: block.basePoints ?? [] };
@@ -174,6 +179,10 @@ export function createAppEditing(sources: AppEditingSources): AppEditing {
    */
   function blockFrom(name: string, source: BlockSource): CadBlock | undefined {
     const session = sources.getSession();
+    if (source === "reference") {
+      const pending = sources.getPendingReference?.() ?? null;
+      return pending !== null && pending.name.toUpperCase() === name.trim().toUpperCase() ? pending.block : undefined;
+    }
     if (source === "library") {
       const key = name.trim().toUpperCase();
       const entry = (sources.getLibrary?.() ?? []).find((item) => item.name.toUpperCase() === key);

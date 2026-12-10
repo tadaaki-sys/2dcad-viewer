@@ -2,7 +2,8 @@ import { distance, normalizeArcSpan, pointOnArc, pointOnEllipse } from "../geome
 import { getEntitySegments } from "../geometry/entityGeometry";
 import type { CadEntity, Point2D } from "../../types/cad";
 import type { SpatialIndex } from "../spatial/SpatialIndex";
-import { flattenVisibleEntities, insertNamedPoints } from "../block/blockGeometry";
+import { insertNamedPoints, isHiddenXref } from "../block/blockGeometry";
+import { flattenVisibleEntitiesNear } from "./insertLeaves";
 import { collectCenterCandidates, collectQuadrantCandidates } from "./centerQuadrantCandidates";
 import { collectExtensionCandidates } from "./extensionCandidates";
 import { collectIntersectionCandidates } from "./intersectionCandidates";
@@ -140,7 +141,7 @@ export type SnapOptions = {
 function collectInsertionCandidates({ insertEntities, visibleLayerNames, worldPoint, toleranceWorld }: GeneratorContext): SnapCandidate[] {
   const results: SnapCandidate[] = [];
   for (const entity of insertEntities) {
-    if (entity.type !== "INSERT" || !visibleLayerNames.has(entity.layer)) continue;
+    if (entity.type !== "INSERT" || !visibleLayerNames.has(entity.layer) || isHiddenXref(entity)) continue;
     if (distance(entity.position, worldPoint) <= toleranceWorld) results.push({ point: entity.position, type: "insertion" });
     for (const { name, point } of insertNamedPoints(entity)) {
       if (distance(point, worldPoint) <= toleranceWorld) results.push({ point, type: "insertion", label: name });
@@ -288,8 +289,11 @@ export function findSnapPoint(
   };
 
   // 端点・中点・交点・最近点などは図形自身の上にあるので、カーソル周辺にバウンディングボックスがある図形だけ調べればよい
-  const nearbyIds = queryIds(Math.max(toleranceWorld, nearestTolerance));
+  const nearbyRadius = Math.max(toleranceWorld, nearestTolerance);
+  const nearbyIds = queryIds(nearbyRadius);
   const nearbyEntities = nearbyIds === null ? entities : nearbyIds.map((i) => entities[i]);
+  // 参照の中身も、カーソルの近く(外接の矩形が、調べる範囲に触れるもの)だけに絞る(Phase 23。大きな外部参照で、全部の中身を調べないため)
+  const boxOf = (radius: number) => ({ minX: worldPoint.x - radius, minY: worldPoint.y - radius, maxX: worldPoint.x + radius, maxY: worldPoint.y + radius });
 
   let best: SnapCandidate | null = null;
   const objectTypesEnabled = GENERATORS.some((g) => enabled.has(g.type));
@@ -297,14 +301,14 @@ export function findSnapPoint(
     const wantsCenter = enabled.has("center");
     // ブロックの参照は、中身(入れ子を含む)へ展開してから調べる(中身の端点・中点などへ吸着する)。非表示のレイヤーの参照は、描かないので、中身ごと除く
     const context: GeneratorContext = {
-      entities: flattenVisibleEntities(nearbyEntities, visibleLayerNames),
+      entities: flattenVisibleEntitiesNear(nearbyEntities, visibleLayerNames, boxOf(nearbyRadius)),
       insertEntities: nearbyEntities,
       visibleLayerNames,
       worldPoint,
       toleranceWorld,
       fromPoint: options.fromPoint ?? null,
-      centerEntities: wantsCenter ? flattenVisibleEntities(centerEntitiesFor(entities, index, nearbyIds, worldPoint, toleranceWorld), visibleLayerNames) : [],
-      extensionEntities: acquire > 0 ? flattenVisibleEntities(queryEntities(acquire), visibleLayerNames) : [],
+      centerEntities: wantsCenter ? flattenVisibleEntitiesNear(centerEntitiesFor(entities, index, nearbyIds, worldPoint, toleranceWorld), visibleLayerNames, boxOf(toleranceWorld), true) : [],
+      extensionEntities: acquire > 0 ? flattenVisibleEntitiesNear(queryEntities(acquire), visibleLayerNames, boxOf(acquire)) : [],
       extensionAcquireWorld: acquire,
     };
     let bestDistance = toleranceWorld;
@@ -321,7 +325,7 @@ export function findSnapPoint(
   }
 
   // 端点などが無いときだけ、近くの線の上の最も近い点へ吸い付く(端点などが常に優先)
-  if (!best && nearestTolerance > 0) best = findNearestOnLine(flattenVisibleEntities(nearbyEntities, visibleLayerNames), visibleLayerNames, worldPoint, nearestTolerance);
+  if (!best && nearestTolerance > 0) best = findNearestOnLine(flattenVisibleEntitiesNear(nearbyEntities, visibleLayerNames, boxOf(nearbyRadius)), visibleLayerNames, worldPoint, nearestTolerance);
 
   // それも無いときだけ、格子点へ吸い付く(許容距離は無く、いちばん近い格子点)
   if (!best && enabled.has("grid") && options.gridSpacing !== undefined) {
