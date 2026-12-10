@@ -7,72 +7,13 @@
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
 import { factoryLayoutDxf } from "../src/regression/fixtures";
-import { calibrate, openDrawing, propertyPanel } from "./helpers";
+import { calibrate, fakeFs, installFakeFileSystem, openDrawing, propertyPanel } from "./helpers";
 import type { Mapping } from "./helpers";
 // window.__cadDev の型を取り込む(読み込むだけで、実行はしない)
 import type {} from "../src/devHooks";
 
 const log = (page: Page) => page.getByTestId("command-line-log");
 const input = (page: Page) => page.getByTestId("command-line-input");
-
-type FakeFs = { files: Record<string, number[]>; saveDialogs: number; writes: number };
-
-/** File System Access API の偽物(メモリの中のファイル)を、ページを開く前に入れる。ファイルは sessionStorage に写し、再読み込みしても残す */
-async function installFakeFileSystem(page: Page): Promise<void> {
-  await page.addInitScript(() => {
-    const KEY = "__fakeFs";
-    type State = { files: Record<string, number[]>; saveDialogs: number; writes: number };
-    const load = (): State => JSON.parse(sessionStorage.getItem(KEY) ?? '{"files":{},"saveDialogs":0,"writes":0}') as State;
-    const store = (state: State) => sessionStorage.setItem(KEY, JSON.stringify(state));
-    const w = window as unknown as Record<string, unknown>;
-    w.__fakeFs = () => load();
-    const handleFor = (name: string) => ({
-      kind: "file",
-      name,
-      async getFile() {
-        const bytes = new Uint8Array(load().files[name] ?? []);
-        return new File([bytes], name);
-      },
-      async queryPermission() {
-        return "granted";
-      },
-      async requestPermission() {
-        return "granted";
-      },
-      async createWritable() {
-        const chunks: Uint8Array[] = [];
-        return {
-          async write(data: Uint8Array) {
-            chunks.push(new Uint8Array(data));
-          },
-          async close() {
-            const total = chunks.reduce((n, c) => n + c.length, 0);
-            const out = new Uint8Array(total);
-            let offset = 0;
-            for (const c of chunks) {
-              out.set(c, offset);
-              offset += c.length;
-            }
-            const state = load();
-            state.files[name] = Array.from(out);
-            state.writes++;
-            store(state);
-          },
-          async abort() {},
-        };
-      },
-    });
-    w.showSaveFilePicker = async (options?: { suggestedName?: string }) => {
-      const state = load();
-      state.saveDialogs++;
-      store(state);
-      return handleFor((w.__nextSaveName as string | undefined) ?? options?.suggestedName ?? "drawing.cadproj");
-    };
-    w.showOpenFilePicker = async () => [handleFor(w.__nextOpenName as string)];
-  });
-}
-
-const fakeFs = (page: Page): Promise<FakeFs> => page.evaluate(() => (window as unknown as { __fakeFs: () => FakeFs }).__fakeFs());
 
 async function typeCommand(page: Page, text: string): Promise<void> {
   await input(page).focus();

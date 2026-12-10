@@ -18,6 +18,7 @@ type PickerWindow = Window & {
 };
 
 const PROJECT_TYPE: PickerType = { description: "2D CAD プロジェクト", accept: { "application/zip": [PROJECT_FILE_EXTENSION] } };
+const DXF_TYPE: PickerType = { description: "DXF 図面", accept: { "application/dxf": [".dxf"] } };
 const DRAWING_TYPE: PickerType = { description: "図面(DXF・DWG・プロジェクト)", accept: { "application/octet-stream": [".dxf", ".dwg", PROJECT_FILE_EXTENSION] } };
 
 /** 上書き保存(File System Access API)が使えるか */
@@ -44,12 +45,12 @@ export async function pickFileToOpen(): Promise<{ file: File; handle: FileSystem
   }
 }
 
-/** 保存先を選ぶ(名前を付けて保存)。取り消したら null */
-export async function pickSaveTarget(suggestedName: string): Promise<FileSystemFileHandle | null> {
+/** 保存先を選ぶ(名前を付けて保存)。kind = 保存するファイルの種類(プロジェクトファイル・DXF)。取り消したら null */
+export async function pickSaveTarget(suggestedName: string, kind: "project" | "dxf" = "project"): Promise<FileSystemFileHandle | null> {
   const w = window as PickerWindow;
   if (w.showSaveFilePicker === undefined) throw new Error("このブラウザでは、保存先を選ぶ画面を開けません");
   try {
-    return await w.showSaveFilePicker({ suggestedName, types: [PROJECT_TYPE], excludeAcceptAllOption: true });
+    return await w.showSaveFilePicker({ suggestedName, types: [kind === "dxf" ? DXF_TYPE : PROJECT_TYPE], excludeAcceptAllOption: true });
   } catch (error) {
     if (isAbort(error)) return null;
     throw error;
@@ -108,4 +109,33 @@ export function downloadBytes(fileName: string, bytes: Uint8Array, mimeType = "a
 export function projectFileNameFor(name: string): string {
   const base = name.replace(/\.(dxf|dwg|cadproj)$/i, "");
   return `${base.length > 0 ? base : "図面"}${PROJECT_FILE_EXTENSION}`;
+}
+
+/** 書き出す DXF の名前の候補(元の名前の拡張子を外し、「_書き出し.dxf」を付ける。元の DXF と同じ名前にしない) */
+export function dxfFileNameFor(name: string): string {
+  const base = name.replace(/\.(dxf|dwg|cadproj)$/i, "");
+  return `${base.length > 0 ? base : "図面"}_書き出し.dxf`;
+}
+
+/** 2つのファイルの扱いが、同じファイルを指すか。調べられない(扱いが無い・ブラウザが対応していない・失敗した)ときは null */
+export async function isSameFile(a: FileSystemFileHandle, b: FileSystemFileHandle | null): Promise<boolean | null> {
+  if (b === null || typeof a.isSameEntry !== "function") return null;
+  try {
+    return await a.isSameEntry(b);
+  } catch {
+    return null;
+  }
+}
+
+/** ファイルの中身が、bytes とバイト単位で同じか(読めない・まだ無いファイルは false) */
+export async function fileHasBytes(handle: FileSystemFileHandle, bytes: Uint8Array): Promise<boolean> {
+  try {
+    const file = await handle.getFile();
+    if (file.size !== bytes.byteLength) return false;
+    const actual = new Uint8Array(await file.arrayBuffer());
+    for (let i = 0; i < actual.length; i++) if (actual[i] !== bytes[i]) return false;
+    return true;
+  } catch {
+    return false;
+  }
 }

@@ -13,6 +13,8 @@ export type LayerStyle = {
   frozen: boolean;
   /** ロック(状態フラグ 70 のビット 4)。Phase 19 */
   locked: boolean;
+  /** true color(420。0xRRGGBB)。無ければ、色番号(62)の色。Phase 22(書き出した色を、読み直しても同じ色にするため) */
+  trueColor?: number;
 };
 
 /**
@@ -35,11 +37,14 @@ export function extractLayerStyles(dxfText: string): Map<string, LayerStyle> {
   let currentOff = false;
   let currentFrozen = false;
   let currentLocked = false;
+  let currentTrueColor: number | null = null;
   let inLayerRecord = false;
 
   const flush = () => {
     if (inLayerRecord && currentName !== null) {
-      layerStyles.set(currentName, { lineType: currentLineType, lineWeight: currentLineWeight, off: currentOff, frozen: currentFrozen, locked: currentLocked });
+      const style: LayerStyle = { lineType: currentLineType, lineWeight: currentLineWeight, off: currentOff, frozen: currentFrozen, locked: currentLocked };
+      if (currentTrueColor !== null) style.trueColor = currentTrueColor;
+      layerStyles.set(currentName, style);
     }
     currentName = null;
     currentLineType = null;
@@ -47,6 +52,7 @@ export function extractLayerStyles(dxfText: string): Map<string, LayerStyle> {
     currentOff = false;
     currentFrozen = false;
     currentLocked = false;
+    currentTrueColor = null;
   };
 
   for (let i = 0; i + 1 < tableLines.length; i += 2) {
@@ -64,6 +70,9 @@ export function extractLayerStyles(dxfText: string): Map<string, LayerStyle> {
     } else if (inLayerRecord && code === "70") {
       currentFrozen = (Number(value) & 1) !== 0;
       currentLocked = (Number(value) & 4) !== 0;
+    } else if (inLayerRecord && code === "420") {
+      const rgb = Number(value);
+      currentTrueColor = Number.isInteger(rgb) && rgb >= 0 && rgb <= 0xffffff ? rgb : null;
     } else if (inLayerRecord && code === "370") {
       const weight = Number(value);
       currentLineWeight = Number.isFinite(weight) ? weight : null;

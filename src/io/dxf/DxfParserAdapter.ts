@@ -142,7 +142,7 @@ export function convertToCadModel(raw: IDxf, options: ConvertOptions = {}): CadM
 
 /** 描画用モデルと、各図形がraw.entitiesのどれから来たかの対応表を作る */
 export function convertToCadModelWithOrigin(raw: IDxf, options: ConvertOptions = {}): { model: CadModel; origin: EntityOrigin } {
-  const layerColorByName = buildLayerColorMap(raw);
+  const layerColorByName = buildLayerColorMap(raw, options.layerStyles ?? new Map());
   const topIndexByEntity = new Map<IEntity, number>();
   (raw.entities ?? []).forEach((entity, index) => topIndexByEntity.set(entity, index));
   const modelSpaceEntities = (raw.entities ?? []).filter((entity) => !entity.inPaperSpace);
@@ -349,11 +349,13 @@ function expandInsert(
   }
 }
 
-function buildLayerColorMap(raw: IDxf): Map<string, string> {
+function buildLayerColorMap(raw: IDxf, layerStyleByName: ReadonlyMap<string, LayerStyle>): Map<string, string> {
   const map = new Map<string, string>();
   const rawLayers = raw.tables?.layer?.layers ?? {};
   for (const [name, layer] of Object.entries(rawLayers)) {
-    map.set(name, layer.color !== undefined ? toHexColor(layer.color) : DEFAULT_COLOR);
+    // dxf-parser はレイヤーの true color(420)を読まないので、レイヤー表から別に読んだ値を優先する(Phase 22)
+    const trueColor = layerStyleByName.get(name)?.trueColor;
+    map.set(name, trueColor !== undefined ? toHexColor(trueColor) : layer.color !== undefined ? toHexColor(layer.color) : DEFAULT_COLOR);
   }
   return map;
 }

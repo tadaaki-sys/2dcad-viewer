@@ -42,9 +42,26 @@ export function detectDxfTextEncoding(buffer: ArrayBuffer): string {
 
 export function decodeDxfBuffer(buffer: ArrayBuffer): string {
   const encoding = detectDxfTextEncoding(buffer);
+  let text: string;
   try {
-    return new TextDecoder(encoding).decode(buffer);
+    text = new TextDecoder(encoding).decode(buffer);
   } catch {
-    return new TextDecoder("utf-8").decode(buffer);
+    text = new TextDecoder("utf-8").decode(buffer);
   }
+  return decodeUnicodeEscapes(text);
+}
+
+const UNICODE_ESCAPE = /\\U\+([0-9A-Fa-f]{4})/g;
+
+/**
+ * AutoCAD の、文字コードで書けない文字の書き方(\U+XXXX。UTF-16 の単位ごと)を、文字に戻す(Phase 22)。
+ * Shift_JIS などの DXF に、表に無い文字を書き出すときに使い、AutoCAD も同じ書き方をする。
+ */
+export function decodeUnicodeEscapes(text: string): string {
+  if (!text.includes("\\U+")) return text;
+  // 制御文字(改行など)は戻さない(ファイル全体の文字列に戻すので、改行に戻すと、グループの行の区切りが壊れる)
+  return text.replace(UNICODE_ESCAPE, (match, hex: string) => {
+    const code = parseInt(hex, 16);
+    return code < 0x20 || code === 0x7f ? match : String.fromCharCode(code);
+  });
 }

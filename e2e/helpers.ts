@@ -3,6 +3,83 @@ import type { Page } from "@playwright/test";
 
 export type Pt = { x: number; y: number };
 
+/** プロジェクトファイル・DXF の保存先(File System Access API)の偽物。メモリ(sessionStorage)の中のファイル */
+export type FakeFs = { files: Record<string, number[]>; saveDialogs: number; writes: number };
+
+/** File System Access API の偽物(メモリの中のファイル)を、ページを開く前に入れる。ファイルは sessionStorage に写し、再読み込みしても残す */
+export async function installFakeFileSystem(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    const KEY = "__fakeFs";
+    type State = { files: Record<string, number[]>; saveDialogs: number; writes: number };
+    const load = (): State => JSON.parse(sessionStorage.getItem(KEY) ?? '{"files":{},"saveDialogs":0,"writes":0}') as State;
+    const store = (state: State) => sessionStorage.setItem(KEY, JSON.stringify(state));
+    const w = window as unknown as Record<string, unknown>;
+    w.__fakeFs = () => load();
+    const handleFor = (name: string) => ({
+      kind: "file",
+      name,
+      // 同じ名前なら、同じファイル(DXF の書き出しで、開いた元のファイルへの上書きを断るのを確かめる)
+      async isSameEntry(other: { name?: string } | null) {
+        return other?.name === name;
+      },
+      async getFile() {
+        const bytes = new Uint8Array(load().files[name] ?? []);
+        return new File([bytes], name);
+      },
+      async queryPermission() {
+        return "granted";
+      },
+      async requestPermission() {
+        return "granted";
+      },
+      async createWritable() {
+        const chunks: Uint8Array[] = [];
+        return {
+          async write(data: Uint8Array) {
+            chunks.push(new Uint8Array(data));
+          },
+          async close() {
+            const total = chunks.reduce((n, c) => n + c.length, 0);
+            const out = new Uint8Array(total);
+            let offset = 0;
+            for (const c of chunks) {
+              out.set(c, offset);
+              offset += c.length;
+            }
+            const state = load();
+            state.files[name] = Array.from(out);
+            state.writes++;
+            store(state);
+          },
+          async abort() {},
+        };
+      },
+    });
+    w.showSaveFilePicker = async (options?: { suggestedName?: string }) => {
+      const state = load();
+      state.saveDialogs++;
+      store(state);
+      return handleFor((w.__nextSaveName as string | undefined) ?? options?.suggestedName ?? "drawing.cadproj");
+    };
+    w.showOpenFilePicker = async () => [handleFor(w.__nextOpenName as string)];
+  });
+}
+
+export const fakeFs = (page: Page): Promise<FakeFs> => page.evaluate(() => (window as unknown as { __fakeFs: () => FakeFs }).__fakeFs());
+
+/** 偽物のファイルシステムに、ファイルを置く(ページを開いた後に) */
+export async function putFakeFile(page: Page, name: string, bytes: Uint8Array): Promise<void> {
+  await page.evaluate(
+    ([n, data]) => {
+      const state = JSON.parse(sessionStorage.getItem("__fakeFs") ?? '{"files":{},"saveDialogs":0,"writes":0}') as FakeFs;
+      state.files[n] = data;
+      sessionStorage.setItem("__fakeFs", JSON.stringify(state));
+    },
+    [name, Array.from(bytes)] as const,
+  );
+}
+
+
 /** ファイル選択欄に図面(DXFの文字列)を渡して開く。図面が表示されるまで待つ */
 export async function openDrawing(page: Page, fileName: string, dxfText: string): Promise<void> {
   await page.goto("/");

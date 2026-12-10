@@ -125,8 +125,13 @@ import type { ProjectContent } from "./core/project/projectFormat";
 import { BackupController, discardSession, findRecoverableSessions, listBackupSessions, markSessionHandled, readBackup } from "./utils/backupController";
 import type { BackupSnapshot } from "./utils/backupController";
 import { buildProjectInWorker } from "./utils/projectBuilder";
-import { canWriteFiles, downloadBytes, ensureWritePermission, pickFileToOpen, pickSaveTarget, projectFileNameFor, writeVerified } from "./utils/projectFileAccess";
+import { canWriteFiles, downloadBytes, dxfFileNameFor, ensureWritePermission, fileHasBytes, isSameFile, pickFileToOpen, pickSaveTarget, projectFileNameFor, writeVerified } from "./utils/projectFileAccess";
 import { RecoveryDialog } from "./components/RecoveryDialog";
+import { DxfExportDialog } from "./components/DxfExportDialog";
+import { dxfVersionOf, precheckDxfExport } from "./io/dxf/export/dxfExportPrecheck";
+import type { DxfExportPrecheck } from "./io/dxf/export/dxfExportPrecheck";
+import type { DxfExportVersion } from "./io/dxf/export/dxfTemplate";
+import { exportDxfInWorker } from "./utils/dxfExporter";
 import type { DxfSource, SourceSummary } from "./io/dxf/source";
 import "./App.css";
 
@@ -367,6 +372,11 @@ export default function App() {
   // DXF・DWG から開いた図面・新規図面・バックアップから復元した図面は null(元の DXF を上書きしない)
   const projectFileRef = useRef<{ handle: FileSystemFileHandle | null; name: string } | null>(null);
   const savingRef = useRef(false);
+  // 開いた DXF・DWG のファイル(ファイルを選ぶ画面から開いたときだけ)。DXF の書き出しで、元のファイルへの上書きを断るため(Phase 22)
+  const sourceFileHandleRef = useRef<FileSystemFileHandle | null>(null);
+  const exportingRef = useRef(false);
+  // DXF の書き出しの画面(DXFOUT。Phase 22)。開いたときの図面の状態で、注意を決める
+  const [dxfExport, setDxfExport] = useState<{ initialVersion: DxfExportVersion; precheck: (version: DxfExportVersion) => DxfExportPrecheck } | null>(null);
   // 自動バックアップからの復元のダイアログ(startup = 起動時に尋ねる、list = RECOVER)
   const [recovery, setRecovery] = useState<{ mode: "startup" | "list"; sessions: RecoverableSession[] } | null>(null);
   /** バックアップする図面の、いまの状態。ブロック編集の間は、元の図面(編集中の定義の中身は、まだ図面に入っていない) */
@@ -668,6 +678,7 @@ export default function App() {
         importRef.current = message.content.source !== null && message.sourceBytes !== null ? { info: message.content.source, bytes: message.sourceBytes } : null;
         // 上書き保存の先: プロジェクトファイルを開いたときだけ(バックアップから復元した図面は、名前を付けて保存する)
         projectFileRef.current = input.kind === "file" ? { handle: input.handle, name: input.file.name } : null;
+        if (input.kind === "backup") sourceFileHandleRef.current = null;
         // 保存したときのスタイルを使う(決定事項: 保存して、開いたら使う)
         setTextStyles(message.content.styles.text);
         setDimensionStyles(message.content.styles.dimension);
@@ -728,6 +739,7 @@ export default function App() {
       // 未保存の変更を捨てて別の図面を開く前に、いまの図面を自動バックアップに残す(RECOVER で戻せる。Phase 21)
       if (backupSnapshot()?.isDirty) void backup.backup("beforeOpen");
       // 上書き保存の扱いは、プロジェクトファイルのときだけ使う(DXF・DWG は、上書きしない)
+      sourceFileHandleRef.current = isProjectFileName(file.name) ? null : handle;
       startLoad({ kind: "file", file, handle: isProjectFileName(file.name) ? handle : null });
     },
     [startLoad, backup, backupSnapshot],
@@ -739,6 +751,7 @@ export default function App() {
     backup.end(backupSnapshot()?.isDirty ?? false);
     importRef.current = null;
     projectFileRef.current = null;
+    sourceFileHandleRef.current = null;
     setFileInfo(null);
     setLayers([]);
     documentLayersRef.current = null;
@@ -913,6 +926,7 @@ export default function App() {
     terminateWorker();
     setErrorMessage(null);
     if (backupSnapshot()?.isDirty) void backup.backup("beforeOpen");
+    sourceFileHandleRef.current = null;
     const document = createDocument({ layers: [{ name: "0", color: "#ffffff", visible: true }], entities: [] });
     beginDrawing(renderModelFromDocument(document), { fileName: NEW_DRAWING_NAME, fileSizeBytes: 0 }, 0);
     attachSession(document, null, NEW_DRAWING_NAME);
@@ -988,6 +1002,112 @@ export default function App() {
       }
     },
     [backupSnapshot, fileInfo, addRecentFile, backup],
+  );
+
+  /**
+   * DXF の書き出しの画面を開く(DXFOUT。Phase 22)。注意(版の変更・DWG から変換した図面・書き直し)は、開いたときの図面の状態で決める。
+   * 書き出しは、図面の未保存の印を変えない(プロジェクトファイルへの保存ではないため)
+   */
+  const openDxfExport = useCallback(() => {
+    const log = (line: string) => setCommandLog((prev) => [...prev, line].slice(-COMMAND_LOG_LIMIT));
+    if (blockEditRef.current !== null) {
+      log("ブロック編集中は書き出せません。BCLOSE で編集を終えてから書き出してください");
+      return;
+    }
+    const snapshot = backupSnapshot();
+    if (snapshot === null) {
+      log(DOCUMENT_NOT_READY_MESSAGE);
+      return;
+    }
+    if (exportingRef.current) {
+      log("DXF を書き出しています。終わってから、もう一度お試しください");
+      return;
+    }
+    const { content, sourceBytes } = snapshot;
+    const source = sourceRef.current;
+    const sourceVersion = sourceBytes === null ? null : dxfVersionOf(sourceBytes);
+    setDxfExport({
+      initialVersion: sourceVersion === "AC1015" ? "AC1015" : "AC1024",
+      precheck: (version) =>
+        precheckDxfExport({
+          imported: content.source !== null,
+          sourceBytes,
+          fromDwg: content.source?.fromDwg ?? false,
+          mapped: source !== null && source.recordOfParserEntity !== null && source.classification !== null,
+          typeNames: source?.index.typeNames ?? [],
+          groupCount: content.document.groups.length,
+          unsupportedCount: content.document.importStats?.unsupportedEntityCount ?? 0,
+          version,
+        }),
+    });
+  }, [backupSnapshot]);
+
+  /**
+   * DXF を書き出す(Phase 22。要件 #79〜#81・#100)。保存先を選び(元の DXF・DWG のファイルは選べない)、ワーカーで作って読み直して確かめ、
+   * ファイルに書いてから、もう一度読み直して確かめる。書き出しの途中で編集しても、書き出しを始めたときの図面を書く
+   */
+  const runDxfExport = useCallback(
+    async (version: DxfExportVersion, expectedMode: DxfExportPrecheck["mode"]) => {
+      setDxfExport(null);
+      const log = (line: string) => setCommandLog((prev) => [...prev, line].slice(-COMMAND_LOG_LIMIT));
+      const snapshot = backupSnapshot();
+      if (snapshot === null) {
+        log(DOCUMENT_NOT_READY_MESSAGE);
+        return;
+      }
+      if (exportingRef.current) {
+        log("DXF を書き出しています。終わってから、もう一度お試しください");
+        return;
+      }
+      const suggestedName = dxfFileNameFor(fileInfo?.fileName ?? NEW_DRAWING_NAME);
+      let handle: FileSystemFileHandle | null = null;
+      exportingRef.current = true;
+      try {
+        // 保存先を選ぶ・書き込みの許可を尋ねるのは、クリックの直後でないとできないので、書き出す前に行う
+        if (canWriteFiles()) {
+          handle = await pickSaveTarget(suggestedName, "dxf");
+          if (handle === null) {
+            log("DXF の書き出しを取り消しました");
+            return;
+          }
+          // 元の図面を守る(要件 #100): 開いた元のファイルと同じなら断る。同じか調べられない(ファイルの入力欄から開いた・プロジェクトから開いた
+          // ・ブラウザが対応していない)ときは、中身が元の DXF と同じなら断り、名前だけが同じなら、上書きしてよいか尋ねる
+          const same = await isSameFile(handle, sourceFileHandleRef.current);
+          const sourceName = snapshot.content.source?.fileName ?? null;
+          if (same === true || (same === null && snapshot.sourceBytes !== null && (await fileHasBytes(handle, snapshot.sourceBytes)))) {
+            log("開いている元の図面のファイルには、書き出せません(元の図面を守るため)。別の名前を付けてください");
+            return;
+          }
+          if (same === null && sourceName !== null && handle.name.toLowerCase() === sourceName.toLowerCase()) {
+            if (!window.confirm(`「${handle.name}」は、元の図面と同じ名前です。元の図面のファイルなら、上書きすると元に戻せません。上書きしますか?`)) {
+              log("DXF の書き出しを取り消しました");
+              return;
+            }
+          }
+          await ensureWritePermission(handle);
+        }
+        const name = handle?.name ?? suggestedName;
+        log(`DXF を書き出しています: ${name}`);
+        const exported = await exportDxfInWorker(snapshot.content, snapshot.sourceBytes, version, expectedMode);
+        if (handle !== null) await writeVerified(handle, exported.bytes);
+        else downloadBytes(name, exported.bytes, "application/dxf");
+        const c = exported.counts;
+        const megabytes = (exported.bytes.byteLength / 1024 / 1024).toFixed(1);
+        const detail =
+          exported.mode === "patch"
+            ? `元のまま ${c.kept.toLocaleString()}・書き換え ${(c.patched + c.transformed + c.regenerated).toLocaleString()}・複写 ${c.copied}・追加 ${c.added}・削除 ${c.removed}`
+            : `図形 ${c.added.toLocaleString()} 個`;
+        log(`DXF に書き出しました: ${name}(${version}、${detail}、${megabytes}MB、${(exported.elapsedMs / 1000).toFixed(1)} 秒)`);
+        for (const note of exported.notes) log(note);
+        if (handle === null) log("このブラウザでは保存先を選べないため、ダウンロードのフォルダーに書き出しました");
+      } catch (error) {
+        console.error("[App] failed to export DXF", error);
+        log(`DXF を書き出せませんでした: ${error instanceof Error ? error.message : String(error)}`);
+      } finally {
+        exportingRef.current = false;
+      }
+    },
+    [backupSnapshot, fileInfo],
   );
 
   /** 自動バックアップから復元する(Phase 21。要件 #95)。いまの図面に未保存の変更があれば、確かめてから開く */
@@ -1473,6 +1593,9 @@ export default function App() {
         case "saveProject":
           void saveProject(request.saveAs);
           break;
+        case "exportDxf":
+          openDxfExport();
+          break;
         case "recoverBackup":
           openRecoveryList();
           break;
@@ -1692,6 +1815,7 @@ export default function App() {
       handleCloseDocument,
       createNewDrawing,
       saveProject,
+      openDxfExport,
       openRecoveryList,
       handleFitDrawing,
       handleToggleMeasurementMode,
@@ -2120,6 +2244,10 @@ export default function App() {
     };
   }, [backup, backupSnapshot]);
 
+  const dxfExportDialog = dxfExport && (
+    <DxfExportDialog initialVersion={dxfExport.initialVersion} precheck={dxfExport.precheck} onExport={(version, mode) => void runDxfExport(version, mode)} onCancel={() => setDxfExport(null)} />
+  );
+
   const recoveryDialog = recovery && (
     <RecoveryDialog mode={recovery.mode} sessions={recovery.sessions} onRestore={restoreBackup} onDiscard={discardBackupSession} onClose={() => setRecovery(null)} />
   );
@@ -2154,6 +2282,7 @@ export default function App() {
           onNew={createNewDrawing}
         />
         {recoveryDialog}
+        {dxfExportDialog}
         {loadingProgress && loadStartedAt !== null && (
           <LoadingOverlay
             stage={loadingProgress.stage}
@@ -2175,6 +2304,7 @@ export default function App() {
         onChange={handleOpenFileInputChange}
       />
       {recoveryDialog}
+      {dxfExportDialog}
       <Toolbar
         isDocumentOpen={isDocumentOpen}
         isMeasurementMode={isMeasurementMode}

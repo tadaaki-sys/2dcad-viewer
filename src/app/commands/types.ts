@@ -17,6 +17,8 @@ export type AppRequest =
   | { type: "newDocument" }
   /** プロジェクトファイルに保存する(QSAVE = 上書き保存、SAVEAS = 名前を付けて保存。Phase 21) */
   | { type: "saveProject"; saveAs: boolean }
+  /** DXF に書き出す(DXFOUT。Phase 22)。版を選ぶ画面を開く */
+  | { type: "exportDxf" }
   /** 自動バックアップの一覧から、復元する(RECOVER。Phase 21) */
   | { type: "recoverBackup" }
   | { type: "fitDrawing" }

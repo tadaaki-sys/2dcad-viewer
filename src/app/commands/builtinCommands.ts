@@ -58,6 +58,7 @@ export const BUILTIN_COMMANDS: readonly AppCommandDefinition[] = [
   { name: "NEW", description: "白紙の図面を作る", start: () => ({ type: "done", requests: [{ type: "newDocument" }] }) },
   documentCommand("QSAVE", ["SAVE"], "上書き保存(プロジェクトファイル)", { type: "saveProject", saveAs: false }),
   documentCommand("SAVEAS", [], "名前を付けて保存(プロジェクトファイル)", { type: "saveProject", saveAs: true }),
+  documentCommand("DXFOUT", [], "DXF に書き出す", { type: "exportDxf" }),
   { name: "RECOVER", description: "自動バックアップから復元する", start: () => ({ type: "done", requests: [{ type: "recoverBackup" }] }) },
   documentCommand("FIT", ["F"], "全体表示", { type: "fitDrawing" }),
   documentCommand("MEASURE", ["M", "DI"], "測定の開始・終了", { type: "toggleMeasurement" }),
