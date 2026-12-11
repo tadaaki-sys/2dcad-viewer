@@ -30,9 +30,10 @@ const INSERT_TYPES: ReadonlySet<CadEntity["type"]> = new Set(["INSERT"]);
 const ANY_TYPES: ReadonlySet<CadEntity["type"]> = new Set(["LINE", "ARC", "CIRCLE", "LWPOLYLINE", "POLYLINE", "ELLIPSE", "SPLINE", "TEXT", "POINT", "DIMENSION"]);
 
 /** pickEntityAt に渡す、対象の種類と呼び名(kind: curve = 線・円弧・円・折れ線、chain = 線・折れ線、text = 文字、circular = 円・円弧、line = 線) */
-export function pickTargetOf(kind: "curve" | "chain" | "text" | "circular" | "line" | "dimension" | "any" | "reference" | "insert"): { types: ReadonlySet<CadEntity["type"]>; label: string } {
+export function pickTargetOf(kind: "curve" | "chain" | "text" | "circular" | "line" | "dimension" | "any" | "reference" | "insert" | "xref"): { types: ReadonlySet<CadEntity["type"]>; label: string } {
   if (kind === "any" || kind === "reference") return { types: ANY_TYPES, label: "図形" };
   if (kind === "insert") return { types: INSERT_TYPES, label: "ブロックの参照" };
+  if (kind === "xref") return { types: INSERT_TYPES, label: "外部参照" };
   if (kind === "text") return { types: TEXT_TYPES, label: TEXT_LABEL };
   if (kind === "circular") return { types: CIRCULAR_TYPES, label: "円・円弧" };
   if (kind === "line") return { types: LINE_TYPES, label: "線(LINE)" };

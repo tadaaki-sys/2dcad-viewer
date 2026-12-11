@@ -3,6 +3,7 @@
 //  - 置いた参照の中身を全部展開する時間(移動などで使う)、カーソルの近くだけ見るスナップの時間(1回目は範囲の計算を含む)
 //  - プロジェクトファイルに保存して開き直せる(中身を読み直す。時間)
 //  - DXF に書き出せる(取り込んで書く・外部参照として書く。読み直しの確かめに通る)
+//  - 再読み込み(XRELOAD)・全体の取り込み(XBIND)・一部の取り込み(範囲は図面の中央の 1/10 四方)ができる(Phase 23b。時間)
 // を確認する。図面の中身(名前・座標)は、ログに出さない。
 import { describe, expect, it } from "vitest";
 import { REAL_ENABLED, loadDrawing, readManifest } from "../../regression/loadDrawing";
@@ -17,6 +18,9 @@ import type { CadEntity, CadInsert } from "../../types/cad";
 import { buildProjectFile, readProjectFile } from "../project/projectFile";
 import { exportDxf } from "../dxf/export/exportDxf";
 import { referenceFromDxfBytes } from "./loadReference";
+import { DocumentSession } from "../../app/document/documentSession";
+import { bindReference, bindReferencePart, reloadReference } from "../../app/document/references";
+import { computeAllEntityBounds } from "../../core/spatial/entityBounds";
 
 const manifest = REAL_ENABLED ? readManifest() : [];
 const ms = (started: number) => Math.round(performance.now() - started);
@@ -69,6 +73,34 @@ describe.skipIf(!REAL_ENABLED || manifest.length === 0)("real drawings as extern
       const externalMs = ms(started);
       expect(external.bytes.length).toBeLessThan(bound.bytes.length);
 
+      // 再読み込み(同じ図面を、別の印として読み直したもの)・一部の取り込み・全体の取り込み
+      const session = new DocumentSession(document);
+      // 中身は同じで、バイト列だけ違うもの(末尾に改行を1つ足す)。同じバイト列は「変更がありません」と断られる
+      const revisedBytes = new Uint8Array(reference.bytes.byteLength + 1);
+      revisedBytes.set(reference.bytes);
+      revisedBytes[reference.bytes.byteLength] = 0x0a;
+      const again = { ...reference, bytes: revisedBytes, fingerprint: `${reference.fingerprint}-rev`, block: { ...reference.block } };
+      started = performance.now();
+      const reloaded = reloadReference(session, reference.name, again);
+      const reloadMs = ms(started);
+      expect(reloaded.ok).toBe(true);
+      const [minX, minY, maxX, maxY] = computeAllEntityBounds([placement]);
+      const cx = (minX + maxX) / 2;
+      const cy = (minY + maxY) / 2;
+      const half = Math.max(maxX - minX, maxY - minY) / 20;
+      started = performance.now();
+      const part = bindReferencePart(session, { id: "x1", box: { min: { x: cx - half, y: cy - half }, max: { x: cx + half, y: cy + half } }, mode: "crossing" });
+      const partMs = ms(started);
+      const partCount = part.ids?.length ?? 0;
+      started = performance.now();
+      const whole = bindReference(session, reference.name);
+      const wholeMs = ms(started);
+      expect(whole.ok).toBe(true);
+      expect(session.document.blocks[0].entities.length).toBe(reference.block.entities.length);
+
+      console.log(
+        `[xref ${n}] reload ${reloadMs}ms, part ${partMs}ms (${partCount} taken), whole bind ${wholeMs}ms`,
+      );
       console.log(
         `[xref ${n}] leaves ${reference.block.entities.length} / DXF ${(loaded.dxfBytes.length / 1024 / 1024).toFixed(1)}MB: build ${buildMs}ms, expand ${expandMs}ms, snap ${snapFirstMs}ms → ${snapNextMs}ms, pick ${pickMs}ms, ` +
           `save ${saveMs}ms (${(built.bytes.length / 1024 / 1024).toFixed(1)}MB), open ${openMs}ms, DXF bind ${bindMs}ms, external ${externalMs}ms`,

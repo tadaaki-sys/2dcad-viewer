@@ -40,7 +40,7 @@ import type { SelectionChangeMode } from "./core/group/groups";
 import { setLayerLocked } from "./app/document/layering";
 import { GroupPanel } from "./components/GroupPanel";
 import { ReferencePanel } from "./components/ReferencePanel";
-import { attachReference, detachReference, referenceRows, setXrefState } from "./app/document/references";
+import { attachReference, bindReference, bindReferencePart, detachReference, referenceRows, reloadReference, setXrefState } from "./app/document/references";
 import type { ReferenceRow } from "./app/document/references";
 import { referenceNameFor, sameReferenceIn } from "./core/reference/referenceRules";
 import { loadReferenceInWorker } from "./utils/referenceLoader";
@@ -306,7 +306,7 @@ export default function App() {
 
   const openFileInputRef = useRef<HTMLInputElement>(null);
   // 外部参照(Phase 23): 読み込んで、まだ置いていない外部参照。読み込み中か。読み込みを始める関数(依頼の実行より後で作る)
-  const loadReferenceFileRef = useRef<((file: File) => void) | null>(null);
+  const loadReferenceFileRef = useRef<((file: File, reload?: { name: string; expected: CadReference | undefined }) => void) | null>(null);
   const pendingReferenceRef = useRef<CadReference | null>(null);
   const referenceLoadingRef = useRef(false);
   // 読み込みが終わってから、置く位置を聞くコマンドを始めるため(applyCommandResult は、依頼の実行より後で作る)
@@ -1520,6 +1520,7 @@ export default function App() {
     [appendCommandLog, handleSelectionChange],
   );
   const handleDetachReference = useCallback((name: string) => layerTableLocked() ?? runLayerEdit((session) => detachReference(session, name)), [layerTableLocked, runLayerEdit]);
+  const handleBindReference = useCallback((name: string) => layerTableLocked() ?? runLayerEdit((session) => bindReference(session, name)), [layerTableLocked, runLayerEdit]);
 
   // ブロック編集の最中は、ブロック表を変えない(layerTableLocked が断る)
   const handleRenameBlock = useCallback((from: string, to: string) => layerTableLocked() ?? runLayerEdit((session) => renameBlock(session, from, to)), [layerTableLocked, runLayerEdit]);
@@ -1625,6 +1626,9 @@ export default function App() {
         request.type === "pasteClipboard" ||
         request.type === "placeReference" ||
         request.type === "detachReference" ||
+        request.type === "reloadReference" ||
+        request.type === "bindReference" ||
+        request.type === "bindReferencePart" ||
         request.type === "newDocument" ||
         request.type === "saveProject";
       // ブロック編集の最中は、元の図面の表(レイヤー・グループ・ブロック)を変える依頼と、図面を開く・閉じる依頼を断る
@@ -1645,6 +1649,9 @@ export default function App() {
         request.type === "attachReference" ||
         request.type === "placeReference" ||
         request.type === "detachReference" ||
+        request.type === "reloadReference" ||
+        request.type === "bindReference" ||
+        request.type === "bindReferencePart" ||
         request.type === "openFile" ||
         request.type === "closeDocument" ||
         request.type === "newDocument" ||
@@ -1854,22 +1861,46 @@ export default function App() {
           break;
         // ---- 外部参照(Phase 23) ----
         case "attachReference":
+        case "reloadReference": {
           if (referenceLoadingRef.current) {
             appendCommandLog(["外部参照を読み込み中です。終わってから、お試しください"]);
             break;
           }
-          {
-            // ファイルを選ぶ入力欄は、その場で作る(画面に置くと、図面を開く入力欄と見分けにくくなるため)
-            const input = window.document.createElement("input");
-            input.type = "file";
-            input.accept = ".dxf,.dwg";
-            input.addEventListener("change", () => {
-              const file = input.files?.[0];
-              if (file !== undefined) loadReferenceFileRef.current?.(file);
-            });
-            input.click();
+          const reloadName = request.type === "reloadReference" ? request.name : undefined;
+          // 再読み込みする定義(読み込みの後、同じ定義のときだけ差し替える)
+          const reloadTarget = reloadName === undefined ? undefined : documentSessionRef.current?.document.references.find((reference) => reference.name === reloadName);
+          if (reloadName !== undefined) {
+            if (reloadTarget === undefined) {
+              appendCommandLog([`外部参照「${reloadName}」はありません`]);
+              break;
+            }
+            appendCommandLog([`外部参照「${reloadName}」の元のファイル(${reloadTarget.fileName})を選んでください`]);
           }
+          // ファイルを選ぶ入力欄は、その場で作る(画面に置くと、図面を開く入力欄と見分けにくくなるため)
+          const input = window.document.createElement("input");
+          input.type = "file";
+          input.accept = ".dxf,.dwg";
+          input.addEventListener("change", () => {
+            const file = input.files?.[0];
+            if (file !== undefined) loadReferenceFileRef.current?.(file, reloadName === undefined ? undefined : { name: reloadName, expected: reloadTarget });
+          });
+          input.click();
           break;
+        }
+        case "bindReference":
+          applyEdit((session) => bindReference(session, request.name));
+          break;
+        case "bindReferencePart": {
+          let added: readonly string[] = [];
+          applyEdit((session) => {
+            const outcome = bindReferencePart(session, { id: request.id, box: request.box, mode: request.mode });
+            added = outcome.ids ?? [];
+            return outcome;
+          });
+          // 取り込んだ図形を選ぶ(続けて移動・削除などができる)
+          if (added.length > 0) handleSelectionChange(new Set(added));
+          break;
+        }
         case "placeReference": {
           const reference = pendingReferenceRef.current;
           pendingReferenceRef.current = null;
@@ -1954,6 +1985,7 @@ export default function App() {
       openBlockEditor,
       closeBlockEditor,
       backup,
+      handleSelectionChange,
     ],
   );
 
@@ -1988,8 +2020,10 @@ export default function App() {
    * 外部参照のファイルを選んだ(Phase 23): ワーカーで読み込み、図面に合わせた名前を付けて、置く位置を聞くコマンド(XREFPLACE)を始める。
    * 図面に同じ中身(同じファイル名・同じ印)の外部参照があれば、それを置く(中身を共有する)。読み込みの間に図面が変わったら、置かない
    */
+  /** 外部参照のファイルを読み込む。reloadName があれば、その外部参照の中身を差し替える(XRELOAD)。無ければ、置く(XATTACH → XREFPLACE) */
   const loadReferenceFile = useCallback(
-    (file: File) => {
+    (file: File, reload?: { name: string; expected: CadReference | undefined }) => {
+      const reloadName = reload?.name;
       const session = documentSessionRef.current;
       if (session === null) return;
       referenceLoadingRef.current = true;
@@ -1998,7 +2032,12 @@ export default function App() {
         .then(({ reference, elapsedMs }) => {
           const current = documentSessionRef.current;
           if (current !== session || blockEditRef.current !== null) {
-            appendCommandLog(["読み込みの間に、別の図面になった(またはブロック編集を始めた)ため、外部参照は置きませんでした"]);
+            appendCommandLog([`読み込みの間に、別の図面になった(またはブロック編集を始めた)ため、外部参照は${reloadName === undefined ? "置きませんでした" : "差し替えませんでした"}`]);
+            return;
+          }
+          if (reloadName !== undefined) {
+            appendCommandLog([`読み込みました(${reference.block.entities.length} 個の図形・${(elapsedMs / 1000).toFixed(1)} 秒)`]);
+            applyEdit((editSession) => reloadReference(editSession, reloadName, reference, reload?.expected));
             return;
           }
           const existing = sameReferenceIn(current.document.references, reference.fileName, reference.fingerprint);
@@ -2018,7 +2057,7 @@ export default function App() {
           referenceLoadingRef.current = false;
         });
     },
-    [appendCommandLog, commandSession],
+    [appendCommandLog, applyEdit, commandSession],
   );
   useEffect(() => {
     loadReferenceFileRef.current = loadReferenceFile;
@@ -2614,6 +2653,8 @@ export default function App() {
               onSelect={handleSelectReference}
               onDetach={handleDetachReference}
               onAttach={() => executeRequest({ type: "attachReference" })}
+              onReload={(name) => executeRequest({ type: "reloadReference", name })}
+              onBind={handleBindReference}
               onClose={() => setShowReferences(false)}
             />
           )}

@@ -130,7 +130,13 @@ export type AppRequest =
   /** 外部参照の一覧のパネルを開く(XREF) */
   | { type: "openReferences" }
   /** 外部参照を外す(置いた参照をすべて取り除く。XDETACH)。1つの依頼が、Undoの1段階 */
-  | { type: "detachReference"; name: string };
+  | { type: "detachReference"; name: string }
+  /** 外部参照を再読み込みする(XRELOAD。Phase 23b): ファイルを選び直して読み込み、中身だけを差し替える。1つの依頼が、Undoの1段階 */
+  | { type: "reloadReference"; name: string }
+  /** 外部参照の全体を、ブロックとして取り込む(XBIND の全体。Phase 23b)。1つの依頼が、Undoの1段階 */
+  | { type: "bindReference"; name: string }
+  /** 置いた外部参照(id)の中身のうち、範囲の図形を、ふつうの図形として写す(XBIND の一部。Phase 23b)。window = 中に全部入る図形、crossing = 掛かる図形 */
+  | { type: "bindReferencePart"; id: EntityId; box: { min: Point2D; max: Point2D }; mode: "window" | "crossing" };
 
 /** グリップを指したクリック(どの図形の、何番のグリップか。point は、そのグリップの位置) */
 export type GripTarget = { id: EntityId; index: number; point: Point2D }
@@ -165,7 +171,8 @@ export type PickResult = { ok: true; id: EntityId } | { ok: false; message: stri
  */
 /** reference = どの種類でもよく、編集できない図形(ロック・読み取り専用)でもよい(描画順の基準など、図形を変えない指定) */
 /** insert = ブロックの参照(BPOINT。Phase 20b。ATTEDIT。Phase 20d) */
-export type PickKind = "curve" | "chain" | "text" | "circular" | "line" | "dimension" | "any" | "reference" | "insert";
+/** xref = 外部参照(XBIND の一部。Phase 23b)。ロックされた参照・レイヤーでも指せる(参照を変えないため) */
+export type PickKind = "curve" | "chain" | "text" | "circular" | "line" | "dimension" | "any" | "reference" | "insert" | "xref";
 
 /** 挿入するブロックの出どころ。drawing = 図面のブロック表、library = ブロックライブラリ(Phase 20b) */
 /** reference = 読み込んで、まだ置いていない外部参照(Phase 23。XREFPLACE の仮表示) */
@@ -241,6 +248,8 @@ export type AppEditing = {
   referenceNames: () => readonly string[];
   /** 読み込んで、まだ置いていない外部参照の名前(Phase 23)。無ければ null */
   pendingReferenceName: () => string | null;
+  /** 図形 id が、置いた外部参照なら、その外部参照の名前(Phase 23b)。そうでなければ null */
+  referenceNameOf: (id: EntityId) => string | null;
 };
 
 /** 編集できない状態(図面が無い・準備中)。初期値と、テストで使う */
@@ -271,6 +280,7 @@ export const NO_EDITING: AppEditing = {
   createClipboardPreview: () => () => [],
   referenceNames: () => [],
   pendingReferenceName: () => null,
+  referenceNameOf: () => null,
 };
 
 /** コマンドを始める時点のアプリの状態 */

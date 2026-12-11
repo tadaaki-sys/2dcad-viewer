@@ -23,6 +23,15 @@ import { insertAttributesOf } from "./attributeEditing";
 import { resolvedClipboard } from "./clipboard";
 import type { Clipboard } from "./clipboard";
 
+/** 置いた外部参照だけを指せる(ロック・読み取り専用でも)。ブロックの参照が重なっていても、その下の外部参照を指せる(XBIND の一部) */
+function xrefOnly(session: DocumentSession): Editability {
+  const reasonFor = (id: EntityId): string | null => {
+    const entity = getEntity(session.document, id);
+    return entity !== undefined && entity.type === "INSERT" && entity.xref !== undefined ? null : "外部参照ではありません";
+  };
+  return { isEditable: (id) => reasonFor(id) === null, reasonFor };
+}
+
 export type AppEditingSources = {
   /** 図面の準備ができていて(読み込み中でなく)、編集できるか */
   ready: boolean;
@@ -86,8 +95,8 @@ export function createAppEditing(sources: AppEditingSources): AppEditing {
       const session = sources.getSession();
       if (session === null) return { ok: false, message: "図面の準備中です" };
       const target = pickTargetOf(kind);
-      // 基準の指定(reference)は、図形を変えないので、ロック・読み取り専用の図形も選べる
-      const editability = kind === "reference" ? ANY_EDITABILITY : sources.getEditability();
+      // 基準の指定(reference)・外部参照の一部の取り込み(xref)は、指した図形を変えないので、ロック・読み取り専用の図形も選べる
+      const editability = kind === "xref" ? xrefOnly(session) : kind === "reference" ? ANY_EDITABILITY : sources.getEditability();
       const picked = pickEntityAt(session, editability, point, sources.getPickTolerance(), sources.getVisibleLayerNames(), target.types, name, undefined, target.label);
       return picked.ok ? { ok: true, id: picked.entity.id } : picked;
     },
@@ -167,6 +176,12 @@ export function createAppEditing(sources: AppEditingSources): AppEditing {
     },
     referenceNames: () => sources.getSession()?.document.references.map((reference) => reference.name) ?? [],
     pendingReferenceName: () => sources.getPendingReference?.()?.name ?? null,
+    referenceNameOf: (id) => {
+      const session = sources.getSession();
+      const entity = session === null ? undefined : getEntity(session.document, id);
+      if (entity === undefined || entity.type !== "INSERT" || entity.xref === undefined) return null;
+      return session!.document.references.find((reference) => reference.block === entity.block)?.name ?? null;
+    },
     blockAnchors: (name, source = "drawing") => {
       const block = blockFrom(name, source);
       return block === undefined ? null : { basePoint: block.basePoint, points: block.basePoints ?? [] };

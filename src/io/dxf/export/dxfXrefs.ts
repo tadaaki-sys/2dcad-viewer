@@ -9,6 +9,8 @@
 // 非表示にした参照は、書き出さない(DXF の INSERT には、表示・非表示の区別が無いため)。ロックも、DXF には書けない(知らせるだけ)。
 import { createDocument } from "../../../core/model/document";
 import type { CadDocument } from "../../../core/model/document";
+import { boundLayerName, createLayerBinder } from "../../../core/reference/referenceRules";
+import { lineTypeKeyOf } from "../../../core/style/lineTypes";
 import type { CadBlock, CadEntity, CadInsert, CadLayer, CadReference } from "../../../types/cad";
 
 export type XrefExportMode = "external" | "bind";
@@ -24,10 +26,8 @@ export function xrefModeOf(reference: Pick<CadReference, "name" | "fromDwg">, ch
   return choices[reference.name] ?? defaultXrefMode(reference);
 }
 
-/** バインドしたときの、中身のレイヤーの名前(AutoCAD のバインドと同じ形) */
-export function boundLayerName(referenceName: string, layerName: string): string {
-  return `${referenceName}$0$${layerName}`;
-}
+// 取り込んだ中身のレイヤーの名前(AutoCAD のバインドと同じ形)。取り込み(XBIND)と共通
+export { boundLayerName };
 
 function isXrefInsert(entity: CadEntity): entity is CadInsert & { xref: NonNullable<CadInsert["xref"]> } {
   return entity.type === "INSERT" && entity.xref !== undefined;
@@ -70,8 +70,7 @@ export function prepareXrefsForExport(document: CadDocument, choices: XrefExport
   const external = new Map<CadBlock, string>();
   if (document.references.length === 0) return { document, external, notes: [] };
   const notes: string[] = [];
-  const takenLayers = new Set(document.layers.map((layer) => layer.name.toUpperCase()));
-  const knownLineTypes = new Set(document.lineTypes.map((lineType) => lineType.name.trim().toUpperCase()));
+  const knownLineTypes = new Set(document.lineTypes.map((lineType) => lineTypeKeyOf(lineType.name)));
   const addedLayers: CadLayer[] = [];
   const bound = new Map<CadBlock, CadBlock>();
   const boundNames: string[] = [];
@@ -80,34 +79,16 @@ export function prepareXrefsForExport(document: CadDocument, choices: XrefExport
       external.set(reference.block, reference.fileName);
       continue;
     }
-    // 中身のレイヤーを、「名前$0$レイヤー名」にする(図面のレイヤーと重なれば、後ろに番号)
-    const layerNames = new Map<string, string>();
-    const layerFor = (name: string): string => {
-      const known = layerNames.get(name);
-      if (known !== undefined) return known;
-      const base = boundLayerName(reference.name, name);
-      let candidate = base;
-      for (let n = 2; takenLayers.has(candidate.toUpperCase()); n++) candidate = `${base}_${n}`;
-      takenLayers.add(candidate.toUpperCase());
-      layerNames.set(name, candidate);
-      const original = reference.layers.find((layer) => layer.name === name);
-      addedLayers.push({
-        name: candidate,
-        color: original?.color ?? "#ffffff",
-        visible: true,
-        // レイヤーの線種は、図面の線種の表にあるときだけ写す(無い線種は、DXF に書けない)
-        ...(original?.lineType === undefined || !knownLineTypes.has(original.lineType.trim().toUpperCase()) ? {} : { lineType: original.lineType }),
-        ...(original?.lineWeight === undefined ? {} : { lineWeight: original.lineWeight }),
-      });
-      return candidate;
-    };
+    // 中身のレイヤーを、「名前$0$レイヤー名」にする(取り込み XBIND と同じ作り方。図面に同じ名前のレイヤーがあれば、それを使う)
+    const binder = createLayerBinder(reference, [...document.layers, ...addedLayers], knownLineTypes);
     // 中身は、このアプリの表示と同じく、色・線種・線の太さを図形自身のものにする(ByLayer の印を外す)。
     // 参照したファイルの線種は、図面の線種の表に無いことがあり、ByLayer のままだと、読み直すと別の線種になるため
     const entities = reference.block.entities.map((entity) => {
-      const next = { ...entity, layer: layerFor(entity.layer) } as CadEntity & { byLayer?: number };
+      const next = { ...entity, layer: binder.layerFor(entity.layer).name } as CadEntity & { byLayer?: number };
       delete next.byLayer;
       return next as CadEntity;
     });
+    addedLayers.push(...binder.added);
     bound.set(reference.block, { name: reference.name, basePoint: reference.block.basePoint, entities });
     boundNames.push(reference.name);
   }

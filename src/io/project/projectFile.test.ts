@@ -5,7 +5,9 @@ import { serializeProject } from "../../core/project/projectFormat";
 import { PROJECT_MIGRATIONS } from "../../core/project/projectMigration";
 import { MAX_REFERENCES } from "../../core/project/projectFormat";
 import { createDocument } from "../../core/model/document";
-import { smallDxf } from "../../regression/fixtures";
+import { nestedBlocksDxf, smallDxf } from "../../regression/fixtures";
+import { DocumentSession } from "../../app/document/documentSession";
+import { bindReference, reloadReference } from "../../app/document/references";
 import type { CadEntity, CadInsert, CadXrefState } from "../../types/cad";
 import { referenceFromDxfBytes } from "../reference/loadReference";
 import { richContent } from "../../core/project/projectTestData";
@@ -232,6 +234,44 @@ describe("external references in a project file (Phase 23a)", () => {
     const read = readProjectFile(old);
     expect(read.migratedFrom).toBe(1);
     expect(read.content.document.references).toEqual([]);
+  });
+});
+
+describe("saving after XRELOAD / XBIND (Phase 23b)", () => {
+  it("a reloaded reference embeds the new file; reading it back shows the new contents at the same places", () => {
+    const { content } = contentWithReference();
+    const session = new DocumentSession(content.document);
+    const loaded = referenceFromDxfBytes(new TextEncoder().encode(nestedBlocksDxf(1)), "plan_rev.dxf", false, "XREF");
+    expect(reloadReference(session, "plan", loaded).ok).toBe(true);
+    const built = buildProjectFile({ ...content, document: session.document }, null);
+    expect(unzipSync(built.bytes)["references/1.dxf"]).toEqual(loaded.bytes);
+    const read = readProjectFile(built.bytes);
+    expect(read.notes).toEqual([]);
+    const [reference] = read.content.document.references;
+    expect([reference.name, reference.fileName, reference.fingerprint]).toEqual(["plan", "plan_rev.dxf", loaded.fingerprint]);
+    const placed = read.content.document.entities.filter((e): e is CadInsert & CadEntity => e.type === "INSERT" && e.xref !== undefined);
+    expect(placed.map((e) => [e.id, e.position.x, e.block === reference.block])).toEqual([
+      ["x1", 100, true],
+      ["x2", 300, true],
+    ]);
+  });
+
+  it("a bound reference is saved as a block with its layers and plain inserts (no reference entry)", () => {
+    const { content } = contentWithReference();
+    const session = new DocumentSession(content.document);
+    expect(bindReference(session, "plan").ok).toBe(true);
+    const built = buildProjectFile({ ...content, document: session.document }, null);
+    expect(Object.keys(unzipSync(built.bytes))).toEqual([PROJECT_ENTRY]);
+    const document = readProjectFile(built.bytes).content.document;
+    expect(document.references).toEqual([]);
+    const block = document.blocks.find((item) => item.name === "plan");
+    expect(block?.entities.map((entity) => entity.layer)).toEqual(["plan$0$0"]);
+    expect(document.layers.some((layer) => layer.name === "plan$0$0")).toBe(true);
+    const placed = document.entities.filter((e): e is CadInsert & CadEntity => e.type === "INSERT" && e.block === block);
+    expect(placed.map((e) => [e.id, e.xref])).toEqual([
+      ["x1", undefined],
+      ["x2", undefined],
+    ]);
   });
 });
 

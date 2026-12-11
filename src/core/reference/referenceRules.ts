@@ -5,6 +5,8 @@ import { MAX_BLOCK_LEAVES } from "../block/blockGeometry";
 import { MAX_BLOCK_NAME_LENGTH, uniqueBlockName, validateBlockName } from "../block/blockRules";
 import type { Checked } from "../block/blockRules";
 import { importFingerprint } from "../project/importFingerprint";
+import { BYLAYER_COLOR, BYLAYER_LINETYPE, BYLAYER_LINEWEIGHT } from "../style/byLayer";
+import { CONTINUOUS, lineTypeKeyOf } from "../style/lineTypes";
 import type { CadBlock, CadEntity, CadLayer, CadReference } from "../../types/cad";
 
 /** 名前に使えない文字(ブロック名と同じ決まり)を置き換える文字 */
@@ -82,4 +84,73 @@ export function buildReference(file: LoadedReferenceFile, name: string): Checked
 /** 図面の外部参照で、同じ中身(同じファイル名・同じ印)のもの。無ければ undefined(同じファイルを2回置くと、中身を共有する) */
 export function sameReferenceIn(references: readonly CadReference[], fileName: string, fingerprint: string): CadReference | undefined {
   return references.find((reference) => reference.fileName === fileName && reference.fingerprint === fingerprint);
+}
+
+// ---- 取り込み(XBIND。Phase 23b)と、DXF の書き出しで取り込んで書くとき(Phase 23a)の、レイヤーの作り方 ----
+
+/** 取り込んだ中身のレイヤーの名前(AutoCAD のバインドと同じ形: 外部参照名$0$レイヤー名) */
+export function boundLayerName(referenceName: string, layerName: string): string {
+  return `${referenceName}$0$${layerName}`;
+}
+
+/** 取り込んだ中身のレイヤーを作るもの。layerFor = 中身のレイヤー名 → 取り込んだ先のレイヤー。added = 新しく足すレイヤー(足す順) */
+export type LayerBinder = { layerFor: (layerName: string) => CadLayer; added: CadLayer[] };
+
+/**
+ * 取り込んだ中身のレイヤーを作る。図面に同じ名前(大文字小文字を区別しない)のレイヤーがあれば、それを使う(前に一部を取り込んだときなど)。
+ * 無ければ、参照したファイルのレイヤーの色・線の太さで足す(表示する。ロックしない)。線種は、図面の線種の表(knownLineTypes の鍵)にあるときだけ写す
+ */
+export function createLayerBinder(reference: Pick<CadReference, "name" | "layers">, existing: readonly CadLayer[], knownLineTypes: ReadonlySet<string>): LayerBinder {
+  const byKey = new Map(existing.map((layer) => [layer.name.toUpperCase(), layer]));
+  // 参照したファイルのレイヤー(同じ名前は最初のもの)。中身のレイヤーごとに探し直さない
+  const originals = new Map<string, CadReference["layers"][number]>();
+  for (const item of reference.layers) if (!originals.has(item.name)) originals.set(item.name, item);
+  const done = new Map<string, CadLayer>();
+  const added: CadLayer[] = [];
+  const layerFor = (layerName: string): CadLayer => {
+    const known = done.get(layerName);
+    if (known !== undefined) return known;
+    const name = boundLayerName(reference.name, layerName);
+    let layer = byKey.get(name.toUpperCase());
+    if (layer === undefined) {
+      const original = originals.get(layerName);
+      const lineType = original?.lineType;
+      layer = {
+        name,
+        color: original?.color ?? "#ffffff",
+        visible: true,
+        ...(lineType === undefined || !knownLineTypes.has(lineTypeKeyOf(lineType)) ? {} : { lineType }),
+        ...(original?.lineWeight === undefined ? {} : { lineWeight: original.lineWeight }),
+      };
+      byKey.set(name.toUpperCase(), layer);
+      added.push(layer);
+    }
+    done.set(layerName, layer);
+    return layer;
+  };
+  return { layerFor, added };
+}
+
+/**
+ * 取り込んだ中身の図形を、取り込んだ先のレイヤーに置く。ByLayer の印は、取り込んだ先のレイヤーで見た目が確かに同じになるものだけ残す
+ * (色・線の太さが違えば、図形自身の値にする。線種は、どちらも実線のときだけ残す)。見た目は、外部参照として表示していたときと同じ
+ */
+export function bindEntityToLayer(entity: CadEntity, layer: CadLayer): CadEntity {
+  const next = { ...entity, layer: layer.name } as CadEntity & { byLayer?: number; sourceRecord?: unknown };
+  delete next.sourceRecord;
+  // 文字には、線種・線の太さが無い(無いものとして比べる)
+  const stroke = entity as { lineDash?: { name: string }; lineWeight?: number };
+  let bits = next.byLayer ?? 0;
+  if ((bits & BYLAYER_COLOR) !== 0 && entity.color.toLowerCase() !== layer.color.toLowerCase()) bits &= ~BYLAYER_COLOR;
+  if ((bits & BYLAYER_LINEWEIGHT) !== 0 && (stroke.lineWeight ?? null) !== (layer.lineWeight ?? null)) bits &= ~BYLAYER_LINEWEIGHT;
+  // 線種は、どちらも実線のときだけ ByLayer のまま。破線などは、同じ名前でも、参照したファイルと図面とで、線の並びが違うことがある
+  // (ByLayer のままだと、DXF の書き出しやレイヤーの線種の変更で、図面の側の並びになる)ので、図形自身の線種にする
+  if ((bits & BYLAYER_LINETYPE) !== 0) {
+    const entitySolid = stroke.lineDash === undefined || lineTypeKeyOf(stroke.lineDash.name) === CONTINUOUS;
+    const layerSolid = layer.lineType === undefined || lineTypeKeyOf(layer.lineType) === CONTINUOUS;
+    if (!(entitySolid && layerSolid)) bits &= ~BYLAYER_LINETYPE;
+  }
+  if (bits === 0) delete next.byLayer;
+  else next.byLayer = bits;
+  return next;
 }
