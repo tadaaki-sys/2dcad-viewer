@@ -513,9 +513,12 @@ export class CanvasRenderer implements Renderer {
     hoverGripKey,
     hotGrip,
     lockedLayerNames,
+    keepBackground,
   }: RenderParams): void {
-    ctx.fillStyle = "#000000";
-    ctx.fillRect(0, 0, viewportWidth, viewportHeight);
+    if (keepBackground !== true) {
+      ctx.fillStyle = "#000000";
+      ctx.fillRect(0, 0, viewportWidth, viewportHeight);
+    }
 
     // 格子点(図形より下)
     if (gridSpacing) drawGrid(ctx, camera, viewportWidth, viewportHeight, gridSpacing);

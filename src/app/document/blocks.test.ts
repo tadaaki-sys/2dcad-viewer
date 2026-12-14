@@ -268,7 +268,7 @@ describe("redefining (BEDIT save), names, categories and deleting", () => {
     make(session, editability, ["n0"], "A");
     make(session, editability, ["n1"], "B");
     make(session, editability, [inserts(session)[1].id], "C");
-    expect(blockUsage(session.document).get("B")).toEqual({ references: 0, usedIn: ["C"] });
+    expect(blockUsage(session.document).get("B")).toEqual({ references: 0, usedIn: ["C"], titleBlockOf: [] });
     expect(renameBlock(session, "A", "c").ok).toBe(false);
     expect(renameBlock(session, "A", "Conveyor").ok).toBe(true);
     expect(inserts(session)[0].block.name).toBe("Conveyor");

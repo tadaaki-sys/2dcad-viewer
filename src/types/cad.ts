@@ -384,7 +384,37 @@ export type CadLayout = {
   viewports: readonly CadViewport[];
   /** 印刷スタイルの名前(Phase 25)。無い・見つからないときは、既定の「モノクロ標準」 */
   printStyle?: string;
+  /** 図枠(Phase 26。要件 57)。無ければ、描かない */
+  frame?: CadLayoutFrame;
+  /** 表題欄(Phase 26。要件 57)。無ければ、置かない */
+  titleBlock?: CadTitleBlock;
+  /** このレイアウト(図面 1 枚)だけの案件情報(Phase 26。要件 58)。無い項目は、図面の案件情報を使う */
+  sheetInfo?: Readonly<Partial<Record<SheetInfoField, string>>>;
 };
+
+/** 図枠(Phase 26): 用紙の端から 10mm の内側に描く。binding = とじしろ(左の余白を 20mm にする) */
+export type CadLayoutFrame = { binding: boolean };
+
+/**
+ * 表題欄(Phase 26): 用紙の上に置く、ブロックの参照。block は、図面のブロック表の名前(定義を直すと、表題欄も変わる)。
+ * position は、ブロックの基準点を置く用紙の点(mm)。属性の値は、案件情報の項目と同じタグなら案件情報から入る。
+ * attributes は、それ以外のタグの値(キーは大文字のタグ)
+ */
+export type CadTitleBlock = {
+  block: string;
+  position: Point2D;
+  scale: number;
+  attributes?: Readonly<Record<string, string>>;
+};
+
+/** 案件情報の項目(Phase 26。要件 58) */
+export type ProjectInfoField = "customer" | "projectName" | "drawingName" | "drawingNumber" | "designer" | "date" | "revision" | "note";
+
+/** レイアウト(図面 1 枚)ごとに上書きできる項目 */
+export type SheetInfoField = "drawingName" | "drawingNumber" | "date" | "revision" | "note";
+
+/** 図面の案件情報(空の文字 = 未入力)と、PDF のファイル名の形({図番}_{図面名} など) */
+export type ProjectInfo = Readonly<Record<ProjectInfoField, string>> & { readonly pdfNamePattern: string };
 
 /** 印刷の色の扱い(Phase 25。要件 56): カラー(白は黒で印刷)・モノクロ(すべて黒)・グレー(明るさに応じた灰色。白は黒) */
 export type PrintColorMode = "color" | "monochrome" | "grayscale";

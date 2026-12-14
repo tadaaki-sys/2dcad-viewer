@@ -120,9 +120,11 @@ export function takenBlockNames(document: CadDocument): ReadonlyArray<{ name: st
 export const XREF_NOT_BLOCK_REASON = "外部参照は、ブロックの操作の対象にできません";
 
 /** ブロックの参照の数(図面の参照だけ。定義の中の入れ子は、usedIn に名前を集める) */
-export function blockUsage(document: CadDocument): Map<string, { references: number; usedIn: string[] }> {
-  const usage = new Map<string, { references: number; usedIn: string[] }>();
-  for (const block of document.blocks) usage.set(keyOf(block.name), { references: 0, usedIn: [] });
+export function blockUsage(document: CadDocument): Map<string, { references: number; usedIn: string[]; titleBlockOf: string[] }> {
+  const usage = new Map<string, { references: number; usedIn: string[]; titleBlockOf: string[] }>();
+  for (const block of document.blocks) usage.set(keyOf(block.name), { references: 0, usedIn: [], titleBlockOf: [] });
+  // 表題欄として使っているレイアウト(Phase 26)
+  for (const layout of document.layouts) if (layout.titleBlock !== undefined) usage.get(keyOf(layout.titleBlock.block))?.titleBlockOf.push(layout.name);
   for (const entity of document.entities) {
     if (entity.type === "INSERT") {
       const entry = usage.get(keyOf(entity.block.name));
@@ -380,7 +382,13 @@ export function renameBlock(session: DocumentSession, from: string, to: string):
   if (!name.ok) return fail(`名前を変えられませんでした: ${name.error}`);
   if (name.value === block.name) return fail("名前が同じです");
   const cascade = cascadeBlocks(document, new Map([[keyOf(block.name), { ...block, name: name.value }]]));
-  const outcome = session.apply({ label: `ブロック「${block.name}」を「${name.value}」に名前変更`, changes: [...cascade.changes, ...replacesForAll(document, cascade.repoint)] });
+  // 表題欄として使っているレイアウトも、新しい名前を指す(同じ変更。Undo は1段階)
+  const layoutChanges: Change[] = [];
+  document.layouts.forEach((layout, index) => {
+    if (layout.titleBlock === undefined || keyOf(layout.titleBlock.block) !== keyOf(block.name)) return;
+    layoutChanges.push({ kind: "layoutReplace", before: layout, after: { ...layout, titleBlock: { ...layout.titleBlock, block: name.value } }, index });
+  });
+  const outcome = session.apply({ label: `ブロック「${block.name}」を「${name.value}」に名前変更`, changes: [...cascade.changes, ...replacesForAll(document, cascade.repoint), ...layoutChanges] });
   if (!outcome.ok) return fail(`名前を変えられませんでした: ${outcome.error}`);
   return { ok: true, message: `ブロック「${block.name}」を「${name.value}」に変えました` };
 }
@@ -410,6 +418,7 @@ export function deleteBlock(session: DocumentSession, name: string): EditOutcome
   const usage = blockUsage(document).get(keyOf(block.name));
   if (usage !== undefined && usage.references > 0) return fail(`ブロック「${block.name}」は、参照が ${usage.references} 個あるため、削除できません(先に、参照を削除するか、分解してください)`);
   if (usage !== undefined && usage.usedIn.length > 0) return fail(`ブロック「${block.name}」は、ブロック ${usage.usedIn.map((n) => `「${n}」`).join("")} の中で使われているため、削除できません`);
+  if (usage !== undefined && usage.titleBlockOf.length > 0) return fail(`ブロック「${block.name}」は、レイアウト ${usage.titleBlockOf.map((n) => `「${n}」`).join("")} の表題欄に使われているため、削除できません(先に、表題欄を外すか差し替えてください)`);
   const outcome = session.apply({ label: `ブロック「${block.name}」を削除`, changes: [{ kind: "blockRemove", block, index: document.blocks.indexOf(block) }] });
   if (!outcome.ok) return fail(`削除できませんでした: ${outcome.error}`);
   return { ok: true, message: `ブロック「${block.name}」を削除しました` };

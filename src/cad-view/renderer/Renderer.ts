@@ -37,6 +37,8 @@ export type RenderParams = {
   previewShapes?: readonly PreviewShape[];
   /** 画面外の図形を描画対象から外すための空間索引。無ければ全図形を走査する */
   spatialIndex: SpatialIndex | null;
+  /** 背景を塗らない(レイアウトの用紙の上に、表題欄などを重ねて描くとき。Phase 26) */
+  keepBackground?: boolean;
   /** グリップ(選択した図形のつかむ点)。カーソルが乗っているものと、ホット(動かしている最中)のもの。無ければ省略 */
   grips?: readonly GripMark[];
   hoverGripKey?: string | null;

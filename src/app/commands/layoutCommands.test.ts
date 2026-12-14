@@ -175,3 +175,50 @@ describe("in a layout tab", () => {
     expect(start().submitText("line").active?.prompt).toBeDefined();
   });
 });
+
+describe("PROJINFO and TITLEBLOCK (Phase 26)", () => {
+  it("PROJINFO opens the dialog (in model and layout tabs); refused without a document", () => {
+    expect(start().submitText("projinfo").requests).toEqual([{ type: "openProjectInfo" }]);
+    expect(start({ isDocumentOpen: false }).submitText("projinfo").messages).toEqual([NO_DOCUMENT_MESSAGE]);
+    expect(LAYOUT_TAB_COMMANDS.has("PROJINFO")).toBe(true);
+    expect(LAYOUT_TAB_COMMANDS.has("TITLEBLOCK")).toBe(true);
+  });
+
+  it("TITLEBLOCK: Enter or S places the standard title block; B and L pick a name; F sets the frame", () => {
+    expect(start().submitText("titleblock").messages).toEqual([NOT_IN_LAYOUT_MESSAGE]);
+    const standard = start(inLayout());
+    expect(standard.submitText("tb").active?.prompt).toContain("Enter = 標準");
+    expect(standard.submitText("").requests).toEqual([{ type: "placeTitleBlock", layout: "平面図", source: { kind: "standard" } }]);
+    const block = start({ ...inLayout(), editing: { ...NO_EDITING, ready: true, blockNames: () => ["自社表題欄"] } });
+    block.submitText("titleblock");
+    block.submitText("b");
+    expect(block.submitText("無い").messages[0]).toContain("ありません");
+    expect(block.submitText("自社表題欄").requests).toEqual([{ type: "placeTitleBlock", layout: "平面図", source: { kind: "block", name: "自社表題欄" } }]);
+    const library = start(inLayout());
+    library.submitText("titleblock");
+    expect(library.submitText("l").messages[0]).toBe("ライブラリのブロックがありません");
+    const frame = start(inLayout());
+    frame.submitText("titleblock");
+    frame.submitText("f");
+    expect(frame.submitText("x").messages[0]).toContain("Y・B・N");
+    expect(frame.submitText("b").requests).toEqual([{ type: "setLayoutFrame", layout: "平面図", frame: { binding: true } }]);
+  });
+
+  it("TITLEBLOCK with a title block: P asks a point, C goes to the corner, R removes", () => {
+    const placed: CadLayout = { ...LAYOUT, titleBlock: { block: "表題欄_標準", position: { x: 410, y: 10 }, scale: 1 } };
+    const position = start(inLayout(placed));
+    expect(position.submitText("titleblock").active?.prompt).toContain("位置(P)/右下(C)/外す(R)");
+    expect(position.submitText("p").active?.prompt).toContain("用紙の上で指示");
+    expect(position.submitPoint({ x: 300, y: 20 }).requests).toEqual([{ type: "moveTitleBlock", layout: "平面図", position: { x: 300, y: 20 } }]);
+    const corner = start(inLayout(placed));
+    corner.submitText("titleblock");
+    expect(corner.submitText("c").requests).toEqual([{ type: "moveTitleBlock", layout: "平面図", position: null }]);
+    const remove = start(inLayout(placed));
+    remove.submitText("titleblock");
+    expect(remove.submitText("r").requests).toEqual([{ type: "removeTitleBlock", layout: "平面図" }]);
+    // 表題欄が無いときは、P・C・R は使えない
+    const none = start(inLayout());
+    none.submitText("titleblock");
+    expect(none.submitText("r").messages[0]).toContain("S・B・L・F");
+  });
+});

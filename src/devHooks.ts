@@ -2,6 +2,7 @@
 // 図面を編集するコマンドがまだ無い間(Phase 4で作図ができるまで)、「変更 → 表示 → Undo → Redo」をブラウザで確かめるためのもの。
 // App.tsx が `import.meta.env.DEV` のときだけ、動的に読み込む。本番ビルドには含まれない
 // (含まれないことは、ビルドの成果物を検索して確認する: docs/regression-checklist.md)。
+import { titleBlockInsert } from "./core/layout/paperContent";
 import type { DocumentSession } from "./app/document/documentSession";
 import { addEntitiesChangeSet, removeEntitiesChangeSet, replaceEntitiesChangeSet } from "./core/history";
 import type { CadLine, PrintStyle } from "./types/cad";
@@ -31,7 +32,15 @@ export type CadDevHooks = {
     viewports: Array<{ id: string; cx: number; cy: number; width: number; height: number; vx: number; vy: number; scale: number; locked: boolean; hiddenLayers: string[] }>;
     /** 印刷スタイルの名前(Phase 25。無ければ null = 既定) */
     printStyle: string | null;
+    /** 図枠・表題欄・このレイアウトだけの案件情報(Phase 26。無ければ null) */
+    frame: { binding: boolean } | null;
+    titleBlock: { block: string; x: number; y: number; scale: number; attributes: Record<string, string> } | null;
+    sheetInfo: Record<string, string>;
+    /** 表題欄に入る値(案件情報・自動の値を入れたあと)。表題欄が無ければ null */
+    titleBlockValues: Record<string, string> | null;
   }>;
+  /** 案件情報(Phase 26) */
+  projectInfo: () => Record<string, string>;
   /** 図面の印刷スタイル(Phase 25。内蔵のものは含まない) */
   printStyles: () => PrintStyle[];
   /** いまの図面を、すぐに自動バックアップする(5 分待たずに、復元を確かめるため。Phase 21) */
@@ -112,7 +121,18 @@ export function installDevHooks(options: { getSession: () => DocumentSession | n
           hiddenLayers: viewport.hiddenLayers.slice(),
         })),
         printStyle: layout.printStyle ?? null,
+        frame: layout.frame === undefined ? null : { binding: layout.frame.binding },
+        titleBlock:
+          layout.titleBlock === undefined
+            ? null
+            : { block: layout.titleBlock.block, x: layout.titleBlock.position.x, y: layout.titleBlock.position.y, scale: layout.titleBlock.scale, attributes: { ...(layout.titleBlock.attributes ?? {}) } },
+        sheetInfo: { ...(layout.sheetInfo ?? {}) },
+        titleBlockValues: (() => {
+          const insert = titleBlockInsert(session().document, layout);
+          return insert === null ? null : { ...(insert.attributes ?? {}) };
+        })(),
       })),
+    projectInfo: () => ({ ...session().document.projectInfo }),
     printStyles: () => session().document.printStyles.map((style) => JSON.parse(JSON.stringify(style)) as PrintStyle),
     backupNow: () => options.backupNow(),
   };

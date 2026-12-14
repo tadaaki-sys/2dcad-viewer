@@ -154,7 +154,17 @@ export type AppRequest =
   /** 用紙の2点を対角として、ビューポートを置く(MVIEW) */
   | { type: "addViewport"; layout: string; a: Point2D; b: Point2D }
   | { type: "setViewportScale"; layout: string; id: string; scale: number }
-  | { type: "setViewportLocked"; layout: string; id: string; locked: boolean };
+  | { type: "setViewportLocked"; layout: string; id: string; locked: boolean }
+  // ---- 案件情報・図枠・表題欄(Phase 26) ----
+  /** 案件情報の画面を開く(PROJINFO) */
+  | { type: "openProjectInfo" }
+  /** 図枠を描く(binding = 左のとじしろ 20mm)・描かない(null) */
+  | { type: "setLayoutFrame"; layout: string; frame: { binding: boolean } | null }
+  /** 表題欄を置く・差し替える(標準・図面のブロック・ライブラリの件) */
+  | { type: "placeTitleBlock"; layout: string; source: { kind: "standard" } | { kind: "block"; name: string } | { kind: "library"; name: string } }
+  /** 表題欄を動かす(position = null で図枠の右下へ) */
+  | { type: "moveTitleBlock"; layout: string; position: Point2D | null }
+  | { type: "removeTitleBlock"; layout: string };
 
 /** グリップを指したクリック(どの図形の、何番のグリップか。point は、そのグリップの位置) */
 export type GripTarget = { id: EntityId; index: number; point: Point2D }

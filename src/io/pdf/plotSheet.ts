@@ -6,11 +6,11 @@ import { visibleLeaves } from "../../core/block/blockGeometry";
 import { dimensionTextEntity, layoutDimension } from "../../core/dimension/dimensionGeometry";
 import { normalizeArcSpan } from "../../core/geometry/geometry";
 import { paperDimensions } from "../../core/layout/layoutRules";
-import { createPrintStyleResolver } from "../../core/print/printStyle";
+import { createPrintStyleResolver, printColor } from "../../core/print/printStyle";
 import type { PrintStyleResolver } from "../../core/print/printStyle";
 import { BOUNDS_STRIDE } from "../../core/spatial/entityBounds";
 import { layoutTextLines, TEXT_LINE_HEIGHT_FACTOR } from "../../core/text/textLayout";
-import type { CadEntity, CadLayer, CadPointStyle, CadText, CadViewport, LineDash, PaperOrientation, PaperSize, PrintStyle } from "../../types/cad";
+import type { CadBounds, CadEntity, CadLayer, CadPointStyle, CadText, CadViewport, LineDash, PaperOrientation, PaperSize, PrintStyle } from "../../types/cad";
 import { pdfNumber } from "./pdfWriter";
 import type { PdfFontUsage, PdfPage } from "./pdfWriter";
 
@@ -35,6 +35,10 @@ export type PlotSheet = {
   style: PrintStyle;
   /** ビューポートの枠を描くか */
   drawViewportFrames: boolean;
+  /** 図枠(用紙の mm。Phase 26)。印刷スタイルの外形線の太さで描く。無ければ描かない */
+  frame?: CadBounds | null;
+  /** 用紙の上に描くもの(表題欄。用紙の mm。Phase 26)。線の太さは、図形の太さ → 寸法・文字の太さ(細線)。無ければ描かない */
+  paperModel?: PlotModel | null;
 };
 
 export type PlotCounts = {
@@ -186,6 +190,22 @@ export function plotSheet(model: PlotModel, sheet: PlotSheet, font: PdfFontUsage
   const modelVisible = new Set(model.layers.filter((layer) => layer.visible).map((layer) => layer.name));
   for (const viewport of sheet.viewports) {
     plotViewport(model, viewport, resolver, modelVisible, font, out, counts);
+  }
+  // 表題欄(用紙の上。モデルのレイヤーの表示・印刷しないレイヤーとは関係なく描く)
+  if (sheet.paperModel !== undefined && sheet.paperModel !== null) {
+    const style = sheet.style;
+    const paperResolver: PrintStyleResolver = {
+      style,
+      plots: () => true,
+      resolve: (entity) => ({ color: printColor(style.colorMode, entity.color), lineWeight: entity.lineWeight !== undefined && entity.lineWeight > 0 ? entity.lineWeight : style.weights.annotation }),
+    };
+    const whole: CadViewport = { id: "paper", center: { x: width / 2, y: height / 2 }, width, height, viewCenter: { x: width / 2, y: height / 2 }, scale: 1, locked: true, hiddenLayers: [] };
+    plotViewport(sheet.paperModel, whole, paperResolver, new Set(sheet.paperModel.layers.map((layer) => layer.name)), font, out, counts);
+  }
+  // 図枠
+  if (sheet.frame !== undefined && sheet.frame !== null) {
+    const { min, max } = sheet.frame;
+    out.path("S", "#000000", sheet.style.weights.outline / 100, "", `${f(min.x)} ${f(min.y)} ${f(max.x - min.x)} ${f(max.y - min.y)} re`);
   }
   if (sheet.drawViewportFrames) {
     const frameWidth = sheet.style.weights.annotation / 100;

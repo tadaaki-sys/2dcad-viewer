@@ -96,7 +96,7 @@ import type { BlockRow } from "./components/BlockPanel";
 import { IN_BLOCK_EDITOR_MESSAGE } from "./app/commands/blockCommands";
 import { describeHistoryOutcome, DOCUMENT_NOT_READY_MESSAGE, DocumentSession } from "./app/document/documentSession";
 import type { DocumentChange, DocumentSessionState } from "./app/document/documentSession";
-import { renderModelFromDocument } from "./app/document/renderModel";
+import { paperModelFor, renderModelFromDocument } from "./app/document/renderModel";
 import {
   FIELD_LABELS,
   applyTypedValues,
@@ -152,12 +152,20 @@ import { PROJECT_FILE_EXTENSION } from "./core/project/projectFormat";
 import { BackupController, discardSession, findRecoverableSessions, listBackupSessions, markSessionHandled, readBackup } from "./utils/backupController";
 import type { BackupSnapshot } from "./utils/backupController";
 import { buildProjectInWorker } from "./utils/projectBuilder";
-import { canWriteFiles, downloadBytes, dxfFileNameFor, ensureWritePermission, fileHasBytes, isSameFile, pdfFileNameFor, pickFileToOpen, pickSaveTarget, projectFileNameFor, writeVerified } from "./utils/projectFileAccess";
+import { canWriteFiles, downloadBytes, dxfFileNameFor, ensureWritePermission, fileHasBytes, isSameFile, pdfFileNameFromInfo, pickFileToOpen, pickSaveTarget, projectFileNameFor, writeVerified } from "./utils/projectFileAccess";
 import { RecoveryDialog } from "./components/RecoveryDialog";
 import { DxfExportDialog } from "./components/DxfExportDialog";
 import { PdfExportDialog } from "./components/PdfExportDialog";
 import type { PdfExportLayoutItem, PdfExportSelection } from "./components/PdfExportDialog";
 import { PrintStylePanel } from "./components/PrintStylePanel";
+import { ProjectInfoDialog } from "./components/ProjectInfoDialog";
+import { TitleBlockSection } from "./components/TitleBlockSection";
+import type { ManualTag, TitleBlockChoice } from "./components/TitleBlockSection";
+import { moveTitleBlock, placeTitleBlock, removeTitleBlock, setLayoutFrame, setProjectInfo, setSheetInfo, setTitleBlockScale, setTitleBlockValue } from "./app/document/titleBlocks";
+import type { ProjectInfoPatch } from "./app/document/titleBlocks";
+import { STANDARD_TITLE_BLOCK_NAME } from "./core/layout/paperContent";
+import { isLinkedTag } from "./core/project/projectInfo";
+import { attributeDefinitionsOf } from "./core/block/blockAttributes";
 import { createPrintStyle, deletePrintStyle, importPrintStyles, renamePrintStyle, setLayoutPrintStyle, setPrintStyleLayerRule, updatePrintStyle } from "./app/document/printStyles";
 import type { PrintStylePatch } from "./app/document/printStyles";
 import { allPrintStyles, DEFAULT_PRINT_STYLE_NAME, printStyleOrDefault } from "./core/print/printStyle";
@@ -275,6 +283,8 @@ export default function App() {
   // 印刷スタイル(Phase 25)。画面が読む表(ドキュメントから写す)・印刷スタイルの画面・PDF の書き出しの画面
   const [printStyles, setPrintStyles] = useState<readonly PrintStyle[]>([]);
   const [showPrintStyles, setShowPrintStyles] = useState(false);
+  // 案件情報の画面(PROJINFO。Phase 26)
+  const [showProjectInfo, setShowProjectInfo] = useState(false);
   const [printStyleNotice, setPrintStyleNotice] = useState<string | null>(null);
   const [pdfExport, setPdfExport] = useState<{ layouts: PdfExportLayoutItem[]; activeLayout: string | null; printStyleNames: string[] } | null>(null);
   // モデルのタブの印刷の設定・ビューポートの枠(前回の値。図面には保存しない)
@@ -1284,14 +1294,18 @@ export default function App() {
         ...(selection.model === null ? [] : [modelSheet(model.bounds, selection.model, document.printStyles)]),
         ...selection.layouts.flatMap((name) => {
           const layout = document.layouts.find((item) => item.name === name);
-          return layout === undefined ? [] : [layoutSheet(layout, document.printStyles, selection.drawViewportFrames)];
+          if (layout === undefined) return [];
+          const paper = paperModelFor(document, layout);
+          return [layoutSheet(layout, document.printStyles, selection.drawViewportFrames, paper === null ? null : { entities: paper.entities, entityBounds: paper.entityBounds, layers: paper.layers })];
         }),
       ];
       if (sheets.length === 0) {
         log("印刷する用紙がありません");
         return;
       }
-      const suggestedName = pdfFileNameFor(fileInfo?.fileName ?? NEW_DRAWING_NAME, sheets.length === 1 ? sheets[0].name : null);
+      // 名前は、案件情報の形から(Phase 26)。用紙が 1 枚のレイアウトなら、そのレイアウトの上書きも使う
+      const onlyLayout = sheets.length === 1 && selection.model === null ? (document.layouts.find((item) => item.name === sheets[0].name) ?? null) : null;
+      const suggestedName = pdfFileNameFromInfo(document.projectInfo, onlyLayout, fileInfo?.fileName ?? NEW_DRAWING_NAME, sheets.length === 1 ? sheets[0].name : null);
       let handle: FileSystemFileHandle | null = null;
       exportingRef.current = true;
       try {
@@ -2221,6 +2235,32 @@ export default function App() {
         case "setViewportLocked":
           applyEdit((session) => setViewportLocked(session, request.layout, request.id, request.locked));
           break;
+        // ---- 案件情報・図枠・表題欄(Phase 26) ----
+        case "openProjectInfo":
+          if (blockEditRef.current !== null) appendCommandLog([IN_BLOCK_EDITOR_MESSAGE]);
+          else setShowProjectInfo(true);
+          break;
+        case "setLayoutFrame":
+          applyEdit((session) => setLayoutFrame(session, request.layout, request.frame));
+          break;
+        case "placeTitleBlock": {
+          const source = request.source;
+          if (source.kind === "library") {
+            const entry = findEntry(libraryEntriesRef.current, source.name);
+            if (entry === null || entry === undefined) {
+              appendCommandLog([`ライブラリにブロック「${source.name}」がありません`]);
+              break;
+            }
+            applyEdit((session) => placeTitleBlock(session, request.layout, { kind: "library", entry }));
+          } else applyEdit((session) => placeTitleBlock(session, request.layout, source));
+          break;
+        }
+        case "moveTitleBlock":
+          applyEdit((session) => moveTitleBlock(session, request.layout, request.position));
+          break;
+        case "removeTitleBlock":
+          applyEdit((session) => removeTitleBlock(session, request.layout));
+          break;
         case "undo":
           performHistoryStep("undo");
           break;
@@ -2530,6 +2570,35 @@ export default function App() {
   const handleViewportFit = useCallback((id: string) => layoutEdit((session, layout) => fitViewportToModel(session, layout, id, cadModel?.bounds ?? null)), [layoutEdit, cadModel]);
   const handleViewportDelete = useCallback((id: string) => layoutEdit((session, layout) => deleteViewport(session, layout, id)), [layoutEdit]);
   const handleLayoutPrintStyle = useCallback((name: string) => layoutEdit((session, layout) => setLayoutPrintStyle(session, layout, name)), [layoutEdit]);
+  // 図枠・表題欄(Phase 26)
+  const handlePlaceTitleBlock = useCallback(
+    (choice: TitleBlockChoice): EditOutcome => {
+      if (choice.kind !== "library") return layoutEdit((session, layout) => placeTitleBlock(session, layout, choice));
+      const entry = findEntry(libraryEntriesRef.current, choice.name);
+      if (entry === undefined) return { ok: false, message: `ライブラリにブロック「${choice.name}」がありません` };
+      return layoutEdit((session, layout) => placeTitleBlock(session, layout, { kind: "library", entry }));
+    },
+    [layoutEdit],
+  );
+  const titleBlockChoices = useMemo(
+    () => ({
+      blocks: (blockTableDocument?.blocks ?? []).map((block) => block.name).filter((name) => name !== STANDARD_TITLE_BLOCK_NAME),
+      library: blockLibrary.entries.map((entry) => entry.name).filter((name) => !(blockTableDocument?.blocks ?? []).some((block) => block.name.toUpperCase() === name.toUpperCase())),
+    }),
+    [blockTableDocument, blockLibrary.entries],
+  );
+  const titleBlockManualTags = useMemo((): ManualTag[] => {
+    const titleBlock = activeLayout?.titleBlock;
+    if (titleBlock === undefined || blockTableDocument === null) return [];
+    const block = getBlock(blockTableDocument, titleBlock.block);
+    if (block === undefined) return [];
+    return attributeDefinitionsOf(block)
+      .filter((definition) => !isLinkedTag(definition.tag))
+      .map((definition) => ({ tag: definition.tag, prompt: definition.prompt, value: titleBlock.attributes?.[definition.tag] ?? definition.defaultValue }));
+  }, [activeLayout, blockTableDocument]);
+  // レイアウトの用紙の上に描く表題欄(案件情報を入れた、ブロックの参照)
+  const layoutPaperModel = useMemo(() => (activeLayout === null || blockTableDocument === null ? null : paperModelFor(blockTableDocument, activeLayout)), [activeLayout, blockTableDocument]);
+  const handleSaveProjectInfo = useCallback((patch: ProjectInfoPatch) => layerTableLocked() ?? runLayerEdit((session) => setProjectInfo(session, patch)), [layerTableLocked, runLayerEdit]);
   // 印刷スタイル(PRINTSTYLE。Phase 25)の編集。ブロック編集中は断る(図面の表ではないため)
   const printStyleEdit = useCallback(
     <T extends EditOutcome>(run: (session: DocumentSession) => T): T | EditOutcome => {
@@ -2664,7 +2733,7 @@ export default function App() {
   );
 
   // 書き出し・印刷スタイルの画面を開いているか(図面のショートカットを止める)
-  const modalOpen = pdfExport !== null || showPrintStyles || dxfExport !== null;
+  const modalOpen = pdfExport !== null || showPrintStyles || dxfExport !== null || showProjectInfo;
 
   useEffect(() => {
     function handleKeyDown(event: KeyboardEvent) {
@@ -2923,6 +2992,16 @@ export default function App() {
     />
   );
 
+  const projectInfoDialog = showProjectInfo && blockTableDocument !== null && (
+    <ProjectInfoDialog
+      info={blockTableDocument.projectInfo}
+      editable={isDocumentEditable && loadingProgress === null && blockEditName === null}
+      sampleLayout={activeLayout}
+      onSave={handleSaveProjectInfo}
+      onClose={() => setShowProjectInfo(false)}
+    />
+  );
+
   const recoveryDialog = recovery && (
     <RecoveryDialog mode={recovery.mode} sessions={recovery.sessions} onRestore={restoreBackup} onDiscard={discardBackupSession} onClose={() => setRecovery(null)} />
   );
@@ -2982,6 +3061,7 @@ export default function App() {
       {dxfExportDialog}
       {pdfExportDialog}
       {printStylePanel}
+      {projectInfoDialog}
       <Toolbar
         isDocumentOpen={isDocumentOpen}
         isMeasurementMode={isMeasurementMode}
@@ -3049,6 +3129,7 @@ export default function App() {
               ref={layoutCanvasRef}
               layout={activeLayout}
               model={cadModel}
+              paper={layoutPaperModel}
               layers={layers}
               selectedViewportId={shownViewportId}
               onSelectViewport={setSelectedViewportId}
@@ -3233,6 +3314,27 @@ export default function App() {
                 printStyleNames={allPrintStyles(printStyles).map((style) => style.name)}
                 onSetPrintStyle={handleLayoutPrintStyle}
                 onOpenPrintStyles={() => runCommand("PRINTSTYLE")}
+                paperSection={(onResult) =>
+                  blockTableDocument === null ? null : (
+                    <TitleBlockSection
+                      layout={activeLayout}
+                      info={blockTableDocument.projectInfo}
+                      editable={isDocumentEditable && loadingProgress === null && blockEditName === null}
+                      blockNames={titleBlockChoices.blocks}
+                      libraryNames={titleBlockChoices.library}
+                      manualTags={titleBlockManualTags}
+                      onSetFrame={(frame) => layoutEdit((session, layout) => setLayoutFrame(session, layout, frame))}
+                      onPlace={handlePlaceTitleBlock}
+                      onRemove={() => layoutEdit((session, layout) => removeTitleBlock(session, layout))}
+                      onMove={(position) => layoutEdit((session, layout) => moveTitleBlock(session, layout, position))}
+                      onSetScale={(scale) => layoutEdit((session, layout) => setTitleBlockScale(session, layout, scale))}
+                      onSetValue={(tag, value) => layoutEdit((session, layout) => setTitleBlockValue(session, layout, tag, value))}
+                      onSetSheetInfo={(field, value) => layoutEdit((session, layout) => setSheetInfo(session, layout, field, value))}
+                      onOpenProjectInfo={() => runCommand("PROJINFO")}
+                      onResult={onResult}
+                    />
+                  )
+                }
               />
             ) : (
               <PropertyPanel

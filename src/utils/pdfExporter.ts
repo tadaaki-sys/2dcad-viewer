@@ -71,7 +71,9 @@ export function modelHasText(model: PlotModel): boolean {
 
 /** PDF のバイト列を作る。図形とフォントは、ワーカーへコピーして渡す */
 export async function plotPdfInWorker(title: string, model: PlotModel, sheets: readonly PlotSheet[]): Promise<PlottedPdf> {
-  const fontBytes = modelHasText(model) ? await loadPdfFont() : null;
+  // 表題欄(用紙の上の文字)だけに文字があるときも、フォントを読む(Phase 26)
+  const needsFont = modelHasText(model) || sheets.some((sheet) => sheet.paperModel !== undefined && sheet.paperModel !== null && modelHasText(sheet.paperModel));
+  const fontBytes = needsFont ? await loadPdfFont() : null;
   return new Promise((resolve, reject) => {
     const id = nextId++;
     pending.set(id, { resolve, reject });

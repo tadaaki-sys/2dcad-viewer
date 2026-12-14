@@ -3,6 +3,8 @@
 // paperCamera は、用紙の座標(mm)と画面の座標(px)の換算。
 import { Camera } from "../../core/view/Camera";
 import { PAPER_MARGIN, paperDimensions, viewportPaperBounds } from "../../core/layout/layoutRules";
+import { frameRect } from "../../core/layout/paperContent";
+import { lineWeightToScreenWidthPx } from "../../core/style/lineWeight";
 import type { SpatialIndex } from "../../core/spatial/SpatialIndex";
 import type { CadLayout, CadModel, CadViewport, Point2D } from "../../types/cad";
 import type { PreviewShape } from "../../core/commands";
@@ -17,6 +19,8 @@ export type LayoutRenderParams = {
   paperCamera: Camera;
   model: CadModel | null;
   spatialIndex: SpatialIndex | null;
+  /** 用紙の上に描くもの(表題欄。用紙の mm で置いた図形。Phase 26)。無ければ null */
+  paper?: CadModel | null;
   /** モデルで表示中のレイヤー(ビューポートでは、さらに hiddenLayers を除く) */
   visibleLayerNames: ReadonlySet<string>;
   lockedLayerNames?: ReadonlySet<string>;
@@ -37,6 +41,9 @@ const VIEWPORT_EDGE = "#9a9a9a";
 const VIEWPORT_SELECTED = "#4fc3f7";
 const VIEWPORT_ACTIVE = "#ffb300";
 const PREVIEW = "#4fc3f7";
+const FRAME_COLOR = "#ffffff";
+/** 図枠を画面に描く太さ(1/100mm。印刷では、印刷スタイルの外形線の太さ) */
+const FRAME_SCREEN_WEIGHT = 50;
 
 /** ビューポートの中のモデルを、画面に写すカメラ(ビューポートの左上を原点とした、ビューポートの中の座標) */
 export function viewportModelCamera(viewport: CadViewport, paperCamera: Camera): Camera {
@@ -120,6 +127,35 @@ export function renderLayout(params: LayoutRenderParams): void {
     if (viewport.locked) drawLockMark(ctx, rect.x + rect.width - 14, rect.y + 4);
   }
   ctx.lineWidth = 1;
+
+  // 図枠(Phase 26。用紙の大きさから決まる長方形。太線)
+  if (layout.frame !== undefined) {
+    const rect = frameRect(layout);
+    const topLeft = paperCamera.worldToScreen({ x: rect.min.x, y: rect.max.y });
+    ctx.strokeStyle = FRAME_COLOR;
+    ctx.lineWidth = lineWeightToScreenWidthPx(FRAME_SCREEN_WEIGHT);
+    ctx.strokeRect(topLeft.x, topLeft.y, (rect.max.x - rect.min.x) * paperCamera.scale, (rect.max.y - rect.min.y) * paperCamera.scale);
+    ctx.lineWidth = 1;
+  }
+  // 表題欄(用紙の mm で置いたブロックの参照。モデルのレイヤーの表示とは関係なく描く)
+  if (params.paper !== undefined && params.paper !== null) {
+    modelRenderer.render({
+      ctx,
+      viewportWidth: width,
+      viewportHeight: height,
+      model: params.paper,
+      camera: paperCamera,
+      visibleLayerNames: new Set(params.paper.layers.map((layer) => layer.name)),
+      selectedEntityIds: NO_IDS,
+      dragSelectionBox: null,
+      measurements: [],
+      selectedMeasurementId: null,
+      pendingMeasurementPoint: null,
+      spatialIndex: null,
+      keepBackground: true,
+    });
+    ctx.lineWidth = 1;
+  }
 
   // 作図中の仮表示(用紙の座標)
   if (params.previewShapes !== undefined && params.previewShapes.length > 0) {

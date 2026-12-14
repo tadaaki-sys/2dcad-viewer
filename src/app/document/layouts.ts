@@ -2,7 +2,7 @@
 // レイヤーの表示・位置と大きさ・削除。React にも画面にも依存しない。どの操作も、1つの変更(Undo は1段階)。
 // レイアウトのタブでは、モデルは見るだけ(作図・編集はモデルのタブで行う)。
 import type { Change } from "../../core/history";
-import { getLayout } from "../../core/model";
+import { getBlock, getLayout } from "../../core/model";
 import type { CadDocument } from "../../core/model";
 import {
   createDefaultLayout,
@@ -20,6 +20,7 @@ import {
   viewportPaperBounds,
   viewportProblem,
 } from "../../core/layout/layoutRules";
+import { titleBlockCornerPosition } from "../../core/layout/paperContent";
 import type { CadBounds, CadLayout, CadViewport, PaperOrientation, PaperSize, Point2D } from "../../types/cad";
 import type { DocumentSession } from "./documentSession";
 import type { EditOutcome } from "./editing";
@@ -97,7 +98,15 @@ export function setPageSetup(session: DocumentSession, name: string, paper: Pape
   const found = find(session.document, name);
   if (found === null) return fail(`レイアウト「${name}」はありません`);
   if (found.layout.paper === paper && found.layout.orientation === orientation) return fail("変更がありません(同じ用紙です)");
-  const outcome = replaceLayout(session, found.layout, { ...found.layout, paper, orientation }, `レイアウト「${found.layout.name}」の用紙を変更`);
+  // 表題欄が図枠の右下(既定の位置)にあれば、新しい用紙の右下へ動かす(図枠は、用紙から決まる)
+  const titleBlock = found.layout.titleBlock;
+  const block = titleBlock === undefined ? undefined : getBlock(session.document, titleBlock.block);
+  const oldCorner = titleBlock === undefined || block === undefined ? null : titleBlockCornerPosition(found.layout, block, titleBlock.scale);
+  const movedTitleBlock =
+    titleBlock !== undefined && block !== undefined && oldCorner !== null && titleBlock.position.x === oldCorner.x && titleBlock.position.y === oldCorner.y
+      ? { titleBlock: { ...titleBlock, position: titleBlockCornerPosition({ ...found.layout, paper, orientation }, block, titleBlock.scale) } }
+      : {};
+  const outcome = replaceLayout(session, found.layout, { ...found.layout, paper, orientation, ...movedTitleBlock }, `レイアウト「${found.layout.name}」の用紙を変更`);
   if (!outcome.ok) return fail(`用紙を変えられませんでした: ${outcome.error}`);
   const { width, height } = paperDimensions(paper, orientation);
   const outside = found.layout.viewports.filter((viewport) => {

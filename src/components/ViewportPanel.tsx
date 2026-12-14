@@ -1,4 +1,5 @@
 import { useState } from "react";
+import type { ReactNode } from "react";
 import type { EditOutcome } from "../app/document/editing";
 import { formatScale, PAPER_SIZE_NAMES, paperDimensions, parseScale, STANDARD_SCALES } from "../core/layout/layoutRules";
 import { DEFAULT_PRINT_STYLE_NAME } from "../core/print/printStyle";
@@ -26,6 +27,8 @@ type ViewportPanelProps = {
   onSetPrintStyle?: (name: string) => EditOutcome;
   /** 印刷スタイルの画面を開く(PRINTSTYLE) */
   onOpenPrintStyles?: () => void;
+  /** 図枠・表題欄の欄(Phase 26)。結果は、パネルの結果の欄に出す */
+  paperSection?: (onResult: (result: EditOutcome) => void) => ReactNode;
 };
 
 const round = (value: number): string => String(Math.round(value * 100) / 100);
@@ -50,6 +53,7 @@ export function ViewportPanel({
   printStyleNames,
   onSetPrintStyle,
   onOpenPrintStyles,
+  paperSection,
 }: ViewportPanelProps) {
   const [result, setResult] = useState<EditOutcome | null>(null);
   const selected = layout.viewports.find((viewport) => viewport.id === selectedViewportId) ?? null;
@@ -116,6 +120,8 @@ export function ViewportPanel({
           )}
         </div>
       )}
+
+      {paperSection?.(setResult)}
 
       <div className="property-panel__section-title">
         ビューポート({layout.viewports.length})

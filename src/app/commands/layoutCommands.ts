@@ -44,6 +44,8 @@ export const LAYOUT_TAB_COMMANDS: ReadonlySet<string> = new Set([
   "MVIEW",
   "VPSCALE",
   "VPLOCK",
+  "PROJINFO",
+  "TITLEBLOCK",
 ]);
 
 /** レイアウトのタブで、モデルの作図・編集のコマンドを断るときの文 */
@@ -266,6 +268,86 @@ function lockStep(layout: CadLayout, viewport: CadViewport): Step {
   return step;
 }
 
+// ---- TITLEBLOCK(Phase 26) ----
+
+function titleBlockStep(layout: CadLayout, context: AppCommandContext): Step {
+  const current = layout.titleBlock;
+  const frame = layout.frame === undefined ? "なし" : layout.frame.binding ? "とじしろ付き" : "あり";
+  const step: Step = {
+    type: "prompt",
+    prompt:
+      current === undefined
+        ? `表題欄 [標準(S)/ブロック(B)/ライブラリ(L)/図枠(F)](Enter = 標準。いま: 表題欄なし・図枠${frame})`
+        : `表題欄 [標準(S)/ブロック(B)/ライブラリ(L)/位置(P)/右下(C)/外す(R)/図枠(F)](いま: 「${current.block}」・図枠${frame})`,
+    expect: "text",
+    onInput: (input) => {
+      const answer = input.text.trim().toUpperCase();
+      const done = (request: AppRequest): Done => ({ type: "done", messages: [], requests: [request] });
+      if (answer === "S" || (answer === "" && current === undefined)) return done({ type: "placeTitleBlock", layout: layout.name, source: { kind: "standard" } });
+      if (answer === "B") return namedBlockStep(layout, "ブロック", context.editing.blockNames(), (name) => ({ kind: "block", name }));
+      if (answer === "L") return namedBlockStep(layout, "ライブラリのブロック", context.editing.libraryNames(), (name) => ({ kind: "library", name }));
+      if (answer === "F") return frameStep(layout);
+      if (current === undefined) return { ...step, messages: ["S・B・L・F のどれかを入力してください"] };
+      if (answer === "P") return titleBlockPositionStep(layout);
+      if (answer === "C") return done({ type: "moveTitleBlock", layout: layout.name, position: null });
+      if (answer === "R") return done({ type: "removeTitleBlock", layout: layout.name });
+      return { ...step, messages: ["S・B・L・P・C・R・F のどれかを入力してください"] };
+    },
+    onCancel: () => ({ type: "done", messages: [endedMessage("TITLEBLOCK", UNCHANGED)] }),
+  };
+  return step;
+}
+
+function namedBlockStep(
+  layout: CadLayout,
+  what: string,
+  names: readonly string[],
+  source: (name: string) => { kind: "block"; name: string } | { kind: "library"; name: string },
+): Step | Done {
+  if (names.length === 0) return { type: "done", messages: [`${what}がありません`] };
+  const shown = names.length <= 12 ? names.join("・") : `${names.slice(0, 12).join("・")} ほか ${names.length - 12} 個`;
+  const step: Step = {
+    type: "prompt",
+    prompt: `表題欄に使う${what}の名前を入力してください(${shown})`,
+    expect: "text",
+    onInput: (input) => {
+      const name = input.text.trim();
+      const found = names.find((item) => item.toUpperCase() === name.toUpperCase());
+      if (found === undefined) return { ...step, messages: [`${what}「${name}」がありません`] };
+      return { type: "done", messages: [], requests: [{ type: "placeTitleBlock", layout: layout.name, source: source(found) }] };
+    },
+    onCancel: () => ({ type: "done", messages: [endedMessage("TITLEBLOCK", UNCHANGED)] }),
+  };
+  return step;
+}
+
+function frameStep(layout: CadLayout): Step {
+  const step: Step = {
+    type: "prompt",
+    prompt: "図枠 [描く(Y)/とじしろ付き(B)/描かない(N)](用紙の端から 10mm。とじしろ付きは左を 20mm)",
+    expect: "text",
+    onInput: (input) => {
+      const answer = input.text.trim().toUpperCase();
+      const frame = answer === "Y" ? { binding: false } : answer === "B" ? { binding: true } : answer === "N" ? null : undefined;
+      if (frame === undefined) return { ...step, messages: ["Y・B・N のどれかを入力してください"] };
+      return { type: "done", messages: [], requests: [{ type: "setLayoutFrame", layout: layout.name, frame }] };
+    },
+    onCancel: () => ({ type: "done", messages: [endedMessage("TITLEBLOCK", UNCHANGED)] }),
+  };
+  return step;
+}
+
+function titleBlockPositionStep(layout: CadLayout): Step {
+  const step: Step = {
+    type: "prompt",
+    prompt: "表題欄の基準点(標準の表題欄は右下の角)を置く位置を、用紙の上で指示してください",
+    expect: "point",
+    onInput: (input) => (input.kind === "point" ? { type: "done", messages: [], requests: [{ type: "moveTitleBlock", layout: layout.name, position: input.point }] } : step),
+    onCancel: () => ({ type: "done", messages: [endedMessage("TITLEBLOCK", UNCHANGED)] }),
+  };
+  return step;
+}
+
 /** レイアウトのタブでだけ動くコマンドの始め方 */
 function inLayout(context: AppCommandContext, run: (layout: CadLayout) => Step | Done): Step | Done {
   const stop = blocked(context);
@@ -304,6 +386,18 @@ export const LAYOUT_COMMANDS: readonly AppCommandDefinition[] = [
     aliases: [],
     description: "ビューポートをロックする・解除する(ロック中は、尺度と映す範囲が変わらない)",
     start: (context) => inLayout(context, (layout) => withViewport(layout, context, "VPLOCK", (viewport) => lockStep(layout, viewport))),
+  },
+  {
+    name: "PROJINFO",
+    aliases: [],
+    description: "案件情報(顧客・案件名・図面名・図番・設計者・日付・改訂・備考、PDF のファイル名の形)を入力する。表題欄に入る",
+    start: (context) => blocked(context) ?? { type: "done", messages: [], requests: [{ type: "openProjectInfo" }] },
+  },
+  {
+    name: "TITLEBLOCK",
+    aliases: ["TB"],
+    description: "表示中のレイアウトに、表題欄を置く・差し替える・動かす・外す。図枠を描く",
+    start: (context) => inLayout(context, (layout) => titleBlockStep(layout, context)),
   },
 ];
 

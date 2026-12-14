@@ -4,6 +4,8 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { unzlibSync } from "fflate";
 import { describe, expect, it } from "vitest";
+import { createStandardTitleBlock, titleBlockInsert } from "../../core/layout/paperContent";
+import { createDocument } from "../../core/model";
 import { BUILTIN_PRINT_STYLES } from "../../core/print/printStyle";
 import { computeAllEntityBounds, unionOfEntityBounds } from "../../core/spatial/entityBounds";
 import type { CadEntity, CadLayer, CadLayout, PrintStyle } from "../../types/cad";
@@ -308,5 +310,29 @@ describe("plotPdf", () => {
     expect(pageContents(result.bytes)[0]).toContain("168.5 105 m 188.5 105 l");
     const off: PrintStyle = { ...style, layers: [{ layer: "0", plot: false }] };
     expect(plotPdf({ title: "t", model: modelOf([insert], layers), sheets: [layoutSheet(a4Layout([viewport(1)], "S"), [off], false)], fontBytes: null }).counts.entities).toBe(0);
+  });
+});
+
+describe("図枠と表題欄(Phase 26)", () => {
+  it("図枠は外形線の太さで描く(とじしろは左 20mm)。表題欄は用紙の mm で、案件情報の値を入れて描く(文字があるのでフォントを埋め込む)", () => {
+    const block = createStandardTitleBlock();
+    const layout: CadLayout = { ...a4Layout([viewport(1)]), frame: { binding: true }, titleBlock: { block: block.name, position: { x: 287, y: 10 }, scale: 1 } };
+    const document = createDocument({ layers: [layer("0")], entities: [], blocks: [block], layouts: [layout], projectInfo: { customer: "", projectName: "", drawingName: "配置図", drawingNumber: "K-001", designer: "", date: "", revision: "", note: "", pdfNamePattern: "{図番}_{図面名}" } });
+    const insert = titleBlockInsert(document, layout)!;
+    const paperModel = { entities: [insert], entityBounds: computeAllEntityBounds([insert]), layers: [layer("0")] };
+    const result = plotPdf({ title: "t", model: modelOf([]), sheets: [layoutSheet(layout, [], false, paperModel)], fontBytes, date: fixedDate });
+    dump("title-block.pdf", result.bytes);
+    const [content] = pageContents(result.bytes);
+    // 図枠: (20,10)–(287,200)、外形線 0.35mm
+    expect(content).toContain("0.35 w");
+    expect(content).toContain("20 10 267 190 re");
+    // 表題欄: 外枠は右下 (287,10) から 左へ 180mm・上へ 40mm(図形の太さ 0.5mm)
+    expect(content).toContain("0.5 w");
+    expect(content).toMatch(/107 10 m 287 10 l|287 10 m 107 10 l/);
+    expect(result.embeddedGlyphs).toBeGreaterThan(0);
+    expect(result.counts.textLines).toBeGreaterThan(5);
+    // 図枠・表題欄が無ければ、描かない
+    const plain = pageContents(plotPdf({ title: "t", model: modelOf([]), sheets: [layoutSheet(a4Layout([viewport(1)]), [], false)], fontBytes: null }).bytes)[0];
+    expect(plain).not.toContain("20 10 267 190 re");
   });
 });

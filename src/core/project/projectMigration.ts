@@ -20,6 +20,8 @@ export const PROJECT_MIGRATIONS: Readonly<Record<number, ProjectMigration>> = {
   2: (raw) => ({ ...raw, projectVersion: 3, layouts: [] }),
   // 版 3 には、印刷スタイルが無い(レイアウトは、すべて既定のスタイル)
   3: (raw) => ({ ...raw, projectVersion: 4, printStyles: [] }),
+  // 版 4 の案件情報の欄は、いつも空(どの項目も空として読む)。図枠・表題欄は無い
+  4: (raw) => ({ ...raw, projectVersion: 5 }),
 };
 
 /** 移行の結果。from = ファイルの版(移行しなかったときは、いまの版) */

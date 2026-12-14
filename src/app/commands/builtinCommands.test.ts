@@ -25,7 +25,7 @@ describe("built-in commands", () => {
       "ATTEDIT",
       "ATTEXT",
       "XATTACH", "XREFPLACE", "XREF", "XDETACH", "XRELOAD", "XBIND",
-      "LAYOUT", "PAGESETUP", "MVIEW", "VPSCALE", "VPLOCK",
+      "LAYOUT", "PAGESETUP", "MVIEW", "VPSCALE", "VPLOCK", "PROJINFO", "TITLEBLOCK",
       "TOFRONT", "TOBACK", "OSNAP", "SNAP", "GRID", "ORTHO", "POLAR", "OTRACK", "ID"]);
     expect(BUILTIN_COMMANDS.every((d) => d.description.length > 0)).toBe(true);
   });

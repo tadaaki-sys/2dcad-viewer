@@ -77,7 +77,14 @@ test.describe("layouts (Phase 24)", () => {
     await expect(page.getByTestId("layout-canvas")).toBeVisible();
     await expect(page.getByTestId("viewport-panel")).toContainText("420 × 297 mm");
     expect(await layouts(page)).toEqual([
-      { name: "レイアウト1", paper: "A3", orientation: "landscape", viewports: [{ id: "1", cx: 210, cy: 148.5, width: 400, height: 277, vx: 2500, vy: 1500, scale: 20, locked: false, hiddenLayers: [] }], printStyle: null },
+      { name: "レイアウト1", paper: "A3", orientation: "landscape", viewports: [{ id: "1", cx: 210, cy: 148.5, width: 400, height: 277, vx: 2500, vy: 1500, scale: 20, locked: false, hiddenLayers: [] }],
+        printStyle: null,
+        // 図枠・表題欄は無い(Phase 26)
+        frame: null,
+        titleBlock: null,
+        sheetInfo: {},
+        titleBlockValues: null,
+      },
     ]);
     const shown = await coloredPixels(page);
     expect(shown).toBeGreaterThan(50);

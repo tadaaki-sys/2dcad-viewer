@@ -12,7 +12,9 @@ import { createDocument } from "../model/document";
 import type { CadDocument } from "../model/document";
 import { asArray, asColor, asNumber, asObject, asPoint, asString, entityFromProjectJson, entityToProjectJson, JsonFormatError } from "../model/entityJson";
 import { MAX_BLOCK_DEPTH } from "../block/blockGeometry";
-import { attributeRulesError } from "../block/blockAttributes";
+import { attributeRulesError, attributeValuesError, MAX_ATTRIBUTE_TEXT_LENGTH, MAX_ATTRIBUTES } from "../block/blockAttributes";
+import { MAX_TITLE_BLOCK_SCALE, MIN_TITLE_BLOCK_SCALE, titleBlockProblem } from "../layout/paperContent";
+import { fieldLabel, isSheetInfoField, PROJECT_INFO_FIELDS, validateInfoValue, validatePdfNamePattern } from "./projectInfo";
 import { MAX_BASE_POINTS, validateBasePointName, validateBlockCategory, validateBlockName } from "../block/blockRules";
 import { normalizeTextStyleTable } from "../text/textStyle";
 import type { TextStyleTable } from "../text/textStyle";
@@ -22,6 +24,7 @@ import { validateReferenceName } from "../reference/referenceRules";
 import {
   isPaperOrientation,
   isPaperSize,
+  MAX_LAYOUT_COORDINATE,
   MAX_LAYOUTS,
   MAX_TOTAL_VIEWPORTS,
   MAX_VIEWPORT_ID_LENGTH,
@@ -32,12 +35,12 @@ import {
   validateLayoutName,
 } from "../layout/layoutRules";
 import { findPrintStyle, MAX_PRINT_STYLES, printStyleProblem, validatePrintStyleName } from "../print/printStyle";
-import type { CadBlock, CadBlockPoint, CadEntity, CadGroup, CadLayer, CadLayout, CadLineType, CadModelStats, CadPointStyle, CadReference, CadViewport, PrintLayerRule, PrintStyle } from "../../types/cad";
+import type { CadBlock, CadBlockPoint, CadEntity, CadGroup, CadLayer, CadLayout, CadLineType, CadModelStats, CadPointStyle, CadReference, CadTitleBlock, CadViewport, PrintLayerRule, PrintStyle, ProjectInfo, ProjectInfoField, SheetInfoField } from "../../types/cad";
 
 /** プロジェクトファイルの印(project.json の format) */
 export const PROJECT_FORMAT = "2dcad-project";
 /** いまの形式の版(project.json の projectVersion)。形を変えるときは上げて、移行(projectMigration.ts)を足す */
-export const PROJECT_VERSION = 4;
+export const PROJECT_VERSION = 5;
 /** プロジェクトファイルの拡張子 */
 export const PROJECT_FILE_EXTENSION = ".cadproj";
 
@@ -158,8 +161,8 @@ export function projectToJson(content: ProjectContent): Record<string, unknown> 
     references: projectReferenceInfos(document),
     layouts: document.layouts.map(layoutToJson),
     printStyles: document.printStyles.map(printStyleToJson),
+    projectInformation: projectInfoToJson(document.projectInfo),
     // 後の Phase で使う欄(いまは空)
-    projectInformation: {},
     revisions: [],
     comments: [],
     parametric: {},
@@ -296,6 +299,72 @@ function readBlocks(value: unknown, path: string, layerNames: ReadonlySet<string
   return [...heads.keys()].map((key) => build(key, 0));
 }
 
+function projectInfoToJson(info: ProjectInfo): Record<string, unknown> {
+  const json: Record<string, unknown> = {};
+  for (const field of PROJECT_INFO_FIELDS) json[field.key] = info[field.key];
+  json.pdfNamePattern = info.pdfNamePattern;
+  return json;
+}
+
+/** 案件情報を読む(版 4 までの空の欄は、どの項目も空)。項目の値は、前後の空白を除いて確かめる */
+function readProjectInfo(value: unknown, path: string): ProjectInfo {
+  const raw = asObject(value ?? {}, path);
+  const info: Record<string, string> = {};
+  for (const field of PROJECT_INFO_FIELDS) {
+    const checked = validateInfoValue(raw[field.key] === undefined ? "" : asString(raw[field.key], `${path}.${field.key}`, 10_000), field.label);
+    if (!checked.ok) fail(`${path}.${field.key}`, checked.error);
+    info[field.key] = checked.value;
+  }
+  const pattern = validatePdfNamePattern(raw.pdfNamePattern === undefined ? "" : asString(raw.pdfNamePattern, `${path}.pdfNamePattern`, 10_000));
+  if (!pattern.ok) fail(`${path}.pdfNamePattern`, pattern.error);
+  return { ...(info as Record<ProjectInfoField, string>), pdfNamePattern: pattern.value };
+}
+
+/** レイアウトの表題欄を読む(ブロックが図面にあること。名前は図面の書き方にそろえる) */
+function readTitleBlock(value: unknown, path: string, blockByKey: ReadonlyMap<string, CadBlock>): CadTitleBlock {
+  const raw = asObject(value, path);
+  const name = asString(raw.block, `${path}.block`, 255);
+  const block = blockByKey.get(name.toUpperCase());
+  if (block === undefined) fail(`${path}.block`, `ブロック「${name}」がありません`);
+  let attributes: Record<string, string> | undefined;
+  if (raw.attributes !== undefined) {
+    const rawAttributes = asObject(raw.attributes, `${path}.attributes`);
+    const keys = Object.keys(rawAttributes);
+    if (keys.length > MAX_ATTRIBUTES) fail(`${path}.attributes`, `属性が多すぎます(${MAX_ATTRIBUTES} 個まで)`);
+    attributes = {};
+    for (const key of keys) {
+      const tag = key.toUpperCase();
+      // 大文字にすると同じになるタグが 2 つあれば、どちらの値か決められないので断る(黙って片方を捨てない)
+      if (Object.prototype.hasOwnProperty.call(attributes, tag)) fail(`${path}.attributes.${key}`, `属性「${tag}」が重なります`);
+      attributes[tag] = asString(rawAttributes[key], `${path}.attributes.${key}`, MAX_ATTRIBUTE_TEXT_LENGTH);
+    }
+    const error = attributeValuesError(attributes);
+    if (error !== null) fail(`${path}.attributes`, error);
+  }
+  const titleBlock: CadTitleBlock = {
+    block: block.name,
+    position: asPoint(raw.position, `${path}.position`),
+    scale: asNumber(raw.scale, `${path}.scale`, MIN_TITLE_BLOCK_SCALE, MAX_TITLE_BLOCK_SCALE),
+    ...(attributes === undefined ? {} : { attributes }),
+  };
+  const problem = titleBlockProblem(titleBlock, MAX_LAYOUT_COORDINATE);
+  if (problem !== null) fail(path, problem);
+  return titleBlock;
+}
+
+/** レイアウトごとの案件情報の上書きを読む(空の値は持たない) */
+function readSheetInfo(value: unknown, path: string): CadLayout["sheetInfo"] {
+  const raw = asObject(value, path);
+  const sheet: Partial<Record<SheetInfoField, string>> = {};
+  for (const key of Object.keys(raw)) {
+    if (!isSheetInfoField(key)) fail(`${path}.${key}`, "レイアウトごとには上書きできない項目です");
+    const checked = validateInfoValue(asString(raw[key], `${path}.${key}`, 10_000), fieldLabel(key));
+    if (!checked.ok) fail(`${path}.${key}`, checked.error);
+    if (checked.value !== "") sheet[key] = checked.value;
+  }
+  return Object.keys(sheet).length === 0 ? undefined : sheet;
+}
+
 function layoutToJson(layout: CadLayout): Record<string, unknown> {
   return {
     name: layout.name,
@@ -312,6 +381,18 @@ function layoutToJson(layout: CadLayout): Record<string, unknown> {
       hiddenLayers: viewport.hiddenLayers.slice(),
     })),
     ...(layout.printStyle === undefined ? {} : { printStyle: layout.printStyle }),
+    ...(layout.frame === undefined ? {} : { frame: { binding: layout.frame.binding } }),
+    ...(layout.titleBlock === undefined
+      ? {}
+      : {
+          titleBlock: {
+            block: layout.titleBlock.block,
+            position: { x: layout.titleBlock.position.x, y: layout.titleBlock.position.y },
+            scale: layout.titleBlock.scale,
+            ...(layout.titleBlock.attributes === undefined ? {} : { attributes: { ...layout.titleBlock.attributes } }),
+          },
+        }),
+    ...(layout.sheetInfo === undefined ? {} : { sheetInfo: { ...layout.sheetInfo } }),
   };
 }
 
@@ -364,7 +445,7 @@ export function readPrintStyles(value: unknown, path: string, layerNames: Readon
 }
 
 /** レイアウト(Phase 24)を読む。名前の重なり・ビューポートの ID の重なり・大きさと尺度の範囲・表示しないレイヤーが図面にあるか、を確かめる */
-function readLayouts(value: unknown, path: string, layerNames: ReadonlySet<string>, printStyles: readonly PrintStyle[]): CadLayout[] {
+function readLayouts(value: unknown, path: string, layerNames: ReadonlySet<string>, printStyles: readonly PrintStyle[], blockByKey: ReadonlyMap<string, CadBlock>): CadLayout[] {
   const items = asArray(value ?? [], path, MAX_LAYOUTS);
   const names: CadLayout[] = [];
   // ファイル全体の数の上限(レイアウトごとの上限の掛け算で、読み込み・レイヤーの名前の変更が重くならないように)
@@ -414,7 +495,24 @@ function readLayouts(value: unknown, path: string, layerNames: ReadonlySet<strin
       if (style === undefined) fail(`${at}.printStyle`, `印刷スタイル「${name}」がありません`);
       printStyle = style.name;
     }
-    const layout: CadLayout = { name: checkedName.value, paper: raw.paper, orientation: raw.orientation, viewports, ...(printStyle === undefined ? {} : { printStyle }) };
+    let frame: CadLayout["frame"];
+    if (raw.frame !== undefined) {
+      const rawFrame = asObject(raw.frame, `${at}.frame`);
+      if (typeof rawFrame.binding !== "boolean") fail(`${at}.frame.binding`, "真偽値ではありません");
+      frame = { binding: rawFrame.binding };
+    }
+    const titleBlock = raw.titleBlock === undefined ? undefined : readTitleBlock(raw.titleBlock, `${at}.titleBlock`, blockByKey);
+    const sheetInfo = raw.sheetInfo === undefined ? undefined : readSheetInfo(raw.sheetInfo, `${at}.sheetInfo`);
+    const layout: CadLayout = {
+      name: checkedName.value,
+      paper: raw.paper,
+      orientation: raw.orientation,
+      viewports,
+      ...(printStyle === undefined ? {} : { printStyle }),
+      ...(frame === undefined ? {} : { frame }),
+      ...(titleBlock === undefined ? {} : { titleBlock }),
+      ...(sheetInfo === undefined ? {} : { sheetInfo }),
+    };
     names.push(layout);
     return layout;
   });
@@ -524,11 +622,12 @@ export function parseProject(value: unknown, loadReference?: ReferenceLoader): P
   }
   const groups = readGroups(model.groups, "project.model.groups", ids);
   const printStyles = readPrintStyles(raw.printStyles, "project.printStyles", layerNames);
-  const layouts = readLayouts(raw.layouts, "project.layouts", layerNames, printStyles);
+  const layouts = readLayouts(raw.layouts, "project.layouts", layerNames, printStyles, blockByKey);
+  const projectInfo = readProjectInfo(raw.projectInformation, "project.projectInformation");
   const styles = asObject(raw.styles ?? {}, "project.styles");
   let document: CadDocument;
   try {
-    document = createDocument({ layers, entities, lineTypes, ltScale, groups, blocks, references, layouts, printStyles, pointStyle, importStats });
+    document = createDocument({ layers, entities, lineTypes, ltScale, groups, blocks, references, layouts, printStyles, projectInfo, pointStyle, importStats });
   } catch (error) {
     fail("project.model", error instanceof Error ? error.message : String(error));
   }

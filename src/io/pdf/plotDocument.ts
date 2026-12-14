@@ -1,5 +1,6 @@
 // PDF の書き出し(Phase 25)の全体: 用紙(レイアウト、またはモデル)を並べて、1 つの PDF にする。ワーカーからも、テストからも使う。
 import { MAX_VIEWPORT_SCALE, MIN_VIEWPORT_SCALE, PAPER_MARGIN, paperDimensions } from "../../core/layout/layoutRules";
+import { frameRect } from "../../core/layout/paperContent";
 import { printStyleOrDefault } from "../../core/print/printStyle";
 import type { CadBounds, CadLayout, PaperOrientation, PaperSize, PrintStyle } from "../../types/cad";
 import { buildPdf, PdfFontUsage } from "./pdfWriter";
@@ -16,8 +17,11 @@ export type ModelPlotSettings = {
   style: string;
 };
 
-/** レイアウトを、印刷する用紙にする(印刷スタイルは、名前で引く。無ければ既定) */
-export function layoutSheet(layout: CadLayout, styles: readonly PrintStyle[], drawViewportFrames: boolean): PlotSheet {
+/**
+ * レイアウトを、印刷する用紙にする(印刷スタイルは、名前で引く。無ければ既定)。
+ * paperModel は、用紙の上に描くもの(表題欄。Phase 26)。図枠は、レイアウトに図枠があれば描く
+ */
+export function layoutSheet(layout: CadLayout, styles: readonly PrintStyle[], drawViewportFrames: boolean, paperModel: PlotModel | null = null): PlotSheet {
   return {
     name: layout.name,
     paper: layout.paper,
@@ -25,6 +29,8 @@ export function layoutSheet(layout: CadLayout, styles: readonly PrintStyle[], dr
     viewports: layout.viewports,
     style: printStyleOrDefault(styles, layout.printStyle),
     drawViewportFrames,
+    frame: layout.frame === undefined ? null : frameRect(layout),
+    paperModel,
   };
 }
 

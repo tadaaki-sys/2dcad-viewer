@@ -24,6 +24,8 @@ export type LayoutCanvasHandle = {
 type LayoutCanvasProps = {
   layout: CadLayout;
   model: CadModel | null;
+  /** 用紙の上に描くもの(表題欄。Phase 26)。無ければ null */
+  paper?: CadModel | null;
   layers: readonly CadLayer[];
   selectedViewportId: string | null;
   onSelectViewport: (id: string | null) => void;
@@ -97,6 +99,7 @@ export const LayoutCanvas = forwardRef<LayoutCanvasHandle, LayoutCanvasProps>(fu
       layout: current.layout,
       paperCamera: cameraRef.current,
       model: current.model,
+      paper: current.paper ?? null,
       spatialIndex: index,
       visibleLayerNames: visible,
       lockedLayerNames: locked,
@@ -181,7 +184,7 @@ export const LayoutCanvas = forwardRef<LayoutCanvasHandle, LayoutCanvasProps>(fu
 
   useEffect(() => {
     requestDraw();
-  }, [requestDraw, layout, model, visibleLayerNames, selectedViewportId, activeViewportId, props.previewRevision, props.pointPickEnabled]);
+  }, [requestDraw, layout, model, props.paper, visibleLayerNames, selectedViewportId, activeViewportId, props.previewRevision, props.pointPickEnabled]);
 
   // マウス・キーボード
   useEffect(() => {

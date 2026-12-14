@@ -3,6 +3,8 @@
 //
 // 安全な書き込み: createWritable は、ブラウザが一時ファイルに書き、close したときに元のファイルと入れ替える
 // (途中で失敗・中止すれば、元のファイルは変わらない)。書いたあと、ファイルを読み直して、書いたバイト列と同じことを確かめる。
+import { pdfNameFromPattern, sheetValues } from "../core/project/projectInfo";
+import type { CadLayout, ProjectInfo } from "../types/cad";
 import { PROJECT_FILE_EXTENSION } from "../core/project/projectFormat";
 
 // File System Access API のうち、TypeScript の標準の型に無いもの
@@ -128,6 +130,15 @@ export function pdfFileNameFor(drawingName: string, sheetName: string | null): s
   const base = safeFilePart(drawingName.replace(/\.(dxf|dwg|cadproj)$/i, "")) || "図面";
   const sheet = sheetName === null ? "" : safeFilePart(sheetName);
   return `${sheet === "" ? base : `${base}_${sheet}`}.pdf`;
+}
+
+/**
+ * PDF の名前の候補(Phase 26): 案件情報の「PDF のファイル名の形」で作る(例: {図番}_{図面名} → 「K-001_配置図.pdf」)。
+ * layout は、用紙が 1 枚のレイアウトのとき(図面 1 枚の上書きを使う)。形の項目がどれも空なら、Phase 25 の名前(図面名_レイアウト名.pdf)
+ */
+export function pdfFileNameFromInfo(info: ProjectInfo, layout: CadLayout | null, drawingName: string, sheetName: string | null): string {
+  const fromPattern = safeFilePart(pdfNameFromPattern(info.pdfNamePattern, sheetValues(info, layout), sheetName));
+  return fromPattern === "" ? pdfFileNameFor(drawingName, sheetName) : `${fromPattern}.pdf`;
 }
 
 export function dxfFileNameFor(name: string): string {

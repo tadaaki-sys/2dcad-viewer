@@ -8,25 +8,27 @@ import type { ProjectMigration } from "./projectMigration";
 const file = (version: number, extra: Record<string, unknown> = {}) => ({ format: PROJECT_FORMAT, projectVersion: version, ...extra });
 
 describe("version", () => {
-  it("the current version needs no migration; the migrations are 1 → 2 (Phase 23) , 2 → 3 (Phase 24) and 3 → 4 (Phase 25)", () => {
+  it("the current version needs no migration; the migrations are 1 → 2 (Phase 23), 2 → 3 (Phase 24), 3 → 4 (Phase 25) and 4 → 5 (Phase 26)", () => {
     const raw = file(PROJECT_VERSION);
     expect(migrateProject(raw)).toEqual({ raw, from: PROJECT_VERSION, migrated: false });
-    expect(Object.keys(PROJECT_MIGRATIONS)).toEqual(["1", "2", "3"]);
+    expect(Object.keys(PROJECT_MIGRATIONS)).toEqual(["1", "2", "3", "4"]);
   });
 
-  it("version 1 → 2 → 3 → 4: the references and layouts places (always empty before) become empty lists, printStyles is added; nothing else changes", () => {
+  it("version 1 → … → 5: the references and layouts places (always empty before) become empty lists, printStyles is added; nothing else changes", () => {
     const raw = { ...file(1), model: { units: "mm" }, references: [{ junk: true }], layouts: [{ junk: true }] };
     const migrated = migrateProject(raw);
     expect(migrated.from).toBe(1);
     expect(migrated.migrated).toBe(true);
-    expect(migrated.raw).toEqual({ ...raw, projectVersion: 4, references: [], layouts: [], printStyles: [] });
+    expect(migrated.raw).toEqual({ ...raw, projectVersion: 5, references: [], layouts: [], printStyles: [] });
     // 入力は変えない
     expect(raw.projectVersion).toBe(1);
     const fromTwo = migrateProject({ ...file(2), references: [], layouts: [{ junk: true }] });
-    expect(fromTwo).toMatchObject({ from: 2, migrated: true, raw: { projectVersion: 4, layouts: [] } });
+    expect(fromTwo).toMatchObject({ from: 2, migrated: true, raw: { projectVersion: 5, layouts: [] } });
     // 版 3 → 4: レイアウトは、そのまま(印刷スタイルの名前を持たない = 既定のスタイル)
     const layout = { name: "L", paper: "A4", orientation: "landscape", viewports: [] };
-    expect(migrateProject({ ...file(3), layouts: [layout] })).toEqual({ from: 3, migrated: true, raw: { ...file(3), projectVersion: 4, layouts: [layout], printStyles: [] } });
+    expect(migrateProject({ ...file(3), layouts: [layout] })).toEqual({ from: 3, migrated: true, raw: { ...file(3), projectVersion: 5, layouts: [layout], printStyles: [] } });
+    // 版 4 → 5: 案件情報の欄(いつも空)は、そのまま(どの項目も空として読む)
+    expect(migrateProject({ ...file(4), projectInformation: {} })).toEqual({ from: 4, migrated: true, raw: { ...file(4), projectVersion: 5, projectInformation: {} } });
   });
 
   it("refuses a file without the mark, and a broken version", () => {
