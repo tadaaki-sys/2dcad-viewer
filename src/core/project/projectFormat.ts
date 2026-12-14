@@ -2,8 +2,9 @@
 //
 // プロジェクトファイル = 1つの図面。中身は、図面(モデル: 図形・レイヤー・線種・ブロック・グループなど)、文字・寸法のスタイル、
 // 取り込んだ元の DXF の情報(DXF・DWG から開いた図面だけ。DXF そのものは、ZIP の別の項目に入れる)。
-// まだ機能の無い項目(レイアウト・図面情報・改訂・コメント・パラメータ)は、空の欄として場所だけを用意する(後の Phase で、形式を変えずに足す)。
+// まだ機能の無い項目(図面情報・改訂・コメント・パラメータ)は、空の欄として場所だけを用意する(後の Phase で、形式を変えずに足す)。
 // 外部参照(Phase 23。版 2): 情報を references に書き、中身の DXF は ZIP の references/<番号>.dxf に入れる。開くときに、中身を読み直す。
+// レイアウト(Phase 24。版 3): layouts に、用紙(大きさ・向き)とビューポート(位置・大きさ・映す範囲・尺度・ロック・表示しないレイヤー)を書く。
 //
 // 読み込みは、外から来たデータとして、項目ごとに型・範囲・つながり(レイヤー・ブロック・グループの図形)を確かめる。知らない項目は捨てる。
 import { createDocument } from "../model/document";
@@ -17,23 +18,38 @@ import type { TextStyleTable } from "../text/textStyle";
 import { normalizeDimensionStyleTable } from "../dimension/dimensionStyle";
 import type { DimensionStyleTable } from "../dimension/dimensionStyle";
 import { validateReferenceName } from "../reference/referenceRules";
-import type { CadBlock, CadBlockPoint, CadEntity, CadGroup, CadLayer, CadLineType, CadModelStats, CadPointStyle, CadReference } from "../../types/cad";
+import {
+  isPaperOrientation,
+  isPaperSize,
+  MAX_LAYOUTS,
+  MAX_TOTAL_VIEWPORTS,
+  MAX_VIEWPORT_ID_LENGTH,
+  MAX_VIEWPORT_SCALE,
+  MAX_VIEWPORT_SIZE,
+  MAX_VIEWPORTS,
+  MIN_VIEWPORT_SCALE,
+  validateLayoutName,
+} from "../layout/layoutRules";
+import type { CadBlock, CadBlockPoint, CadEntity, CadGroup, CadLayer, CadLayout, CadLineType, CadModelStats, CadPointStyle, CadReference, CadViewport } from "../../types/cad";
 
 /** プロジェクトファイルの印(project.json の format) */
 export const PROJECT_FORMAT = "2dcad-project";
 /** いまの形式の版(project.json の projectVersion)。形を変えるときは上げて、移行(projectMigration.ts)を足す */
-export const PROJECT_VERSION = 2;
+export const PROJECT_VERSION = 3;
 /** プロジェクトファイルの拡張子 */
 export const PROJECT_FILE_EXTENSION = ".cadproj";
 
 /** 図形の数の上限(図面・1つのブロックの中身) */
 export const MAX_PROJECT_ENTITIES = 10_000_000;
 const MAX_LAYERS = 100_000;
+/** ファイル全体の、ビューポートの「表示しないレイヤー」の数の上限 */
+const MAX_TOTAL_HIDDEN_LAYERS = 1_000_000;
 const MAX_BLOCKS = 100_000;
 const MAX_GROUPS = 1_000_000;
 const MAX_LINE_TYPES = 10_000;
 /** 外部参照の数の上限(Phase 23。ZIP の外部参照の項目の数の上限にも使う) */
 export const MAX_REFERENCES = 1_000;
+/** レイアウトの数・1つのレイアウトのビューポートの数の上限 */
 
 /**
  * 外部参照の情報(Phase 23)。中身の DXF(DWG なら変換したもの)は、ZIP の entry の項目に入れる。
@@ -138,8 +154,8 @@ export function projectToJson(content: ProjectContent): Record<string, unknown> 
     styles: { text: content.styles.text, dimension: content.styles.dimension },
     source: content.source === null ? null : { fileName: content.source.fileName, byteLength: content.source.byteLength, fingerprint: content.source.fingerprint, fromDwg: content.source.fromDwg },
     references: projectReferenceInfos(document),
+    layouts: document.layouts.map(layoutToJson),
     // 後の Phase で使う欄(いまは空)
-    layouts: [],
     projectInformation: {},
     revisions: [],
     comments: [],
@@ -277,6 +293,74 @@ function readBlocks(value: unknown, path: string, layerNames: ReadonlySet<string
   return [...heads.keys()].map((key) => build(key, 0));
 }
 
+function layoutToJson(layout: CadLayout): Record<string, unknown> {
+  return {
+    name: layout.name,
+    paper: layout.paper,
+    orientation: layout.orientation,
+    viewports: layout.viewports.map((viewport) => ({
+      id: viewport.id,
+      center: { x: viewport.center.x, y: viewport.center.y },
+      width: viewport.width,
+      height: viewport.height,
+      viewCenter: { x: viewport.viewCenter.x, y: viewport.viewCenter.y },
+      scale: viewport.scale,
+      locked: viewport.locked,
+      hiddenLayers: viewport.hiddenLayers.slice(),
+    })),
+  };
+}
+
+/** レイアウト(Phase 24)を読む。名前の重なり・ビューポートの ID の重なり・大きさと尺度の範囲・表示しないレイヤーが図面にあるか、を確かめる */
+function readLayouts(value: unknown, path: string, layerNames: ReadonlySet<string>): CadLayout[] {
+  const items = asArray(value ?? [], path, MAX_LAYOUTS);
+  const names: CadLayout[] = [];
+  // ファイル全体の数の上限(レイアウトごとの上限の掛け算で、読み込み・レイヤーの名前の変更が重くならないように)
+  let totalViewports = 0;
+  let totalHidden = 0;
+  return items.map((item, i) => {
+    const at = `${path}[${i}]`;
+    const raw = asObject(item, at);
+    const checkedName = validateLayoutName(asString(raw.name, `${at}.name`, 1000), names);
+    if (!checkedName.ok) fail(`${at}.name`, checkedName.error);
+    if (!isPaperSize(raw.paper)) fail(`${at}.paper`, "A4・A3・A2・A1 のどれかではありません");
+    if (!isPaperOrientation(raw.orientation)) fail(`${at}.orientation`, "landscape・portrait のどちらかではありません");
+    const ids = new Set<string>();
+    const rawViewports = asArray(raw.viewports ?? [], `${at}.viewports`, MAX_VIEWPORTS);
+    totalViewports += rawViewports.length;
+    if (totalViewports > MAX_TOTAL_VIEWPORTS) fail(`${at}.viewports`, `ファイル全体のビューポートが多すぎます(${MAX_TOTAL_VIEWPORTS} 個まで)`);
+    const viewports = rawViewports.map((entry, k): CadViewport => {
+      const vp = `${at}.viewports[${k}]`;
+      const rawViewport = asObject(entry, vp);
+      const id = asString(rawViewport.id, `${vp}.id`, MAX_VIEWPORT_ID_LENGTH);
+      if (id === "" || ids.has(id)) fail(`${vp}.id`, id === "" ? "空です" : `ビューポートの ID「${id}」が重なります`);
+      ids.add(id);
+      if (typeof rawViewport.locked !== "boolean") fail(`${vp}.locked`, "真偽値ではありません");
+      const rawHidden = asArray(rawViewport.hiddenLayers ?? [], `${vp}.hiddenLayers`, MAX_LAYERS);
+      totalHidden += rawHidden.length;
+      if (totalHidden > MAX_TOTAL_HIDDEN_LAYERS) fail(`${vp}.hiddenLayers`, `ファイル全体の「表示しないレイヤー」が多すぎます(${MAX_TOTAL_HIDDEN_LAYERS} 個まで)`);
+      const hiddenLayers = rawHidden.map((name, n) => {
+        const layer = asString(name, `${vp}.hiddenLayers[${n}]`, 1000);
+        if (!layerNames.has(layer)) fail(`${vp}.hiddenLayers[${n}]`, `レイヤー「${layer}」がありません`);
+        return layer;
+      });
+      return {
+        id,
+        center: asPoint(rawViewport.center, `${vp}.center`),
+        width: asNumber(rawViewport.width, `${vp}.width`, 1, MAX_VIEWPORT_SIZE),
+        height: asNumber(rawViewport.height, `${vp}.height`, 1, MAX_VIEWPORT_SIZE),
+        viewCenter: asPoint(rawViewport.viewCenter, `${vp}.viewCenter`),
+        scale: asNumber(rawViewport.scale, `${vp}.scale`, MIN_VIEWPORT_SCALE, MAX_VIEWPORT_SCALE),
+        locked: rawViewport.locked,
+        hiddenLayers: [...new Set(hiddenLayers)],
+      };
+    });
+    const layout: CadLayout = { name: checkedName.value, paper: raw.paper, orientation: raw.orientation, viewports };
+    names.push(layout);
+    return layout;
+  });
+}
+
 function readGroups(value: unknown, path: string, ids: ReadonlySet<string>): CadGroup[] {
   const items = asArray(value ?? [], path, MAX_GROUPS);
   const names = new Set<string>();
@@ -380,10 +464,11 @@ export function parseProject(value: unknown, loadReference?: ReferenceLoader): P
     entities[i] = { ...entity, refs: entity.refs.map((ref) => (ref.broken === true || ids.has(ref.id) ? ref : { ...ref, broken: true as const })) };
   }
   const groups = readGroups(model.groups, "project.model.groups", ids);
+  const layouts = readLayouts(raw.layouts, "project.layouts", layerNames);
   const styles = asObject(raw.styles ?? {}, "project.styles");
   let document: CadDocument;
   try {
-    document = createDocument({ layers, entities, lineTypes, ltScale, groups, blocks, references, pointStyle, importStats });
+    document = createDocument({ layers, entities, lineTypes, ltScale, groups, blocks, references, layouts, pointStyle, importStats });
   } catch (error) {
     fail("project.model", error instanceof Error ? error.message : String(error));
   }

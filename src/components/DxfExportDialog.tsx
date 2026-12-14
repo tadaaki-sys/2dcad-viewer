@@ -16,6 +16,8 @@ type DxfExportDialogProps = {
   references?: ReadonlyArray<{ name: string; fileName: string; fromDwg: boolean }>;
   /** 選んだ書き方での、外部参照の注意 */
   xrefWarnings?: (choices: XrefExportChoices) => string[];
+  /** レイアウトの数(Phase 24)。レイアウトは書き出さない(モデルだけ)ので、あれば知らせる */
+  layoutCount?: number;
   /** 書き出す(このボタンを押した直後に、保存先を選ぶ画面を開く) */
   onExport: (version: DxfExportVersion, mode: DxfExportPrecheck["mode"], xrefModes: XrefExportChoices) => void;
   onCancel: () => void;
@@ -41,11 +43,19 @@ const MODE_LABELS: Readonly<Record<DxfExportPrecheck["mode"], string>> = {
  * DXF の書き出し(DXFOUT。Phase 22)。版を選び、書き出しの前の注意を読んでから、書き出す。
  * 書き出した DXF は、読み直して確かめ、違いがあれば書き出さない(元のファイルは上書きしない)
  */
-export function DxfExportDialog({ initialVersion, precheck, references = [], xrefWarnings, onExport, onCancel }: DxfExportDialogProps) {
+export function DxfExportDialog({ initialVersion, precheck, references = [], xrefWarnings, layoutCount = 0, onExport, onCancel }: DxfExportDialogProps) {
   const [version, setVersion] = useState<DxfExportVersion>(initialVersion);
   const check = useMemo(() => precheck(version), [precheck, version]);
   const [xrefModes, setXrefModes] = useState<XrefExportChoices>(() => Object.fromEntries(references.map((reference) => [reference.name, defaultXrefMode(reference)])));
-  const warnings = useMemo(() => [...check.warnings, ...(xrefWarnings?.(xrefModes) ?? [])], [check, xrefWarnings, xrefModes]);
+  const warnings = useMemo(
+    () => [
+      ...check.warnings,
+      ...(xrefWarnings?.(xrefModes) ?? []),
+      // レイアウト(Phase 24)は、まだ書き出さない(モデルだけを書き出す)
+      ...(layoutCount > 0 ? [`レイアウトは書き出しません(レイアウト ${layoutCount} 個は、プロジェクトファイルにだけ保存されます。DXF にはモデルだけを書き出します)`] : []),
+    ],
+    [check, xrefWarnings, xrefModes, layoutCount],
+  );
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
     if (event.key === "Escape") {
       event.stopPropagation();

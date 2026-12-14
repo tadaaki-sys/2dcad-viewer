@@ -4,6 +4,7 @@
 // (開く側が、移行の前にバックアップを取り、移行のあとに parseProject で確かめてから開く)。
 // 版を上げるときに、MIGRATIONS に「古い版 → 1つ新しい版」の関数を足す。
 // 版 1 → 2(Phase 23): 外部参照の欄(references)を、外部参照の情報の一覧にした(版 1 では、いつも空の欄)。
+// 版 2 → 3(Phase 24): レイアウトの欄(layouts)を、レイアウトの一覧にした(版 2 までは、いつも空の欄)。
 import { asObject, JsonFormatError } from "../model/entityJson";
 import { PROJECT_FORMAT, PROJECT_VERSION } from "./projectFormat";
 
@@ -14,6 +15,8 @@ export type ProjectMigration = (raw: Readonly<Record<string, unknown>>) => Recor
 export const PROJECT_MIGRATIONS: Readonly<Record<number, ProjectMigration>> = {
   // 版 1 の references は、場所だけの空の欄だった(中身は読まない)
   1: (raw) => ({ ...raw, projectVersion: 2, references: [] }),
+  // 版 2 の layouts は、場所だけの空の欄だった(中身は読まない)
+  2: (raw) => ({ ...raw, projectVersion: 3, layouts: [] }),
 };
 
 /** 移行の結果。from = ファイルの版(移行しなかったときは、いまの版) */

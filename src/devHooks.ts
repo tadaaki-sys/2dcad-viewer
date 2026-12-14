@@ -23,6 +23,13 @@ export type CadDevHooks = {
   tables: () => { blocks: string[]; groups: Array<{ name: string; size: number }>; layers: string[]; references: string[]; dirty: boolean };
   /** 置いた外部参照(Phase 23)。ID・外部参照の名前・表示・ロック・挿入点・尺度 */
   xrefs: () => Array<{ id: string; name: string; hidden: boolean; locked: boolean; x: number; y: number; scale: number }>;
+  /** レイアウト(Phase 24)。名前・用紙・向き・ビューポート(ID・位置・大きさ・映す範囲の中心・尺度・ロック・表示しないレイヤー) */
+  layouts: () => Array<{
+    name: string;
+    paper: string;
+    orientation: string;
+    viewports: Array<{ id: string; cx: number; cy: number; width: number; height: number; vx: number; vy: number; scale: number; locked: boolean; hiddenLayers: string[] }>;
+  }>;
   /** いまの図面を、すぐに自動バックアップする(5 分待たずに、復元を確かめるため。Phase 21) */
   backupNow: () => Promise<void>;
 };
@@ -83,6 +90,24 @@ export function installDevHooks(options: { getSession: () => DocumentSession | n
       session().document.entities.flatMap((e) =>
         e.type === "INSERT" && e.xref !== undefined ? [{ id: e.id, name: e.block.name, hidden: e.xref.hidden, locked: e.xref.locked, x: e.position.x, y: e.position.y, scale: e.scale }] : [],
       ),
+    layouts: () =>
+      session().document.layouts.map((layout) => ({
+        name: layout.name,
+        paper: layout.paper,
+        orientation: layout.orientation,
+        viewports: layout.viewports.map((viewport) => ({
+          id: viewport.id,
+          cx: viewport.center.x,
+          cy: viewport.center.y,
+          width: viewport.width,
+          height: viewport.height,
+          vx: viewport.viewCenter.x,
+          vy: viewport.viewCenter.y,
+          scale: viewport.scale,
+          locked: viewport.locked,
+          hiddenLayers: viewport.hiddenLayers.slice(),
+        })),
+      })),
     backupNow: () => options.backupNow(),
   };
 

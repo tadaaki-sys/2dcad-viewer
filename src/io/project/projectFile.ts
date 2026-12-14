@@ -35,6 +35,7 @@ export function documentSkeletonDifference(a: CadDocument, b: CadDocument): stri
   if (a.blocks.length !== b.blocks.length || a.blocks.some((block, i) => block.name !== b.blocks[i].name || block.entities.length !== b.blocks[i].entities.length)) return "ブロックの並びが違います";
   if (a.groups.length !== b.groups.length || a.groups.some((group, i) => group.name !== b.groups[i].name || group.ids.length !== b.groups[i].ids.length)) return "グループが違います";
   if (a.references.length !== b.references.length || a.references.some((reference, i) => reference.name !== b.references[i].name || reference.block.entities.length !== b.references[i].block.entities.length)) return "外部参照が違います";
+  if (a.layouts.length !== b.layouts.length || a.layouts.some((layout, i) => layout.name !== b.layouts[i].name || layout.viewports.length !== b.layouts[i].viewports.length)) return "レイアウトが違います";
   return null;
 }
 

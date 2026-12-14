@@ -13,6 +13,7 @@
 
 .status-bar__left {
   display: flex;
+  align-self: stretch;
   align-items: center;
   gap: 8px;
   min-width: 0;

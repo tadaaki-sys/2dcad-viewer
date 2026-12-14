@@ -16,7 +16,7 @@ import { enabledSnapTypes } from "../core/snap/snapSettings";
 import type { SnapSettings } from "../core/snap/snapSettings";
 import type { SnapMarker } from "./renderer/snapMarker";
 import { findMeasurementAtPoint } from "../core/measurement/Measurement";
-import { buildSpatialIndex } from "../core/spatial/SpatialIndex";
+import { spatialIndexFor } from "../core/spatial/SpatialIndex";
 import { unionOfVisibleEntityBounds } from "../core/spatial/entityBounds";
 import { isTypingTarget } from "../utils/dom";
 import type { PreviewShape } from "../core/commands";
@@ -202,7 +202,7 @@ export const CadCanvas = forwardRef<CadCanvasHandle, CadCanvasProps>(function Ca
   const selectableLayerNames = useMemo(() => new Set(layers.filter((layer) => layer.visible && layer.locked !== true).map((layer) => layer.name)), [layers]);
 
   // 図面を読み込んだ時に1回だけ作る。選択・スナップ・描画が全図形の総当たりにならないようにするための索引。
-  const spatialIndex = useMemo(() => (model ? buildSpatialIndex(model) : null), [model]);
+  const spatialIndex = useMemo(() => (model ? spatialIndexFor(model) : null), [model]);
 
   // 有効な Snap の種類(設定から求める。設定が変わったときだけ作り直す)
   const snapEnabledTypes = useMemo(() => enabledSnapTypes(snapSettings), [snapSettings]);

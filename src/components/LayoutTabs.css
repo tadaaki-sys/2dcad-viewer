@@ -1,0 +1,67 @@
+/* ステータスバーの左端のタブ(モデル / レイアウト。Phase 24)。別の帯にしない(モデルの画面の高さを変えないため) */
+.layout-tabs {
+  display: flex;
+  align-items: stretch;
+  align-self: stretch;
+  gap: 2px;
+  margin-left: -10px;
+  padding-right: 6px;
+  border-right: 1px solid var(--color-border, #3c3c3c);
+  max-width: 45vw;
+  overflow-x: auto;
+  flex-shrink: 0;
+}
+
+.layout-tabs__tab,
+.layout-tabs__add {
+  padding: 0 10px;
+  font-size: 11px;
+  color: var(--color-text-secondary, #bbb);
+  background: transparent;
+  border: 1px solid transparent;
+  border-top: none;
+  border-radius: 0 0 4px 4px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.layout-tabs__tab:hover:not(:disabled),
+.layout-tabs__add:hover:not(:disabled) {
+  background: var(--color-bg-hover, #2f2f2f);
+}
+
+.layout-tabs__tab--active {
+  color: var(--color-text, #fff);
+  background: var(--color-bg-canvas, #000);
+  border-color: var(--color-border, #3c3c3c);
+}
+
+.layout-tabs__tab:disabled,
+.layout-tabs__add:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+/* レイアウトの画面(モデルの画面の上に重ねる) */
+.layout-canvas {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+}
+
+.layout-canvas__canvas {
+  display: block;
+}
+
+.layout-canvas__banner {
+  position: absolute;
+  top: 6px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 4px 10px;
+  font-size: 12px;
+  color: #000;
+  background: #ffb300;
+  border-radius: 4px;
+  pointer-events: none;
+}

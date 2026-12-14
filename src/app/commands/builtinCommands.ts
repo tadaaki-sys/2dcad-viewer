@@ -3,6 +3,7 @@
 import { CommandRegistry, CommandSession } from "../../core/commands";
 import { BLOCK_COMMANDS } from "./blockCommands";
 import { REFERENCE_COMMANDS } from "./referenceCommands";
+import { LAYOUT_COMMANDS, LAYOUT_TAB_COMMANDS, layoutTabRefusal } from "./layoutCommands";
 import { CLIPBOARD_COMMANDS } from "./clipboardCommands";
 import { ATTRIBUTE_COMMANDS } from "./attributeCommands";
 import { CIRCLE_ARC_COMMANDS } from "./circleArcCommands";
@@ -82,6 +83,7 @@ export const BUILTIN_COMMANDS: readonly AppCommandDefinition[] = [
   ...CLIPBOARD_COMMANDS,
   ...ATTRIBUTE_COMMANDS,
   ...REFERENCE_COMMANDS,
+  ...LAYOUT_COMMANDS,
   documentCommand("TOFRONT", [], "選択中の新しい図形を最前面へ", { type: "reorder", direction: "front" }),
   documentCommand("TOBACK", [], "選択中の新しい図形を最背面へ", { type: "reorder", direction: "back" }),
   documentCommand("OSNAP", [], "図形への吸着(端点・中点など)のオン・オフ", { type: "toggleSnapSetting", setting: "objectSnap" }),
@@ -109,9 +111,21 @@ export const BUILTIN_COMMANDS: readonly AppCommandDefinition[] = [
   },
 ];
 
+/**
+ * レイアウトのタブ(Phase 24)では、モデルの作図・編集のコマンドを断る(レイアウトのタブの点の指示は用紙の座標なので、モデルを描くと位置が違う)。
+ * レイアウトのタブで使えるのは LAYOUT_TAB_COMMANDS だけ
+ */
+function guardedInLayoutTab(definition: AppCommandDefinition): AppCommandDefinition {
+  if (LAYOUT_TAB_COMMANDS.has(definition.name)) return definition;
+  return {
+    ...definition,
+    start: (context) => (context.layout !== undefined && context.layout !== null ? { type: "done", messages: [layoutTabRefusal(definition.name)] } : definition.start(context)),
+  };
+}
+
 export function createAppCommandRegistry(): CommandRegistry<AppRequest, AppCommandContext> {
   const registry = new CommandRegistry<AppRequest, AppCommandContext>();
-  for (const definition of BUILTIN_COMMANDS) registry.register(definition);
+  for (const definition of BUILTIN_COMMANDS) registry.register(guardedInLayoutTab(definition));
   return registry;
 }
 

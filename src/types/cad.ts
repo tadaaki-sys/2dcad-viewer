@@ -344,6 +344,46 @@ export type CadReference = {
   layers: readonly CadLayer[];
 };
 
+/** 用紙の大きさ(Phase 24。要件 54) */
+export type PaperSize = "A4" | "A3" | "A2" | "A1";
+/** 用紙の向き。landscape = 横長、portrait = 縦長 */
+export type PaperOrientation = "landscape" | "portrait";
+
+/**
+ * ビューポート(Phase 24。要件 53): レイアウトの用紙の上に置く、モデルを決まった尺度で映す長方形の窓。
+ * 用紙の座標は mm(用紙の左下が原点、右・上が正)。モデルの座標も mm(実寸 1:1。要件 50)。
+ */
+export type CadViewport = {
+  /** レイアウトの中で重ならない ID("1"、"2"…) */
+  id: string;
+  /** 用紙の上の、窓の中心(mm) */
+  center: Point2D;
+  /** 用紙の上の、窓の幅・高さ(mm。正の数) */
+  width: number;
+  height: number;
+  /** 窓の中心に映すモデルの点(mm) */
+  viewCenter: Point2D;
+  /** 尺度: 用紙の 1mm に映るモデルの長さ(mm)。1:50 なら 50、2:1 なら 0.5 */
+  scale: number;
+  /** true なら、尺度と映す範囲を変えない(尺度ロック) */
+  locked: boolean;
+  /** このビューポートでだけ表示しないレイヤーの名前(モデルの表示には影響しない) */
+  hiddenLayers: readonly string[];
+};
+
+/**
+ * レイアウト(Phase 24。要件 51・52): モデル空間とは別の、用紙の上の配置。図面に複数持てる。
+ * 図枠・表題欄(Phase 26)・印刷スタイル(Phase 25)は、それぞれの Phase で足す。
+ */
+export type CadLayout = {
+  /** 名前(大文字小文字を区別せずに、ほかのレイアウトと重ならない) */
+  name: string;
+  paper: PaperSize;
+  orientation: PaperOrientation;
+  /** ビューポート(配列の順が描く順。後ろほど上) */
+  viewports: readonly CadViewport[];
+};
+
 /** 点の表示設定。modeはDXFの$PDMODE(0=点,1=非表示,2=+,3=×,4=縦線。+32で円、+64で四角を重ねる)、sizeは$PDSIZE */
 export type CadPointStyle = {
   mode: number;

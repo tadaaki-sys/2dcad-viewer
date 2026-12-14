@@ -8,20 +8,22 @@ import type { ProjectMigration } from "./projectMigration";
 const file = (version: number, extra: Record<string, unknown> = {}) => ({ format: PROJECT_FORMAT, projectVersion: version, ...extra });
 
 describe("version", () => {
-  it("the current version needs no migration; the only migration is version 1 → 2 (Phase 23)", () => {
+  it("the current version needs no migration; the migrations are 1 → 2 (Phase 23) and 2 → 3 (Phase 24)", () => {
     const raw = file(PROJECT_VERSION);
     expect(migrateProject(raw)).toEqual({ raw, from: PROJECT_VERSION, migrated: false });
-    expect(Object.keys(PROJECT_MIGRATIONS)).toEqual(["1"]);
+    expect(Object.keys(PROJECT_MIGRATIONS)).toEqual(["1", "2"]);
   });
 
-  it("version 1 → 2: the references place (always empty in version 1) becomes an empty list; nothing else changes", () => {
-    const raw = { ...file(1), model: { units: "mm" }, references: [{ junk: true }], layouts: [] };
+  it("version 1 → 2 → 3: the references and layouts places (always empty before) become empty lists; nothing else changes", () => {
+    const raw = { ...file(1), model: { units: "mm" }, references: [{ junk: true }], layouts: [{ junk: true }] };
     const migrated = migrateProject(raw);
     expect(migrated.from).toBe(1);
     expect(migrated.migrated).toBe(true);
-    expect(migrated.raw).toEqual({ ...raw, projectVersion: 2, references: [] });
+    expect(migrated.raw).toEqual({ ...raw, projectVersion: 3, references: [], layouts: [] });
     // 入力は変えない
     expect(raw.projectVersion).toBe(1);
+    const fromTwo = migrateProject({ ...file(2), references: [], layouts: [{ junk: true }] });
+    expect(fromTwo).toMatchObject({ from: 2, migrated: true, raw: { projectVersion: 3, layouts: [] } });
   });
 
   it("refuses a file without the mark, and a broken version", () => {

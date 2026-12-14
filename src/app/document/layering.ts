@@ -1,6 +1,7 @@
 // レイヤーの編集(作成・色/線種/線の太さの変更・名前の変更・削除・図形の移動・全体の線種尺度)を、図面に適用する。
 // React にも画面にも依存しない。1回の操作は、1つの変更(ChangeSet)にまとめて DocumentSession に渡す。
 // だから、レイヤーの色を変えると、ByLayer の図形の色も同じ変更に入り、Undo は1回で、レイヤーも図形も元に戻る。
+import { layoutChangesForLayer } from "./layouts";
 import type { Change } from "../../core/history";
 import { BYLAYER_ALL, BYLAYER_COLOR, BYLAYER_LINETYPE, BYLAYER_LINEWEIGHT, byLayerMaskOf } from "../../core/style/byLayer";
 import {
@@ -220,7 +221,8 @@ export function renameLayer(session: DocumentSession, from: string, to: string):
   const index = session.document.layerIndexByName.get(from)!;
   const outcome = session.apply({
     label: `レイヤー「${from}」を「${name.value}」に名前変更`,
-    changes: [{ kind: "layerReplace", before, after, index }, ...followers, ...blockChanges],
+    // ビューポートの「表示しないレイヤー」も、新しい名前に付け替える(Phase 24)
+    changes: [{ kind: "layerReplace", before, after, index }, ...followers, ...blockChanges, ...layoutChangesForLayer(session.document, from, name.value)],
   });
   if (!outcome.ok) return fail(`名前を変えられませんでした: ${outcome.error}`);
   return { ok: true, message: `レイヤー「${from}」を「${name.value}」に変えました(図形 ${followers.length} 個を付け替えました)` };
@@ -241,7 +243,8 @@ export function deleteLayer(session: DocumentSession, name: string, currentLayer
   const inBlocks = countInBlocks(session, name);
   if (inBlocks.count > 0) return fail(`レイヤー「${name}」は、ブロック ${inBlocks.blocks.map((n) => `「${n}」`).join("")} の中の図形 ${inBlocks.count} 個が使っているため、削除できません`);
   const index = session.document.layerIndexByName.get(name)!;
-  const outcome = session.apply({ label: `レイヤー「${name}」を削除`, changes: [{ kind: "layerRemove", layer, index }] });
+  // ビューポートの「表示しないレイヤー」からも外す(Phase 24。同じ名前のレイヤーを作り直したとき、隠れたままにならないように)
+  const outcome = session.apply({ label: `レイヤー「${name}」を削除`, changes: [{ kind: "layerRemove", layer, index }, ...layoutChangesForLayer(session.document, name, null)] });
   if (!outcome.ok) return fail(`削除できませんでした: ${outcome.error}`);
   return { ok: true, message: `レイヤー「${name}」を削除しました` };
 }

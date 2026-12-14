@@ -8,6 +8,7 @@ import { createDocument } from "../../core/model/document";
 import { nestedBlocksDxf, smallDxf } from "../../regression/fixtures";
 import { DocumentSession } from "../../app/document/documentSession";
 import { bindReference, reloadReference } from "../../app/document/references";
+import { createLayout, setViewportLayerHidden } from "../../app/document/layouts";
 import type { CadEntity, CadInsert, CadXrefState } from "../../types/cad";
 import { referenceFromDxfBytes } from "../reference/loadReference";
 import { richContent } from "../../core/project/projectTestData";
@@ -78,6 +79,22 @@ describe("making and reading a project file", () => {
     expect(documentSkeletonDifference(content.document, { ...content.document, layers: content.document.layers.slice(1) })).toContain("レイヤー");
     expect(documentSkeletonDifference(content.document, { ...content.document, groups: [] })).toContain("グループ");
     expect(documentSkeletonDifference(content.document, { ...content.document, blocks: content.document.blocks.slice(1) })).toContain("ブロック");
+  });
+
+  it("layouts (Phase 24) are saved and read back; a version 2 file opens with no layouts", () => {
+    const content = richContent();
+    const session = new DocumentSession(content.document);
+    createLayout(session, { paper: "A2", orientation: "portrait", modelBounds: { min: { x: 0, y: 0 }, max: { x: 1000, y: 2000 } } });
+    setViewportLayerHidden(session, "レイアウト1", "1", "設備", true);
+    const saved = { ...content, document: session.document };
+    const read = readProjectFile(buildProjectFile(saved, SOURCE).bytes);
+    expect(read.content.document.layouts).toEqual(session.document.layouts);
+    expect(documentSkeletonDifference(saved.document, { ...saved.document, layouts: [] })).toContain("レイアウト");
+    // 版 2 のファイル(layouts は、いつも空の欄)は、移行して開く
+    const json = JSON.parse(serializeProject(saved));
+    const v2 = readProjectFile(packProject(JSON.stringify({ ...json, projectVersion: 2, layouts: [{ junk: true }] }), SOURCE));
+    expect(v2.migratedFrom).toBe(2);
+    expect(v2.content.document.layouts).toEqual([]);
   });
 });
 

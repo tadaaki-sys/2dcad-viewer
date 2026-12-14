@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import type { CadModelStats, DocumentInfo, Point2D } from "../types/cad";
 import { formatFileSize, formatMm } from "../utils/format";
 import type { SnapSettings } from "../core/snap/snapSettings";
@@ -24,6 +24,8 @@ type StatusBarProps = {
   /** ORTHO・POLAR・OTRACK のオン・オフ(実行中のコマンドは、終わらせない) */
   onToggleTracking: (setting: TrackingToggle) => void;
   onChangeTrackingSettings: (settings: TrackingSettings) => void;
+  /** 左端に置くもの(モデル・レイアウトのタブ。Phase 24。別の帯にすると、モデルの画面の高さが変わるため、この行に置く) */
+  leading?: ReactNode;
 };
 
 /** ステータスバーのボタンで切り替えられる Snap の設定 */
@@ -55,6 +57,7 @@ export function StatusBar({
   trackingSettings,
   onToggleTracking,
   onChangeTrackingSettings,
+  leading,
 }: StatusBarProps) {
   const [isPopoverOpen, setIsPopoverOpen] = useState(false);
   const [isSnapSettingsOpen, setIsSnapSettingsOpen] = useState(false);
@@ -63,6 +66,7 @@ export function StatusBar({
   return (
     <div className="status-bar">
       <div className="status-bar__left">
+        {leading}
         <span>{fileInfo ? `${fileInfo.fileName} (${formatFileSize(fileInfo.fileSizeBytes)})` : ""}</span>
         {isDirty && (
           <span className="status-bar__dirty" data-testid="unsaved-indicator" title="保存の機能は、まだありません。図面を閉じると、変更は失われます">

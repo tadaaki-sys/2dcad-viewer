@@ -3,14 +3,15 @@
 import type { CadDocument } from "../model/document";
 import { parseNewEntityCounter } from "../model/ids";
 import type { EntityId } from "../model/ids";
-import type { CadBlock, CadEntity, CadGroup, CadLayer, CadReference } from "../../types/cad";
+import type { CadBlock, CadEntity, CadGroup, CadLayer, CadLayout, CadReference } from "../../types/cad";
 import type { Change, ChangeSet } from "./changeSet";
+import { MAX_VIEWPORTS, viewportProblem } from "../layout/layoutRules";
 
 export type ApplyResult = { ok: true; document: CadDocument } | { ok: false; error: string };
 
-/** layers・ltScale・groups・blocks・references は、この変更でレイヤー表・線種尺度・グループ表・ブロック表・外部参照の表が変わったときだけ入る */
+/** layers・ltScale・groups・blocks・references・layouts は、この変更でレイヤー表・線種尺度・グループ表・ブロック表・外部参照の表・レイアウトの表が変わったときだけ入る */
 type Applied =
-  | { ok: true; entities: CadEntity[]; nextNewId: number; layers?: CadLayer[]; ltScale?: number; groups?: CadGroup[]; blocks?: CadBlock[]; references?: CadReference[] }
+  | { ok: true; entities: CadEntity[]; nextNewId: number; layers?: CadLayer[]; ltScale?: number; groups?: CadGroup[]; blocks?: CadBlock[]; references?: CadReference[]; layouts?: CadLayout[] }
   | { ok: false; error: string };
 
 /** レイヤーの定義(名前・色・線種・線の太さ・ロック)が同じか。表示・非表示は履歴の対象外なので、比べない */
@@ -197,7 +198,10 @@ const isSideChange = (change: Change): boolean =>
   change.kind === "blockReplace" ||
   change.kind === "referenceAdd" ||
   change.kind === "referenceRemove" ||
-  change.kind === "referenceReplace";
+  change.kind === "referenceReplace" ||
+  change.kind === "layoutAdd" ||
+  change.kind === "layoutRemove" ||
+  change.kind === "layoutReplace";
 
 /**
  * 「並びの位置を変えない変更 → 削除だけの並び → 追加だけの並び → 並びの位置を変えない変更」の形の変更を、
@@ -243,11 +247,16 @@ export function applyChangeSetSequentially(document: CadDocument, changeSet: Cha
 function finish(document: CadDocument, applied: Applied): ApplyResult {
   if (!applied.ok) return applied;
   const { entities, nextNewId } = applied;
-  const indexById = new Map<EntityId, number>();
-  for (let i = 0; i < entities.length; i++) indexById.set(entities[i].id, i);
-  if (indexById.size !== entities.length) return fail("適用すると図形IDが重複します");
+  // 図形の並びが同じもの(図形を変えない変更)なら、索引もそのまま使う
+  let indexById: ReadonlyMap<EntityId, number> = document.indexById;
+  if (entities !== document.entities) {
+    const rebuilt = new Map<EntityId, number>();
+    for (let i = 0; i < entities.length; i++) rebuilt.set(entities[i].id, i);
+    if (rebuilt.size !== entities.length) return fail("適用すると図形IDが重複します");
+    indexById = rebuilt;
+  }
   const next: CadDocument = { ...document, entities, indexById, nextNewId };
-  if (applied.layers === undefined && applied.ltScale === undefined && applied.groups === undefined && applied.blocks === undefined && applied.references === undefined) return { ok: true, document: next };
+  if (applied.layers === undefined && applied.ltScale === undefined && applied.groups === undefined && applied.blocks === undefined && applied.references === undefined && applied.layouts === undefined) return { ok: true, document: next };
   return {
     ok: true,
     document: {
@@ -257,6 +266,7 @@ function finish(document: CadDocument, applied: Applied): ApplyResult {
       ...(applied.groups === undefined ? {} : { groups: applied.groups }),
       ...(applied.blocks === undefined ? {} : { blocks: applied.blocks }),
       ...(applied.references === undefined ? {} : { references: applied.references }),
+      ...(applied.layouts === undefined ? {} : { layouts: applied.layouts }),
     },
   };
 }
@@ -332,7 +342,10 @@ function applyBulkAdd(document: CadDocument, changes: readonly Change[]): Applie
 
 /** 1件ずつ順に適用する。位置は、適用が進むごとに変わる(その時点の配列に対する位置) */
 function applySequentially(document: CadDocument, changes: readonly Change[]): Applied {
-  const entities: CadEntity[] = document.entities.slice();
+  // 図形を変えない変更(レイアウト・レイヤー表などだけ)は、図形の並びを写さない(finish が、図形の索引も作り直さない。19 万図形の図面で、
+  // ビューポートの表示の変更のたびに、図形の数に比例する処理をしないため)
+  const touchesEntities = changes.some((c) => c.kind === "add" || c.kind === "remove" || c.kind === "replace" || c.kind === "move");
+  const entities: CadEntity[] = touchesEntities ? document.entities.slice() : (document.entities as CadEntity[]);
   // 適用の途中でIDが存在するかを、元の索引との差分(追加でtrue、削除でfalse)で管理する(位置は変わるので、索引の位置は使わない)
   const presence = new Map<EntityId, boolean>();
   const isPresent = (id: EntityId) => presence.get(id) ?? document.indexById.has(id);
@@ -345,6 +358,7 @@ function applySequentially(document: CadDocument, changes: readonly Change[]): A
   let groups: CadGroup[] | null = null;
   let blocks: CadBlock[] | null = null;
   let references: CadReference[] | null = null;
+  let layouts: CadLayout[] | null = null;
   const structural = changes.some((c) => c.kind === "layerAdd" || c.kind === "layerRemove" || (c.kind === "layerReplace" && c.before.name !== c.after.name));
   const layerExists = (name: string) => document.layerIndexByName.has(name);
 
@@ -439,6 +453,30 @@ function applySequentially(document: CadDocument, changes: readonly Change[]): A
       }
       continue;
     }
+    if (change.kind === "layoutAdd" || change.kind === "layoutRemove" || change.kind === "layoutReplace") {
+      if (layouts === null) layouts = document.layouts.slice();
+      const index = change.index;
+      if (!Number.isInteger(index) || index < 0) return fail(`${where}: 位置が正しくありません: ${index}`);
+      if (change.kind === "layoutAdd") {
+        if (index > layouts.length) return fail(`${where}: 位置が範囲外です: ${index}`);
+        if (layouts.some((l) => l.name.toUpperCase() === change.layout.name.toUpperCase())) return fail(`${where}: レイアウトの名前がすでに使われています: ${change.layout.name}`);
+        const bad = layoutProblem(change.layout);
+        if (bad !== null) return fail(`${where}: ${bad}`);
+        layouts.splice(index, 0, change.layout);
+      } else if (change.kind === "layoutRemove") {
+        if (index >= layouts.length) return fail(`${where}: 位置が範囲外です: ${index}`);
+        if (layouts[index] !== change.layout) return fail(`${where}: その位置のレイアウトが、削除しようとしたレイアウトと一致しません: ${change.layout.name}`);
+        layouts.splice(index, 1);
+      } else {
+        if (index >= layouts.length) return fail(`${where}: 位置が範囲外です: ${index}`);
+        if (layouts[index] !== change.before) return fail(`${where}: その位置のレイアウトが、置き換えようとしたレイアウトと一致しません: ${change.before.name}`);
+        if (layouts.some((l, i) => i !== index && l.name.toUpperCase() === change.after.name.toUpperCase())) return fail(`${where}: レイアウトの名前がすでに使われています: ${change.after.name}`);
+        const bad = layoutProblem(change.after);
+        if (bad !== null) return fail(`${where}: ${bad}`);
+        layouts[index] = change.after;
+      }
+      continue;
+    }
     if (change.kind === "ltScale") {
       const current = ltScale ?? document.ltScale;
       if (current !== change.before) return fail(`${where}: 線種尺度が、変更の前の値と一致しません: ${current}`);
@@ -508,5 +546,20 @@ function applySequentially(document: CadDocument, changes: readonly Change[]): A
     ...(groups === null ? {} : { groups }),
     ...(blocks === null ? {} : { blocks }),
     ...(references === null ? {} : { references }),
+    ...(layouts === null ? {} : { layouts }),
   };
+}
+
+/** レイアウトの中身の確かめ(名前が空でない・ビューポートの数・ID が重ならない・位置・大きさ・尺度。プロジェクトファイルを読むときと同じ決まり)。問題が無ければ null */
+function layoutProblem(layout: CadLayout): string | null {
+  if (layout.name.trim() === "") return "レイアウトの名前が空です";
+  if (layout.viewports.length > MAX_VIEWPORTS) return `レイアウト「${layout.name}」のビューポートが多すぎます(${MAX_VIEWPORTS} 個まで)`;
+  const ids = new Set<string>();
+  for (const viewport of layout.viewports) {
+    if (ids.has(viewport.id)) return `レイアウト「${layout.name}」のビューポートの ID が重なります: ${viewport.id}`;
+    ids.add(viewport.id);
+    const bad = viewportProblem(viewport);
+    if (bad !== null) return `レイアウト「${layout.name}」: ${bad}`;
+  }
+  return null;
 }

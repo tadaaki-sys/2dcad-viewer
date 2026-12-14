@@ -4,6 +4,7 @@ import { MAX_BLOCK_DEPTH } from "../block/blockGeometry";
 import { JsonFormatError } from "../model/entityJson";
 import { parseProject, PROJECT_FORMAT, PROJECT_VERSION, projectToJson, serializeProject } from "./projectFormat";
 import { richContent } from "./projectTestData";
+import type { CadLayout } from "../../types/cad";
 
 /** 書いて、文字列にして、読み戻す */
 const roundTrip = (content = richContent()) => parseProject(JSON.parse(serializeProject(content)));
@@ -65,8 +66,8 @@ describe("writing and reading back", () => {
   it("has the mark, the version, and empty places for what later phases add", () => {
     const json = projectToJson(richContent());
     expect(json).toMatchObject({ format: PROJECT_FORMAT, projectVersion: PROJECT_VERSION, layouts: [], references: [], projectInformation: {}, revisions: [], comments: [], parametric: {} });
-    // 版 2(Phase 23): 外部参照の欄に、外部参照の情報を書く(外部参照の無い図面では、空)
-    expect(PROJECT_VERSION).toBe(2);
+    // 版 2(Phase 23): 外部参照の欄に、外部参照の情報を書く。版 3(Phase 24): レイアウトの欄に、レイアウトを書く(無い図面では、どちらも空)
+    expect(PROJECT_VERSION).toBe(3);
   });
 
   it("a drawing that was not imported has no source; missing styles read as the default styles", () => {
@@ -115,7 +116,7 @@ describe("nested blocks have a depth limit", () => {
 describe("refusing a broken file (says where and why)", () => {
   const cases: Array<[string, (json: Record<string, any>) => void, string]> = [
     ["another kind of file", (json) => (json.format = "x"), "プロジェクトファイルではありません"],
-    ["another version", (json) => (json.projectVersion = 3), "版"],
+    ["another version", (json) => (json.projectVersion = 4), "版"],
     ["another unit", (json) => (json.model.units = "inch"), "mm"],
     ["no layers", (json) => (json.model.layers = []), "レイヤーがありません"],
     ["a duplicated layer", (json) => json.model.layers.push(json.model.layers[0]), "重なります"],
@@ -141,6 +142,70 @@ describe("refusing a broken file (says where and why)", () => {
   for (const [name, edit, message] of cases) {
     it(name, () => {
       const parse = parseEdited(edit);
+      expect(parse).toThrow(JsonFormatError);
+      expect(parse).toThrow(message);
+    });
+  }
+});
+
+describe("layouts (Phase 24. version 3)", () => {
+  const withLayouts = () => {
+    const content = richContent();
+    const layouts: CadLayout[] = [
+      {
+        name: "平面図",
+        paper: "A3",
+        orientation: "landscape",
+        viewports: [
+          { id: "1", center: { x: 210, y: 148.5 }, width: 400, height: 277, viewCenter: { x: 50, y: 25 }, scale: 20, locked: true, hiddenLayers: ["MACHINE"] },
+          { id: "2", center: { x: 350, y: 230 }, width: 100, height: 100, viewCenter: { x: 0, y: 0 }, scale: 0.5, locked: false, hiddenLayers: [] },
+        ],
+      },
+      { name: "Empty", paper: "A1", orientation: "portrait", viewports: [] },
+    ];
+    return { ...content, document: { ...content.document, layouts } };
+  };
+  const editLayouts = (edit: (json: Record<string, any>) => void) => {
+    const json = JSON.parse(serializeProject(withLayouts()));
+    edit(json);
+    return () => parseProject(json);
+  };
+
+  it("writes and reads back layouts and viewports", () => {
+    const content = withLayouts();
+    expect(roundTrip(content).document.layouts).toEqual(content.document.layouts);
+    expect(projectToJson(content).layouts).toHaveLength(2);
+  });
+
+  it("a missing layouts place reads as no layouts; duplicated hidden layers are merged", () => {
+    expect(editLayouts((json) => delete json.layouts)().document.layouts).toEqual([]);
+    expect(editLayouts((json) => (json.layouts[0].viewports[0].hiddenLayers = ["MACHINE", "MACHINE"]))().document.layouts[0].viewports[0].hiddenLayers).toEqual(["MACHINE"]);
+  });
+
+  const cases: Array<[string, (json: Record<string, any>) => void, string]> = [
+    ["a duplicated layout name (case is ignored)", (json) => (json.layouts[1].name = "平面図"), "すでにあります"],
+    ["the model tab's name", (json) => (json.layouts[1].name = "Model"), "モデルのタブ"],
+    ["an unknown paper", (json) => (json.layouts[0].paper = "A0"), "A4・A3・A2・A1"],
+    ["an unknown orientation", (json) => (json.layouts[0].orientation = "up"), "landscape"],
+    ["a duplicated viewport id", (json) => (json.layouts[0].viewports[1].id = "1"), "重なります"],
+    ["a zero-width viewport", (json) => (json.layouts[0].viewports[0].width = 0), "width"],
+    ["a scale out of range", (json) => (json.layouts[0].viewports[0].scale = 0), "scale"],
+    ["a lock that is not true/false", (json) => (json.layouts[0].viewports[0].locked = "yes"), "locked"],
+    ["a hidden layer that does not exist", (json) => json.layouts[0].viewports[0].hiddenLayers.push("NONE"), "レイヤー「NONE」がありません"],
+    ["a broken view center", (json) => (json.layouts[0].viewports[0].viewCenter = { x: "1", y: 0 }), "有限の数"],
+    ["a viewport wider than the limit", (json) => (json.layouts[0].viewports[0].width = 100_001), "width"],
+    [
+      "too many viewports in the whole file (Codex review)",
+      (json) => {
+        const many = Array.from({ length: 1000 }, (_, i) => ({ ...json.layouts[0].viewports[1], id: String(i + 1) }));
+        json.layouts = Array.from({ length: 11 }, (_, i) => ({ name: `L${i}`, paper: "A3", orientation: "landscape", viewports: many }));
+      },
+      "ファイル全体のビューポートが多すぎます",
+    ],
+  ];
+  for (const [name, edit, message] of cases) {
+    it(name, () => {
+      const parse = editLayouts(edit);
       expect(parse).toThrow(JsonFormatError);
       expect(parse).toThrow(message);
     });

@@ -2,7 +2,7 @@
 import type { CommandDefinition, CommandSession, PreviewShape } from "../../core/commands";
 import type { EntityId } from "../../core/model";
 import type { StretchWindow } from "../../core/geometry/stretch";
-import type { Affine2D, CadBlockPoint, CadDimension, CadEntity, LineDash, Point2D } from "../../types/cad";
+import type { Affine2D, CadBlockPoint, CadDimension, CadEntity, CadLayout, LineDash, PaperOrientation, PaperSize, Point2D } from "../../types/cad";
 import type { LibraryConflictMode } from "../../core/block/blockLibrary";
 import type { FoundAnchor } from "../../core/dimension/dimensionRefs";
 import type { TextStyle } from "../../core/text/textStyle";
@@ -136,7 +136,21 @@ export type AppRequest =
   /** 外部参照の全体を、ブロックとして取り込む(XBIND の全体。Phase 23b)。1つの依頼が、Undoの1段階 */
   | { type: "bindReference"; name: string }
   /** 置いた外部参照(id)の中身のうち、範囲の図形を、ふつうの図形として写す(XBIND の一部。Phase 23b)。window = 中に全部入る図形、crossing = 掛かる図形 */
-  | { type: "bindReferencePart"; id: EntityId; box: { min: Point2D; max: Point2D }; mode: "window" | "crossing" };
+  | { type: "bindReferencePart"; id: EntityId; box: { min: Point2D; max: Point2D }; mode: "window" | "crossing" }
+  // ---- レイアウト(Phase 24) ----
+  /** レイアウトを作り(A3 横・モデル全体が入るビューポートを1つ)、そのタブに切り替える。name を省くと「レイアウトN」 */
+  | { type: "createLayout"; name?: string }
+  | { type: "renameLayout"; from: string; to: string }
+  /** レイアウトを複写し、そのタブに切り替える */
+  | { type: "copyLayout"; from: string }
+  | { type: "deleteLayout"; name: string }
+  /** レイアウトのパネルを開く */
+  | { type: "openLayoutPanel" }
+  | { type: "setPageSetup"; layout: string; paper: PaperSize; orientation: PaperOrientation }
+  /** 用紙の2点を対角として、ビューポートを置く(MVIEW) */
+  | { type: "addViewport"; layout: string; a: Point2D; b: Point2D }
+  | { type: "setViewportScale"; layout: string; id: string; scale: number }
+  | { type: "setViewportLocked"; layout: string; id: string; locked: boolean };
 
 /** グリップを指したクリック(どの図形の、何番のグリップか。point は、そのグリップの位置) */
 export type GripTarget = { id: EntityId; index: number; point: Point2D }
@@ -301,7 +315,17 @@ export type AppCommandContext = {
   ltScale: number;
   /** ブロック編集(BEDIT。Phase 20)の最中なら、編集しているブロック名。そうでなければ null(省略も null) */
   blockEditing?: string | null;
+  /**
+   * 表示中のレイアウトのタブ(Phase 24)。モデルのタブなら null(省略も null)。
+   * レイアウトのタブでは、点の指示は用紙の座標(mm)。モデルの作図・編集のコマンドは断る
+   */
+  layout?: LayoutContext | null;
+  /** 図面の名前のついたレイアウト(タブの順)。省略すると無し */
+  layoutNames?: readonly string[];
 };
+
+/** 表示中のレイアウトの情報(Phase 24)。selectedViewportId = パネルや図面で選んでいるビューポート(無ければ null) */
+export type LayoutContext = { layout: CadLayout; selectedViewportId: string | null };
 
 export type AppCommandDefinition = CommandDefinition<AppRequest, AppCommandContext>;
 export type AppCommandSession = CommandSession<AppRequest, AppCommandContext>;

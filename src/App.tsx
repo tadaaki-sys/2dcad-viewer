@@ -11,6 +11,25 @@ import { ResizablePanel } from "./components/ResizablePanel";
 import { LoadingOverlay } from "./components/LoadingOverlay";
 import { CadCanvas } from "./cad-view/CadCanvas";
 import type { CadCanvasHandle } from "./cad-view/CadCanvas";
+import { LayoutCanvas } from "./cad-view/LayoutCanvas";
+import type { LayoutCanvasHandle } from "./cad-view/LayoutCanvas";
+import { LayoutTabs } from "./components/LayoutTabs";
+import { LayoutPanel } from "./components/LayoutPanel";
+import { ViewportPanel } from "./components/ViewportPanel";
+import {
+  addViewport,
+  copyLayout,
+  createLayout,
+  deleteLayout,
+  deleteViewport,
+  fitViewportToModel,
+  renameLayout,
+  setPageSetup,
+  setViewportLayerHidden,
+  setViewportLocked,
+  setViewportScale,
+  updateViewport,
+} from "./app/document/layouts";
 import { PerformanceOverlay } from "./components/PerformanceOverlay";
 import { useRecentFiles } from "./hooks/useRecentFiles";
 import { validateDxfFile } from "./io/dxf/validateDxfFile";
@@ -44,8 +63,8 @@ import { attachReference, bindReference, bindReferencePart, detachReference, ref
 import type { ReferenceRow } from "./app/document/references";
 import { referenceNameFor, sameReferenceIn } from "./core/reference/referenceRules";
 import { loadReferenceInWorker } from "./utils/referenceLoader";
-import type { CadGroup } from "./types/cad";
-import { createDocument, documentFromCadModel, getBlock, getEntity, hasEntity } from "./core/model";
+import type { CadGroup, CadLayout, CadViewport, PaperOrientation, PaperSize } from "./types/cad";
+import { createDocument, documentFromCadModel, getBlock, getEntity, getLayout, hasEntity } from "./core/model";
 import type { CadDocument } from "./core/model";
 import {
   addBasePoint,
@@ -238,6 +257,17 @@ export default function App() {
   // グループの一覧のパネル(GROUPS)と、画面が読むグループ表(ドキュメントから写す)
   const [showGroups, setShowGroups] = useState(false);
   const [groups, setGroups] = useState<readonly CadGroup[]>([]);
+  // レイアウト(Phase 24)。表示中のレイアウト(null = モデルのタブ)・選んでいるビューポート・レイアウトの一覧のパネル
+  const [layouts, setLayouts] = useState<readonly CadLayout[]>([]);
+  const [activeLayoutName, setActiveLayoutName] = useState<string | null>(null);
+  const [selectedViewportId, setSelectedViewportId] = useState<string | null>(null);
+  const [showLayoutPanel, setShowLayoutPanel] = useState(false);
+  const layoutCanvasRef = useRef<LayoutCanvasHandle>(null);
+  // 表示中のレイアウトが無くなった(削除・Undo)ときは、モデルのタブを表示する。選んでいたビューポートが無くなったときは、選んでいないことにする
+  const activeLayout = useMemo(() => (activeLayoutName === null ? null : (layouts.find((layout) => layout.name === activeLayoutName) ?? null)), [layouts, activeLayoutName]);
+  // 表示中のレイアウトが無くなったら(削除・Undo・別の図面)、モデルのタブに戻す(名前を残すと、同じ名前のレイアウトができたとき、ひとりでにそのタブに移るため)
+  if (activeLayoutName !== null && activeLayout === null) setActiveLayoutName(null);
+  const shownViewportId = activeLayout !== null && activeLayout.viewports.some((viewport) => viewport.id === selectedViewportId) ? selectedViewportId : null;
   // ブロックの一覧のパネル(BLOCKS)と、画面が読むブロック表(ドキュメントから写す。Phase 20)
   const [showBlocks, setShowBlocks] = useState(false);
   // 外部参照の一覧のパネル(Phase 23)
@@ -398,6 +428,7 @@ export default function App() {
     precheck: (version: DxfExportVersion) => DxfExportPrecheck;
     references: ReadonlyArray<{ name: string; fileName: string; fromDwg: boolean }>;
     xrefWarnings: (choices: XrefExportChoices) => string[];
+    layoutCount: number;
   } | null>(null);
   // 自動バックアップからの復元のダイアログ(startup = 起動時に尋ねる、list = RECOVER)
   const [recovery, setRecovery] = useState<{ mode: "startup" | "list"; sessions: RecoverableSession[] } | null>(null);
@@ -470,8 +501,10 @@ export default function App() {
       layerTarget: (name) => resolveNamedLayerTarget(layers, name, dashes),
       ltScale: lineStyle.ltScale,
       blockEditing: blockEditName,
+      layout: activeLayout === null ? null : { layout: activeLayout, selectedViewportId: shownViewportId },
+      layoutNames: layouts.map((layout) => layout.name),
     });
-  }, [commands, isDocumentOpen, isDocumentEditable, layers, currentLayerName, loadingProgress, textStyles, dimensionStyles, dashes, lineStyle.ltScale, blockEditName]);
+  }, [commands, isDocumentOpen, isDocumentEditable, layers, currentLayerName, loadingProgress, textStyles, dimensionStyles, dashes, lineStyle.ltScale, blockEditName, activeLayout, shownViewportId, layouts]);
   const [commandLog, setCommandLog] = useState<string[]>([]);
   useLayoutEffect(() => {
     backup.connect(backupSnapshot, (message) => setCommandLog((prev) => [...prev, message].slice(-COMMAND_LOG_LIMIT)));
@@ -580,7 +613,10 @@ export default function App() {
     }
     setLineStyle((previous) => (previous.ltScale === change.document.ltScale ? previous : { lineTypes: change.document.lineTypes, ltScale: change.document.ltScale }));
     setGroups(change.document.groups);
-    if (editing === null) setBlockTableDocument(change.document);
+    if (editing === null) {
+      setBlockTableDocument(change.document);
+      setLayouts(change.document.layouts);
+    }
     // レイヤーの表示・非表示だけの変更では、図形は変わらないので、描画用のモデルは作り直さない
     if (change.kind === "view") return;
     setCadModel(renderModelFromDocument(change.document));
@@ -633,6 +669,7 @@ export default function App() {
       documentSessionRef.current = session;
       documentLayersRef.current = session.document.layers;
       setGroups(session.document.groups);
+      setLayouts(session.document.layouts);
       setBlockTableDocument(session.document);
       setLineStyle({ lineTypes: session.document.lineTypes, ltScale: session.document.ltScale });
       setIsDocumentEditable(true);
@@ -783,6 +820,10 @@ export default function App() {
     setLayerPanelTab(null);
     setShowGroups(false);
     setGroups([]);
+    setLayouts([]);
+    setActiveLayoutName(null);
+    setSelectedViewportId(null);
+    setShowLayoutPanel(false);
     setShowBlocks(false);
     setShowReferences(false);
     pendingReferenceRef.current = null;
@@ -845,7 +886,9 @@ export default function App() {
   }, []);
 
   const handleFitDrawing = useCallback(() => {
-    cadCanvasRef.current?.fitToDrawing();
+    // レイアウトのタブでは、用紙の全体を表示する
+    if (layoutCanvasRef.current !== null) layoutCanvasRef.current.fitPaper();
+    else cadCanvasRef.current?.fitToDrawing();
   }, []);
 
   const handleCursorMove = useCallback((worldPoint: Point2D | null, screenPoint: Point2D | null) => {
@@ -1070,6 +1113,7 @@ export default function App() {
         }),
       references: content.document.references.map(({ name, fileName, fromDwg }) => ({ name, fileName, fromDwg })),
       xrefWarnings: (choices) => xrefExportWarnings(content.document, choices),
+      layoutCount: content.document.layouts.length,
     });
   }, [backupSnapshot]);
 
@@ -1252,6 +1296,8 @@ export default function App() {
   /** レイヤー管理パネルからの編集。結果(成功・失敗の説明)を、パネルにもコマンドラインにも見せるため、applyEdit と違って、結果を返す */
   const runLayerEdit = useCallback(
     (run: (session: DocumentSession, editability: Editability) => EditOutcome): EditOutcome => {
+      // ビューポートの中の、まだ図面に入れていない操作を、先に入れる(パネルの変更と、Undo の順が入れ替わらないように)
+      layoutCanvasRef.current?.flush();
       const session = documentSessionRef.current;
       if (session === null || loadingProgress !== null) {
         const refused: EditOutcome = { ok: false, message: DOCUMENT_NOT_READY_MESSAGE };
@@ -1372,7 +1418,10 @@ export default function App() {
     setLayers(document.layers.slice());
     setLineStyle({ lineTypes: document.lineTypes, ltScale: document.ltScale });
     setGroups(document.groups);
-    if (blockEditRef.current === null) setBlockTableDocument(document);
+    if (blockEditRef.current === null) {
+      setBlockTableDocument(document);
+      setLayouts(document.layouts);
+    }
     setCadModel(renderModelFromDocument(document));
     // ブロック編集の間は、元の図面の未保存の変更も、未保存として扱う(handleDocumentChange と同じ。編集を始めた直後から)
     const editing = blockEditRef.current;
@@ -1396,6 +1445,10 @@ export default function App() {
       setBlockEditName(name);
       setShowBlocks(false);
       setShowReferences(false);
+      // ブロックの編集は、モデルのタブで行う(レイアウトのタブは出さない)
+      layoutCanvasRef.current?.flush();
+      setActiveLayoutName(null);
+      setShowLayoutPanel(false);
       showSessionDocument(edit);
     },
     [handleDocumentChange, showSessionDocument, commandSession],
@@ -1629,6 +1682,14 @@ export default function App() {
         request.type === "reloadReference" ||
         request.type === "bindReference" ||
         request.type === "bindReferencePart" ||
+        request.type === "createLayout" ||
+        request.type === "renameLayout" ||
+        request.type === "copyLayout" ||
+        request.type === "deleteLayout" ||
+        request.type === "setPageSetup" ||
+        request.type === "addViewport" ||
+        request.type === "setViewportScale" ||
+        request.type === "setViewportLocked" ||
         request.type === "newDocument" ||
         request.type === "saveProject";
       // ブロック編集の最中は、元の図面の表(レイヤー・グループ・ブロック)を変える依頼と、図面を開く・閉じる依頼を断る
@@ -1652,6 +1713,16 @@ export default function App() {
         request.type === "reloadReference" ||
         request.type === "bindReference" ||
         request.type === "bindReferencePart" ||
+        // レイアウトの表を変える(Phase 24)
+        request.type === "createLayout" ||
+        request.type === "renameLayout" ||
+        request.type === "copyLayout" ||
+        request.type === "deleteLayout" ||
+        request.type === "openLayoutPanel" ||
+        request.type === "setPageSetup" ||
+        request.type === "addViewport" ||
+        request.type === "setViewportScale" ||
+        request.type === "setViewportLocked" ||
         request.type === "openFile" ||
         request.type === "closeDocument" ||
         request.type === "newDocument" ||
@@ -1664,6 +1735,8 @@ export default function App() {
         appendCommandLog(["図面を読み込み中です。完了してからお試しください"]);
         return;
       }
+      // ビューポートの中の、まだ図面に入れていない操作(ホイールのひと続き)を、Undo・保存などの前に図面に入れる(Phase 24)
+      if (changesDocument || request.type === "exportDxf") layoutCanvasRef.current?.flush();
       switch (request.type) {
         case "openFile":
           if (confirmDiscardChanges("open")) handleOpenFileRequest();
@@ -1946,6 +2019,60 @@ export default function App() {
         case "openTextStyles":
           setShowTextStyles(true);
           break;
+        case "createLayout":
+        case "copyLayout": {
+          let created: string | undefined;
+          applyEdit((session) => {
+            const outcome =
+              request.type === "createLayout"
+                ? createLayout(session, { name: request.name, paper: "A3", orientation: "landscape", modelBounds: cadModel?.bounds ?? null })
+                : copyLayout(session, request.from);
+            created = outcome.name;
+            return outcome;
+          });
+          // 作ったレイアウトのタブに切り替える
+          if (created !== undefined) {
+            setActiveLayoutName(created);
+            setSelectedViewportId(null);
+          }
+          break;
+        }
+        case "renameLayout": {
+          let renamed: string | null = null;
+          applyEdit((session) => {
+            const index = session.document.layouts.findIndex((layout) => layout.name.toUpperCase() === request.from.toUpperCase());
+            const outcome = renameLayout(session, request.from, request.to);
+            if (outcome.ok && index >= 0) renamed = session.document.layouts[index].name;
+            return outcome;
+          });
+          if (renamed !== null && activeLayoutName !== null && activeLayoutName.toUpperCase() === request.from.toUpperCase()) setActiveLayoutName(renamed);
+          break;
+        }
+        case "deleteLayout":
+          applyEdit((session) => deleteLayout(session, request.name));
+          break;
+        case "openLayoutPanel":
+          setShowLayoutPanel(true);
+          break;
+        case "setPageSetup":
+          applyEdit((session) => setPageSetup(session, request.layout, request.paper, request.orientation));
+          break;
+        case "addViewport": {
+          let added: string | undefined;
+          applyEdit((session) => {
+            const outcome = addViewport(session, request.layout, request.a, request.b, cadModel?.bounds ?? null);
+            added = outcome.id;
+            return outcome;
+          });
+          if (added !== undefined) setSelectedViewportId(added);
+          break;
+        }
+        case "setViewportScale":
+          applyEdit((session) => setViewportScale(session, request.layout, request.id, request.scale));
+          break;
+        case "setViewportLocked":
+          applyEdit((session) => setViewportLocked(session, request.layout, request.id, request.locked));
+          break;
         case "undo":
           performHistoryStep("undo");
           break;
@@ -1986,6 +2113,8 @@ export default function App() {
       closeBlockEditor,
       backup,
       handleSelectionChange,
+      cadModel,
+      activeLayoutName,
     ],
   );
 
@@ -2217,6 +2346,83 @@ export default function App() {
   const handleCommandCancel = useCallback(() => {
     applyCommandResult(commandSession.cancel());
   }, [applyCommandResult, commandSession]);
+
+  // ---- レイアウト(Phase 24) ----
+
+  /** モデル・レイアウトのタブを切り替える。実行中のコマンドは、タブをまたいで続けない(モデルと用紙では、点の座標の意味が違う) */
+  const handleSwitchLayout = useCallback(
+    (name: string | null) => {
+      if (name === (activeLayout?.name ?? null)) return;
+      layoutCanvasRef.current?.flush();
+      if (commandSession.active !== null) applyCommandResult(commandSession.cancel());
+      setActiveLayoutName(name);
+      setSelectedViewportId(null);
+    },
+    [activeLayout, applyCommandResult, commandSession],
+  );
+  /** 表示中のレイアウトの変更(パネルから)。結果はコマンドラインにも出す */
+  const layoutEdit = useCallback(
+    (run: (session: DocumentSession, layout: string) => EditOutcome): EditOutcome => {
+      const locked = layerTableLocked();
+      if (locked !== null) return locked;
+      const name = activeLayout?.name;
+      if (name === undefined) return { ok: false, message: "レイアウトのタブではありません" };
+      return runLayerEdit((session) => run(session, name));
+    },
+    [activeLayout, layerTableLocked, runLayerEdit],
+  );
+  const handlePageSetup = useCallback((paper: PaperSize, orientation: PaperOrientation) => layoutEdit((session, layout) => setPageSetup(session, layout, paper, orientation)), [layoutEdit]);
+  const handleViewportScale = useCallback((id: string, scale: number) => layoutEdit((session, layout) => setViewportScale(session, layout, id, scale)), [layoutEdit]);
+  const handleViewportLocked = useCallback((id: string, locked: boolean) => layoutEdit((session, layout) => setViewportLocked(session, layout, id, locked)), [layoutEdit]);
+  const handleViewportLayerHidden = useCallback(
+    (id: string, layer: string, hidden: boolean) => layoutEdit((session, layout) => setViewportLayerHidden(session, layout, id, layer, hidden)),
+    [layoutEdit],
+  );
+  const handleViewportFit = useCallback((id: string) => layoutEdit((session, layout) => fitViewportToModel(session, layout, id, cadModel?.bounds ?? null)), [layoutEdit, cadModel]);
+  const handleViewportDelete = useCallback((id: string) => layoutEdit((session, layout) => deleteViewport(session, layout, id)), [layoutEdit]);
+  /** ビューポートの中の操作(ホイール・ドラッグ)を、図面に入れる(操作のひと続きごとに、Undo の1段階) */
+  const handleViewportViewChange = useCallback(
+    (layoutName: string, base: CadViewport, view: { viewCenter: Point2D; scale: number }) => {
+      if (layerTableLocked() !== null) return;
+      runLayerEdit((session) => {
+        // 操作を始めたときのレイアウトに、同じビューポートがいまもあるときだけ入れる(別の図面・別のレイアウト・変わったビューポートには入れない)
+        const layout = getLayout(session.document, layoutName);
+        if (layout === undefined || !layout.viewports.includes(base)) return { ok: false, message: `ビューポート ${base.id} の表示の変更は、図面が変わったため入れませんでした` };
+        return updateViewport(session, layout.name, base.id, view, `ビューポート ${base.id} の表示を変更`);
+      });
+    },
+    [layerTableLocked, runLayerEdit],
+  );
+  const handleLayoutMessage = useCallback((message: string) => appendCommandLog([message]), [appendCommandLog]);
+  const handleCreateLayoutFromUi = useCallback(() => {
+    // 作ったレイアウトのタブに移るので、モデルのコマンドは終わらせる(用紙の点を、モデルの点として受け取らないように)
+    if (commandSession.active !== null) applyCommandResult(commandSession.cancel());
+    executeRequest({ type: "createLayout" });
+  }, [applyCommandResult, commandSession, executeRequest]);
+  const handleRenameLayoutFromPanel = useCallback(
+    (from: string, to: string): EditOutcome => {
+      const locked = layerTableLocked();
+      if (locked !== null) return locked;
+      let renamed: string | null = null;
+      const outcome = runLayerEdit((session) => {
+        const index = session.document.layouts.findIndex((layout) => layout.name === from);
+        const result = renameLayout(session, from, to);
+        if (result.ok && index >= 0) renamed = session.document.layouts[index].name;
+        return result;
+      });
+      if (renamed !== null && activeLayoutName === from) setActiveLayoutName(renamed);
+      return outcome;
+    },
+    [activeLayoutName, layerTableLocked, runLayerEdit],
+  );
+  const handleCopyLayoutFromPanel = useCallback((name: string) => layerTableLocked() ?? runLayerEdit((session) => copyLayout(session, name)), [layerTableLocked, runLayerEdit]);
+  const handleDeleteLayoutFromPanel = useCallback(
+    (name: string) => {
+      if (name === activeLayoutName) layoutCanvasRef.current?.flush();
+      return layerTableLocked() ?? runLayerEdit((session) => deleteLayout(session, name));
+    },
+    [activeLayoutName, layerTableLocked, runLayerEdit],
+  );
 
   /** 文字の入力パネルで確定した文字を、コマンドへ渡す(空・長すぎるときは、コマンドが理由を出して、同じ段階で待つ) */
   const handleTextEditorSubmit = useCallback(
@@ -2451,6 +2657,7 @@ export default function App() {
       precheck={dxfExport.precheck}
       references={dxfExport.references}
       xrefWarnings={dxfExport.xrefWarnings}
+      layoutCount={dxfExport.layoutCount}
       onExport={(version, mode, xrefModes) => void runDxfExport(version, mode, xrefModes)}
       onCancel={() => setDxfExport(null)}
     />
@@ -2575,6 +2782,23 @@ export default function App() {
             hotGrip={activeCommand?.name === "GRIPEDIT" ? hotGrip : null}
             onGripClick={handleGripClick}
           />
+          {activeLayout !== null && (
+            <LayoutCanvas
+              ref={layoutCanvasRef}
+              layout={activeLayout}
+              model={cadModel}
+              layers={layers}
+              selectedViewportId={shownViewportId}
+              onSelectViewport={setSelectedViewportId}
+              onViewportViewChange={handleViewportViewChange}
+              onMessage={handleLayoutMessage}
+              pointPickEnabled={activeCommand?.expect === "point"}
+              onPointPick={handlePointPick}
+              getPreview={getPreview}
+              previewRevision={commandRevision + dynamicTick}
+              onCursorMove={handleCursorMove}
+            />
+          )}
           {dynamicMode !== null && (
             <DynamicInput
               mode={dynamicMode}
@@ -2658,6 +2882,22 @@ export default function App() {
               onClose={() => setShowReferences(false)}
             />
           )}
+          {showLayoutPanel && (
+            <LayoutPanel
+              layouts={layouts}
+              active={activeLayout?.name ?? null}
+              editable={isDocumentEditable && loadingProgress === null && blockEditName === null}
+              onOpen={(name) => {
+                handleSwitchLayout(name);
+                setShowLayoutPanel(false);
+              }}
+              onCreate={handleCreateLayoutFromUi}
+              onRename={handleRenameLayoutFromPanel}
+              onCopy={handleCopyLayoutFromPanel}
+              onDelete={handleDeleteLayoutFromPanel}
+              onClose={() => setShowLayoutPanel(false)}
+            />
+          )}
           {showLibrary && (
             <BlockLibraryPanel
               entries={blockLibrary.entries}
@@ -2714,24 +2954,41 @@ export default function App() {
           onCollapsedChange={setRightCollapsed}
         >
           <div className="app-cad-layout__right-content">
-            <PropertyPanel
-              entities={selectedEntities}
-              referenceFileOf={(name) => blockTableDocument?.references.find((reference) => reference.name === name)?.fileName}
-              editor={
-                isDocumentEditable && loadingProgress === null
-                  ? {
-                      editable: selectedEntities.filter((entity) => editabilityState.isEditable(entity.id) && !lockedLayerNames.has(entity.layer)),
-                      layers,
-                      lineTypes: lineStyle.lineTypes,
-                      onSetStyle: handleSetStyleProperty,
-                      onSetGeometry: handleSetGeometryProperty,
-                      onSetAttribute: handleSetAttribute,
-                      onSetAttributeDefinition: handleSetAttributeDefinition,
-                      onMoveToLayer: handleMoveSelectedToLayer,
-                    }
-                  : undefined
-              }
-            />
+            {activeLayout !== null ? (
+              <ViewportPanel
+                layout={activeLayout}
+                layers={layers}
+                selectedViewportId={shownViewportId}
+                editable={isDocumentEditable && loadingProgress === null && blockEditName === null}
+                onSelectViewport={setSelectedViewportId}
+                onPageSetup={handlePageSetup}
+                onSetScale={handleViewportScale}
+                onSetLocked={handleViewportLocked}
+                onSetLayerHidden={handleViewportLayerHidden}
+                onFit={handleViewportFit}
+                onDelete={handleViewportDelete}
+                onAdd={() => runCommand("MVIEW")}
+              />
+            ) : (
+              <PropertyPanel
+                entities={selectedEntities}
+                referenceFileOf={(name) => blockTableDocument?.references.find((reference) => reference.name === name)?.fileName}
+                editor={
+                  isDocumentEditable && loadingProgress === null
+                    ? {
+                        editable: selectedEntities.filter((entity) => editabilityState.isEditable(entity.id) && !lockedLayerNames.has(entity.layer)),
+                        layers,
+                        lineTypes: lineStyle.lineTypes,
+                        onSetStyle: handleSetStyleProperty,
+                        onSetGeometry: handleSetGeometryProperty,
+                        onSetAttribute: handleSetAttribute,
+                        onSetAttributeDefinition: handleSetAttributeDefinition,
+                        onMoveToLayer: handleMoveSelectedToLayer,
+                      }
+                    : undefined
+                }
+              />
+            )}
             <MeasurementPanel
               measurements={measurements}
               selectedMeasurementId={selectedMeasurementId}
@@ -2765,6 +3022,17 @@ export default function App() {
         trackingSettings={trackingSettings}
         onToggleTracking={handleToggleTracking}
         onChangeTrackingSettings={setTrackingSettings}
+        leading={
+          <LayoutTabs
+            names={isDocumentOpen && blockEditName === null ? layouts.map((layout) => layout.name) : []}
+            active={isDocumentOpen && blockEditName === null ? (activeLayout?.name ?? null) : null}
+            canCreate={isDocumentEditable && loadingProgress === null}
+            disabled={!isDocumentOpen || blockEditName !== null}
+            onSelect={handleSwitchLayout}
+            onCreate={handleCreateLayoutFromUi}
+            onManage={() => setShowLayoutPanel(true)}
+          />
+        }
       />
       {loadingProgress && loadStartedAt !== null && (
         <LoadingOverlay stage={loadingProgress.stage} entityCount={loadingProgress.entityCount} startedAt={loadStartedAt} />
