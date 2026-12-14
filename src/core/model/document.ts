@@ -1,6 +1,6 @@
 // ドキュメントモデル(編集の正本)。React・DOM・DXFパーサーに依存しない(src/core/boundary.test.ts で確認している)。
 // Phase 1a では、読み取りの関数だけを持つ。変更(追加・削除・移動)は、コマンドとUndoの Phase で足す。
-import type { CadBlock, CadEntity, CadGroup, CadLayer, CadLayout, CadLineType, CadModelStats, CadPointStyle, CadReference } from "../../types/cad";
+import type { CadBlock, CadEntity, CadGroup, CadLayer, CadLayout, PrintStyle, CadLineType, CadModelStats, CadPointStyle, CadReference } from "../../types/cad";
 import { buildLineTypeTable } from "../style/lineTypes";
 import { newEntityId } from "./ids";
 import type { EntityId } from "./ids";
@@ -42,6 +42,8 @@ export type CadDocument = {
   readonly references: readonly CadReference[];
   /** レイアウトの表(Phase 24)。名前は、大文字小文字を区別せずに重ならない。ビューポートの ID は、レイアウトの中で重ならない */
   readonly layouts: readonly CadLayout[];
+  /** 印刷スタイルの表(Phase 25)。内蔵のスタイル(core/print の BUILTIN_PRINT_STYLES)は入れない。名前は、大文字小文字を区別せずに重ならない */
+  readonly printStyles: readonly PrintStyle[];
   readonly pointStyle: CadPointStyle;
   /** 取り込み時の統計(未対応の図形の件数など)。新規に作ったドキュメントでは null */
   readonly importStats: CadModelStats | null;
@@ -64,6 +66,8 @@ export type CreateDocumentInput = {
   references?: readonly CadReference[];
   /** レイアウトの表。省略すると、レイアウトなし */
   layouts?: readonly CadLayout[];
+  /** 印刷スタイルの表。省略すると、内蔵のスタイルだけ */
+  printStyles?: readonly PrintStyle[];
   pointStyle?: CadPointStyle;
   importStats?: CadModelStats | null;
 };
@@ -95,6 +99,7 @@ export function createDocument(input: CreateDocumentInput): CadDocument {
     blocks: input.blocks ?? [],
     references: input.references ?? [],
     layouts: input.layouts ?? [],
+    printStyles: input.printStyles ?? [],
     pointStyle: input.pointStyle ?? DEFAULT_POINT_STYLE,
     importStats: input.importStats ?? null,
     nextNewId: 0,

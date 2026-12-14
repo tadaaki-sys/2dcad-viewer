@@ -3,15 +3,16 @@
 import type { CadDocument } from "../model/document";
 import { parseNewEntityCounter } from "../model/ids";
 import type { EntityId } from "../model/ids";
-import type { CadBlock, CadEntity, CadGroup, CadLayer, CadLayout, CadReference } from "../../types/cad";
+import type { CadBlock, CadEntity, CadGroup, CadLayer, CadLayout, CadReference, PrintStyle } from "../../types/cad";
 import type { Change, ChangeSet } from "./changeSet";
 import { MAX_VIEWPORTS, viewportProblem } from "../layout/layoutRules";
+import { findPrintStyle, MAX_PRINT_STYLES, printStyleProblem, validatePrintStyleName } from "../print/printStyle";
 
 export type ApplyResult = { ok: true; document: CadDocument } | { ok: false; error: string };
 
-/** layers・ltScale・groups・blocks・references・layouts は、この変更でレイヤー表・線種尺度・グループ表・ブロック表・外部参照の表・レイアウトの表が変わったときだけ入る */
+/** layers・ltScale・groups・blocks・references・layouts・printStyles は、この変更でレイヤー表・線種尺度・グループ表・ブロック表・外部参照の表・レイアウトの表・印刷スタイルの表が変わったときだけ入る */
 type Applied =
-  | { ok: true; entities: CadEntity[]; nextNewId: number; layers?: CadLayer[]; ltScale?: number; groups?: CadGroup[]; blocks?: CadBlock[]; references?: CadReference[]; layouts?: CadLayout[] }
+  | { ok: true; entities: CadEntity[]; nextNewId: number; layers?: CadLayer[]; ltScale?: number; groups?: CadGroup[]; blocks?: CadBlock[]; references?: CadReference[]; layouts?: CadLayout[]; printStyles?: PrintStyle[] }
   | { ok: false; error: string };
 
 /** レイヤーの定義(名前・色・線種・線の太さ・ロック)が同じか。表示・非表示は履歴の対象外なので、比べない */
@@ -201,7 +202,10 @@ const isSideChange = (change: Change): boolean =>
   change.kind === "referenceReplace" ||
   change.kind === "layoutAdd" ||
   change.kind === "layoutRemove" ||
-  change.kind === "layoutReplace";
+  change.kind === "layoutReplace" ||
+  change.kind === "printStyleAdd" ||
+  change.kind === "printStyleRemove" ||
+  change.kind === "printStyleReplace";
 
 /**
  * 「並びの位置を変えない変更 → 削除だけの並び → 追加だけの並び → 並びの位置を変えない変更」の形の変更を、
@@ -256,7 +260,7 @@ function finish(document: CadDocument, applied: Applied): ApplyResult {
     indexById = rebuilt;
   }
   const next: CadDocument = { ...document, entities, indexById, nextNewId };
-  if (applied.layers === undefined && applied.ltScale === undefined && applied.groups === undefined && applied.blocks === undefined && applied.references === undefined && applied.layouts === undefined) return { ok: true, document: next };
+  if (applied.layers === undefined && applied.ltScale === undefined && applied.groups === undefined && applied.blocks === undefined && applied.references === undefined && applied.layouts === undefined && applied.printStyles === undefined) return { ok: true, document: next };
   return {
     ok: true,
     document: {
@@ -267,6 +271,7 @@ function finish(document: CadDocument, applied: Applied): ApplyResult {
       ...(applied.blocks === undefined ? {} : { blocks: applied.blocks }),
       ...(applied.references === undefined ? {} : { references: applied.references }),
       ...(applied.layouts === undefined ? {} : { layouts: applied.layouts }),
+      ...(applied.printStyles === undefined ? {} : { printStyles: applied.printStyles }),
     },
   };
 }
@@ -359,6 +364,7 @@ function applySequentially(document: CadDocument, changes: readonly Change[]): A
   let blocks: CadBlock[] | null = null;
   let references: CadReference[] | null = null;
   let layouts: CadLayout[] | null = null;
+  let printStyles: PrintStyle[] | null = null;
   const structural = changes.some((c) => c.kind === "layerAdd" || c.kind === "layerRemove" || (c.kind === "layerReplace" && c.before.name !== c.after.name));
   const layerExists = (name: string) => document.layerIndexByName.has(name);
 
@@ -453,6 +459,35 @@ function applySequentially(document: CadDocument, changes: readonly Change[]): A
       }
       continue;
     }
+    if (change.kind === "printStyleAdd" || change.kind === "printStyleRemove" || change.kind === "printStyleReplace") {
+      if (printStyles === null) printStyles = document.printStyles.slice();
+      const index = change.index;
+      if (!Number.isInteger(index) || index < 0) return fail(`${where}: 位置が正しくありません: ${index}`);
+      if (change.kind === "printStyleRemove") {
+        if (index >= printStyles.length) return fail(`${where}: 位置が範囲外です: ${index}`);
+        if (printStyles[index] !== change.style) return fail(`${where}: その位置の印刷スタイルが、削除しようとしたスタイルと一致しません: ${change.style.name}`);
+        printStyles.splice(index, 1);
+        continue;
+      }
+      const style = change.kind === "printStyleAdd" ? change.style : change.after;
+      if (change.kind === "printStyleAdd") {
+        if (index > printStyles.length) return fail(`${where}: 位置が範囲外です: ${index}`);
+        if (printStyles.length >= MAX_PRINT_STYLES) return fail(`${where}: 印刷スタイルが多すぎます(${MAX_PRINT_STYLES} 個まで)`);
+      } else {
+        if (index >= printStyles.length) return fail(`${where}: 位置が範囲外です: ${index}`);
+        if (printStyles[index] !== change.before) return fail(`${where}: その位置の印刷スタイルが、置き換えようとしたスタイルと一致しません: ${change.before.name}`);
+      }
+      const key = style.name.toUpperCase();
+      // 名前は、作る画面・ファイルの読み込みと同じ決まり(前後の空白・長さ・制御文字・内蔵の名前)。整えた名前と同じでなければ断る
+      const checkedName = validatePrintStyleName(style.name, []);
+      if (!checkedName.ok || checkedName.value !== style.name) return fail(`${where}: 印刷スタイルの名前が正しくありません: ${style.name}`);
+      if (printStyles.some((s, i) => (change.kind === "printStyleAdd" || i !== index) && s.name.toUpperCase() === key)) return fail(`${where}: 印刷スタイルの名前がすでに使われています: ${style.name}`);
+      const bad = printStyleProblem(style);
+      if (bad !== null) return fail(`${where}: ${bad}`);
+      if (change.kind === "printStyleAdd") printStyles.splice(index, 0, style);
+      else printStyles[index] = style;
+      continue;
+    }
     if (change.kind === "layoutAdd" || change.kind === "layoutRemove" || change.kind === "layoutReplace") {
       if (layouts === null) layouts = document.layouts.slice();
       const index = change.index;
@@ -537,6 +572,23 @@ function applySequentially(document: CadDocument, changes: readonly Change[]): A
       if (!names.has(entity.layer)) return fail(`図形 ${entity.id} が、存在しないレイヤーを参照することになります: ${entity.layer}`);
     }
   }
+  if (printStyles !== null || layouts !== null || (structural && layers !== null)) {
+    // 印刷スタイルのレイヤーの上書きは、あるレイヤーを指す。レイアウトの印刷スタイルは、あるスタイル(内蔵を含む)を指す
+    // (どちらも、プロジェクトファイルを読むときに確かめる。ここで止めないと、保存したファイルを開けなくなる)
+    const finalStyles = printStyles ?? document.printStyles;
+    const layerNames = layers === null ? null : new Set(layers.map((l) => l.name));
+    const hasLayer = (name: string) => (layerNames === null ? document.layerIndexByName.has(name) : layerNames.has(name));
+    for (const style of finalStyles) {
+      for (const rule of style.layers) {
+        if (!hasLayer(rule.layer)) return fail(`印刷スタイル「${style.name}」が、存在しないレイヤーを参照することになります: ${rule.layer}`);
+      }
+    }
+    for (const layout of layouts ?? document.layouts) {
+      if (layout.printStyle !== undefined && findPrintStyle(finalStyles, layout.printStyle) === undefined) {
+        return fail(`レイアウト「${layout.name}」が、存在しない印刷スタイルを参照することになります: ${layout.printStyle}`);
+      }
+    }
+  }
   return {
     ok: true,
     entities,
@@ -547,6 +599,7 @@ function applySequentially(document: CadDocument, changes: readonly Change[]): A
     ...(blocks === null ? {} : { blocks }),
     ...(references === null ? {} : { references }),
     ...(layouts === null ? {} : { layouts }),
+    ...(printStyles === null ? {} : { printStyles }),
   };
 }
 

@@ -19,6 +19,10 @@ export type AppRequest =
   | { type: "saveProject"; saveAs: boolean }
   /** DXF に書き出す(DXFOUT。Phase 22)。版を選ぶ画面を開く */
   | { type: "exportDxf" }
+  /** PDF に書き出す(PLOT・PDFOUT。Phase 25)。書き出す用紙を選ぶ画面を開く */
+  | { type: "plotPdf" }
+  /** 印刷スタイルの画面を開く(PRINTSTYLE。Phase 25) */
+  | { type: "openPrintStyles" }
   /** 自動バックアップの一覧から、復元する(RECOVER。Phase 21) */
   | { type: "recoverBackup" }
   | { type: "fitDrawing" }

@@ -4,7 +4,7 @@
 // (含まれないことは、ビルドの成果物を検索して確認する: docs/regression-checklist.md)。
 import type { DocumentSession } from "./app/document/documentSession";
 import { addEntitiesChangeSet, removeEntitiesChangeSet, replaceEntitiesChangeSet } from "./core/history";
-import type { CadLine } from "./types/cad";
+import type { CadLine, PrintStyle } from "./types/cad";
 
 export type CadDevHooks = {
   /** 図面の準備(元データの読み込み)が終わっていて、編集できるか */
@@ -29,7 +29,11 @@ export type CadDevHooks = {
     paper: string;
     orientation: string;
     viewports: Array<{ id: string; cx: number; cy: number; width: number; height: number; vx: number; vy: number; scale: number; locked: boolean; hiddenLayers: string[] }>;
+    /** 印刷スタイルの名前(Phase 25。無ければ null = 既定) */
+    printStyle: string | null;
   }>;
+  /** 図面の印刷スタイル(Phase 25。内蔵のものは含まない) */
+  printStyles: () => PrintStyle[];
   /** いまの図面を、すぐに自動バックアップする(5 分待たずに、復元を確かめるため。Phase 21) */
   backupNow: () => Promise<void>;
 };
@@ -107,7 +111,9 @@ export function installDevHooks(options: { getSession: () => DocumentSession | n
           locked: viewport.locked,
           hiddenLayers: viewport.hiddenLayers.slice(),
         })),
+        printStyle: layout.printStyle ?? null,
       })),
+    printStyles: () => session().document.printStyles.map((style) => JSON.parse(JSON.stringify(style)) as PrintStyle),
     backupNow: () => options.backupNow(),
   };
 

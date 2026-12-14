@@ -6,7 +6,7 @@
 import type { CadDocument } from "../model/document";
 import { getEntity, indexOfEntity } from "../model/document";
 import type { EntityId } from "../model/ids";
-import type { CadBlock, CadEntity, CadGroup, CadLayer, CadLayout, CadReference } from "../../types/cad";
+import type { CadBlock, CadEntity, CadGroup, CadLayer, CadLayout, CadReference, PrintStyle } from "../../types/cad";
 
 /**
  * 図形の変更1つ。位置(index)は、「その変更を適用する直前の、描画順の配列」での位置。
@@ -63,7 +63,13 @@ export type LayerChange =
   /** index の位置のレイアウト(layout。同じオブジェクト)を削除する */
   | { kind: "layoutRemove"; layout: CadLayout; index: number }
   /** index の位置のレイアウト(before。同じオブジェクト)を、after に置き換える(名前・用紙・ビューポートの変更) */
-  | { kind: "layoutReplace"; before: CadLayout; after: CadLayout; index: number };
+  | { kind: "layoutReplace"; before: CadLayout; after: CadLayout; index: number }
+  /** 印刷スタイルを、表の index の位置に足す(Phase 25。内蔵のスタイルは表に入れない) */
+  | { kind: "printStyleAdd"; style: PrintStyle; index: number }
+  /** index の位置の印刷スタイル(style。同じオブジェクト)を削除する */
+  | { kind: "printStyleRemove"; style: PrintStyle; index: number }
+  /** index の位置の印刷スタイル(before。同じオブジェクト)を、after に置き換える */
+  | { kind: "printStyleReplace"; before: PrintStyle; after: PrintStyle; index: number };
 
 export type Change = EntityChange | LayerChange;
 
@@ -138,6 +144,15 @@ export function invertChangeSet(changeSet: ChangeSet): ChangeSet {
         break;
       case "layoutReplace":
         inverted.push({ kind: "layoutReplace", before: change.after, after: change.before, index: change.index });
+        break;
+      case "printStyleAdd":
+        inverted.push({ kind: "printStyleRemove", style: change.style, index: change.index });
+        break;
+      case "printStyleRemove":
+        inverted.push({ kind: "printStyleAdd", style: change.style, index: change.index });
+        break;
+      case "printStyleReplace":
+        inverted.push({ kind: "printStyleReplace", before: change.after, after: change.before, index: change.index });
         break;
     }
   }

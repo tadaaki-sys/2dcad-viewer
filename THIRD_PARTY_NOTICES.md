@@ -16,6 +16,16 @@
 | react-dom | 19.3.0 | MIT | 画面の描画 | メインの JavaScript に同梱 |
 | scheduler | 0.28.0 | MIT | React の内部部品 | メインの JavaScript に同梱 |
 
+### フォント(Phase 25 で追加、2026-12-14)
+
+| フォント | ライセンス | 利用目的 | 配布物での位置 |
+|---|---|---|---|
+| BIZ UDゴシック Regular(BIZ UDGothic、Copyright 2022 The BIZ UDGothic Project Authors) | **SIL Open Font License 1.1**(OFL) | PDF の書き出しで、日本語の文字を埋め込む(使う文字だけを取り出して PDF に入れる) | `dist/fonts/BIZUDGothic-Regular.ttf`(約4.7MB。PDF を書き出すときだけ読み込む)と、ライセンス全文 `dist/fonts/BIZUDGothic-OFL.txt` |
+
+- 入手先: https://github.com/google/fonts/tree/main/ofl/bizudgothic(Google Fonts の公式リポジトリ。上流は https://github.com/googlefonts/morisawa-biz-ud-gothic)
+- OFL は、フォントの再配布・文書(PDF)への埋め込みを認めています。フォントだけを販売することはできません。改変したフォントを「BIZ UDGothic」の名前で配布することはできません(PDF に入れる部分フォントは、文書への埋め込みとして扱われます)。
+- フォントの埋め込みの許可(OS/2 の fsType)は 0(制限なし)であることを確かめました。
+
 LGPL・AGPL のライブラリはありません。ライセンスが不明のライブラリもありません。
 
 ## 2. GPL-3.0 のライブラリについて(要注意)

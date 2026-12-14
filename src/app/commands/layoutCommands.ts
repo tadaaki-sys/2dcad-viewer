@@ -25,6 +25,8 @@ export const LAYOUT_TAB_COMMANDS: ReadonlySet<string> = new Set([
   "QSAVE",
   "SAVEAS",
   "DXFOUT",
+  "PLOT",
+  "PRINTSTYLE",
   "RECOVER",
   "FIT",
   "FULLSCREEN",

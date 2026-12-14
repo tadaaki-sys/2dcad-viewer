@@ -4,7 +4,7 @@ import { MAX_BLOCK_DEPTH } from "../block/blockGeometry";
 import { JsonFormatError } from "../model/entityJson";
 import { parseProject, PROJECT_FORMAT, PROJECT_VERSION, projectToJson, serializeProject } from "./projectFormat";
 import { richContent } from "./projectTestData";
-import type { CadLayout } from "../../types/cad";
+import type { CadLayout, PrintStyle } from "../../types/cad";
 
 /** 書いて、文字列にして、読み戻す */
 const roundTrip = (content = richContent()) => parseProject(JSON.parse(serializeProject(content)));
@@ -65,9 +65,9 @@ describe("writing and reading back", () => {
 
   it("has the mark, the version, and empty places for what later phases add", () => {
     const json = projectToJson(richContent());
-    expect(json).toMatchObject({ format: PROJECT_FORMAT, projectVersion: PROJECT_VERSION, layouts: [], references: [], projectInformation: {}, revisions: [], comments: [], parametric: {} });
-    // 版 2(Phase 23): 外部参照の欄に、外部参照の情報を書く。版 3(Phase 24): レイアウトの欄に、レイアウトを書く(無い図面では、どちらも空)
-    expect(PROJECT_VERSION).toBe(3);
+    expect(json).toMatchObject({ format: PROJECT_FORMAT, projectVersion: PROJECT_VERSION, layouts: [], printStyles: [], references: [], projectInformation: {}, revisions: [], comments: [], parametric: {} });
+    // 版 2(Phase 23): 外部参照の欄に、外部参照の情報を書く。版 3(Phase 24): レイアウトの欄に、レイアウトを書く。版 4(Phase 25): 印刷スタイルの欄(無い図面では、どれも空)
+    expect(PROJECT_VERSION).toBe(4);
   });
 
   it("a drawing that was not imported has no source; missing styles read as the default styles", () => {
@@ -116,7 +116,7 @@ describe("nested blocks have a depth limit", () => {
 describe("refusing a broken file (says where and why)", () => {
   const cases: Array<[string, (json: Record<string, any>) => void, string]> = [
     ["another kind of file", (json) => (json.format = "x"), "プロジェクトファイルではありません"],
-    ["another version", (json) => (json.projectVersion = 4), "版"],
+    ["another version", (json) => (json.projectVersion = 5), "版"],
     ["another unit", (json) => (json.model.units = "inch"), "mm"],
     ["no layers", (json) => (json.model.layers = []), "レイヤーがありません"],
     ["a duplicated layer", (json) => json.model.layers.push(json.model.layers[0]), "重なります"],
@@ -206,6 +206,58 @@ describe("layouts (Phase 24. version 3)", () => {
   for (const [name, edit, message] of cases) {
     it(name, () => {
       const parse = editLayouts(edit);
+      expect(parse).toThrow(JsonFormatError);
+      expect(parse).toThrow(message);
+    });
+  }
+});
+
+describe("print styles (Phase 25. version 4)", () => {
+  const withStyles = () => {
+    const content = richContent();
+    const printStyles: PrintStyle[] = [
+      { name: "社内A3", colorMode: "grayscale", weights: { outline: 50, annotation: 18, center: 13 }, useObjectLineWeight: false, layers: [{ layer: "MACHINE", lineWeight: 70, plot: true }] },
+      { name: "下書きなし", colorMode: "color", weights: { outline: 35, annotation: 18, center: 18 }, useObjectLineWeight: true, layers: [{ layer: "MACHINE", plot: false }] },
+    ];
+    const layouts: CadLayout[] = [
+      { name: "L1", paper: "A3", orientation: "landscape", viewports: [], printStyle: "社内A3" },
+      { name: "L2", paper: "A4", orientation: "portrait", viewports: [], printStyle: "カラー" },
+      { name: "L3", paper: "A4", orientation: "portrait", viewports: [] },
+    ];
+    return { ...content, document: { ...content.document, layouts, printStyles } };
+  };
+  const editStyles = (edit: (json: Record<string, any>) => void) => {
+    const json = JSON.parse(serializeProject(withStyles()));
+    edit(json);
+    return () => parseProject(json);
+  };
+
+  it("writes and reads back print styles and each layout's style name", () => {
+    const content = withStyles();
+    const back = roundTrip(content).document;
+    expect(back.printStyles).toEqual(content.document.printStyles);
+    expect(back.layouts).toEqual(content.document.layouts);
+    expect(projectToJson(content).printStyles).toHaveLength(2);
+  });
+
+  it("a missing place reads as no styles; a layout's style name is matched ignoring case and stored as the style's name", () => {
+    expect(editStyles((json) => delete json.printStyles)).toThrow("印刷スタイル「社内A3」がありません");
+    expect(editStyles((json) => (json.layouts[0].printStyle = "社内a3"))().document.layouts[0].printStyle).toBe("社内A3");
+  });
+
+  const cases: Array<[string, (json: Record<string, any>) => void, string]> = [
+    ["a duplicated style name", (json) => (json.printStyles[1].name = "社内A3"), "すでにあります"],
+    ["a built-in style's name", (json) => (json.printStyles[1].name = "モノクロ標準"), "内蔵"],
+    ["an unknown color mode", (json) => (json.printStyles[0].colorMode = "sepia"), "色の扱い"],
+    ["a non-standard line weight", (json) => (json.printStyles[0].weights.outline = 33), "標準の太さ"],
+    ["a layer rule for a missing layer", (json) => (json.printStyles[0].layers[0].layer = "NONE"), "レイヤー「NONE」がありません"],
+    ["a duplicated layer rule", (json) => json.printStyles[0].layers.push({ layer: "MACHINE", plot: false }), "重なっています"],
+    ["a plot flag that is not true/false", (json) => (json.printStyles[1].layers[0].plot = "no"), "plot"],
+    ["a layout that names a missing style", (json) => (json.layouts[0].printStyle = "NONE"), "印刷スタイル「NONE」がありません"],
+  ];
+  for (const [name, edit, message] of cases) {
+    it(name, () => {
+      const parse = editStyles(edit);
       expect(parse).toThrow(JsonFormatError);
       expect(parse).toThrow(message);
     });

@@ -1,6 +1,7 @@
 import { useState } from "react";
 import type { EditOutcome } from "../app/document/editing";
 import { formatScale, PAPER_SIZE_NAMES, paperDimensions, parseScale, STANDARD_SCALES } from "../core/layout/layoutRules";
+import { DEFAULT_PRINT_STYLE_NAME } from "../core/print/printStyle";
 import type { CadLayer, CadLayout, CadViewport, PaperOrientation, PaperSize } from "../types/cad";
 import "./PropertyPanel.css";
 import "./LayerManagerPanel.css";
@@ -20,6 +21,11 @@ type ViewportPanelProps = {
   onDelete: (id: string) => EditOutcome;
   /** ビューポートを置く(MVIEW を始める) */
   onAdd: () => void;
+  /** 選べる印刷スタイルの名前(Phase 25。内蔵 → 図面の順)。省くと、印刷スタイルの欄を出さない */
+  printStyleNames?: readonly string[];
+  onSetPrintStyle?: (name: string) => EditOutcome;
+  /** 印刷スタイルの画面を開く(PRINTSTYLE) */
+  onOpenPrintStyles?: () => void;
 };
 
 const round = (value: number): string => String(Math.round(value * 100) / 100);
@@ -28,7 +34,23 @@ const round = (value: number): string => String(Math.round(value * 100) / 100);
  * レイアウトのタブの右側のパネル(Phase 24): 用紙の設定と、ビューポートの一覧・選んだビューポートの設定(尺度・ロック・レイヤーの表示)。
  * 表示と入力だけ。どの変更も Undo の1段階
  */
-export function ViewportPanel({ layout, layers, selectedViewportId, editable, onSelectViewport, onPageSetup, onSetScale, onSetLocked, onSetLayerHidden, onFit, onDelete, onAdd }: ViewportPanelProps) {
+export function ViewportPanel({
+  layout,
+  layers,
+  selectedViewportId,
+  editable,
+  onSelectViewport,
+  onPageSetup,
+  onSetScale,
+  onSetLocked,
+  onSetLayerHidden,
+  onFit,
+  onDelete,
+  onAdd,
+  printStyleNames,
+  onSetPrintStyle,
+  onOpenPrintStyles,
+}: ViewportPanelProps) {
   const [result, setResult] = useState<EditOutcome | null>(null);
   const selected = layout.viewports.find((viewport) => viewport.id === selectedViewportId) ?? null;
   const paper = paperDimensions(layout.paper, layout.orientation);
@@ -71,6 +93,29 @@ export function ViewportPanel({ layout, layers, selectedViewportId, editable, on
           {paper.width} × {paper.height} mm
         </span>
       </div>
+      {printStyleNames !== undefined && onSetPrintStyle !== undefined && (
+        <div className="property-editor__row">
+          <span>印刷スタイル</span>
+          <select
+            aria-label="印刷スタイル"
+            data-testid="layout-print-style"
+            value={layout.printStyle ?? DEFAULT_PRINT_STYLE_NAME}
+            disabled={!editable}
+            onChange={(event) => setResult(onSetPrintStyle(event.target.value))}
+          >
+            {printStyleNames.map((name) => (
+              <option key={name} value={name}>
+                {name}
+              </option>
+            ))}
+          </select>
+          {onOpenPrintStyles !== undefined && (
+            <button type="button" data-testid="layout-print-style-open" onClick={onOpenPrintStyles} title="印刷スタイルを作る・変える(PRINTSTYLE)">
+              …
+            </button>
+          )}
+        </div>
+      )}
 
       <div className="property-panel__section-title">
         ビューポート({layout.viewports.length})

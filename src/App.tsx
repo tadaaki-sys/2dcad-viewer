@@ -35,7 +35,7 @@ import { useRecentFiles } from "./hooks/useRecentFiles";
 import { validateDxfFile } from "./io/dxf/validateDxfFile";
 import { isDwgFileName } from "./io/dxf/dwgFormat";
 import type { DxfLoadingStage, DxfWorkerRequest, DxfWorkerResponse } from "./io/dxf/dxfWorkerProtocol";
-import type { CadEntity, CadLayer, CadLineType, CadModel, CadReference, DocumentInfo, Measurement, Point2D } from "./types/cad";
+import type { CadEntity, CadLayer, CadLineType, CadModel, CadReference, DocumentInfo, Measurement, Point2D, PrintStyle } from "./types/cad";
 import { buildLineTypeTable, createDashFactory } from "./core/style/lineTypes";
 import { LayerManagerPanel } from "./components/LayerManagerPanel";
 import { createLayer, deleteLayer, editLayer, moveToLayer, renameLayer, setLineTypeScale } from "./app/document/layering";
@@ -148,12 +148,23 @@ import { isLargeChange } from "./app/document/backupPolicy";
 import type { BackupEntry, RecoverableSession } from "./app/document/backupPolicy";
 import type { ProjectSourceInfo } from "./core/project/projectFormat";
 import type { ProjectContent } from "./core/project/projectFormat";
+import { PROJECT_FILE_EXTENSION } from "./core/project/projectFormat";
 import { BackupController, discardSession, findRecoverableSessions, listBackupSessions, markSessionHandled, readBackup } from "./utils/backupController";
 import type { BackupSnapshot } from "./utils/backupController";
 import { buildProjectInWorker } from "./utils/projectBuilder";
-import { canWriteFiles, downloadBytes, dxfFileNameFor, ensureWritePermission, fileHasBytes, isSameFile, pickFileToOpen, pickSaveTarget, projectFileNameFor, writeVerified } from "./utils/projectFileAccess";
+import { canWriteFiles, downloadBytes, dxfFileNameFor, ensureWritePermission, fileHasBytes, isSameFile, pdfFileNameFor, pickFileToOpen, pickSaveTarget, projectFileNameFor, writeVerified } from "./utils/projectFileAccess";
 import { RecoveryDialog } from "./components/RecoveryDialog";
 import { DxfExportDialog } from "./components/DxfExportDialog";
+import { PdfExportDialog } from "./components/PdfExportDialog";
+import type { PdfExportLayoutItem, PdfExportSelection } from "./components/PdfExportDialog";
+import { PrintStylePanel } from "./components/PrintStylePanel";
+import { createPrintStyle, deletePrintStyle, importPrintStyles, renamePrintStyle, setLayoutPrintStyle, setPrintStyleLayerRule, updatePrintStyle } from "./app/document/printStyles";
+import type { PrintStylePatch } from "./app/document/printStyles";
+import { allPrintStyles, DEFAULT_PRINT_STYLE_NAME, printStyleOrDefault } from "./core/print/printStyle";
+import { layoutSheet, modelSheet } from "./io/pdf/plotDocument";
+import type { ModelPlotSettings } from "./io/pdf/plotDocument";
+import { readPrintStylesFromProject } from "./io/project/printStyleImport";
+import { plotPdfInWorker } from "./utils/pdfExporter";
 import { dxfVersionOf, precheckDxfExport } from "./io/dxf/export/dxfExportPrecheck";
 import type { DxfExportPrecheck } from "./io/dxf/export/dxfExportPrecheck";
 import type { DxfExportVersion } from "./io/dxf/export/dxfTemplate";
@@ -237,6 +248,8 @@ type LoadInput =
 
 /** コマンドラインに残すメッセージの最大行数 */
 const COMMAND_LOG_LIMIT = 100;
+/** 印刷スタイルを取り込むファイルの大きさの上限(スタイルだけを読むが、ファイルは全体を読むため) */
+const MAX_PRINT_STYLE_SOURCE_BYTES = 512 * 1024 * 1024;
 
 type LoadingProgress = {
   stage: DxfLoadingStage;
@@ -259,6 +272,16 @@ export default function App() {
   const [groups, setGroups] = useState<readonly CadGroup[]>([]);
   // レイアウト(Phase 24)。表示中のレイアウト(null = モデルのタブ)・選んでいるビューポート・レイアウトの一覧のパネル
   const [layouts, setLayouts] = useState<readonly CadLayout[]>([]);
+  // 印刷スタイル(Phase 25)。画面が読む表(ドキュメントから写す)・印刷スタイルの画面・PDF の書き出しの画面
+  const [printStyles, setPrintStyles] = useState<readonly PrintStyle[]>([]);
+  const [showPrintStyles, setShowPrintStyles] = useState(false);
+  const [printStyleNotice, setPrintStyleNotice] = useState<string | null>(null);
+  const [pdfExport, setPdfExport] = useState<{ layouts: PdfExportLayoutItem[]; activeLayout: string | null; printStyleNames: string[] } | null>(null);
+  // モデルのタブの印刷の設定・ビューポートの枠(前回の値。図面には保存しない)
+  const [modelPlot, setModelPlot] = useState<ModelPlotSettings>({ paper: "A3", orientation: "landscape", scale: "fit", style: DEFAULT_PRINT_STYLE_NAME });
+  const [pdfFrames, setPdfFrames] = useState(false);
+  // 書き出しの画面を開いたときの図面(画面の一覧と、書き出す図面を同じにする。違えば書き出さない)
+  const pdfExportSessionRef = useRef<DocumentSession | null>(null);
   const [activeLayoutName, setActiveLayoutName] = useState<string | null>(null);
   const [selectedViewportId, setSelectedViewportId] = useState<string | null>(null);
   const [showLayoutPanel, setShowLayoutPanel] = useState(false);
@@ -616,6 +639,7 @@ export default function App() {
     if (editing === null) {
       setBlockTableDocument(change.document);
       setLayouts(change.document.layouts);
+      setPrintStyles(change.document.printStyles);
     }
     // レイヤーの表示・非表示だけの変更では、図形は変わらないので、描画用のモデルは作り直さない
     if (change.kind === "view") return;
@@ -670,6 +694,7 @@ export default function App() {
       documentLayersRef.current = session.document.layers;
       setGroups(session.document.groups);
       setLayouts(session.document.layouts);
+      setPrintStyles(session.document.printStyles);
       setBlockTableDocument(session.document);
       setLineStyle({ lineTypes: session.document.lineTypes, ltScale: session.document.ltScale });
       setIsDocumentEditable(true);
@@ -821,6 +846,9 @@ export default function App() {
     setShowGroups(false);
     setGroups([]);
     setLayouts([]);
+    setPrintStyles([]);
+    setShowPrintStyles(false);
+    setPdfExport(null);
     setActiveLayoutName(null);
     setSelectedViewportId(null);
     setShowLayoutPanel(false);
@@ -1185,6 +1213,115 @@ export default function App() {
     [backupSnapshot, fileInfo],
   );
 
+  /**
+   * PDF の書き出しの画面を開く(PLOT・PDFOUT・Ctrl+P。Phase 25)。書き出しは、図面の未保存の印を変えない。
+   * ブロック編集中は断る(編集中の定義の中身は、まだ図面に入っていないため)
+   */
+  const openPdfExport = useCallback(() => {
+    const log = (line: string) => setCommandLog((prev) => [...prev, line].slice(-COMMAND_LOG_LIMIT));
+    if (blockEditRef.current !== null) {
+      log("ブロック編集中は印刷できません。BCLOSE で編集を終えてから印刷してください");
+      return;
+    }
+    const session = documentSessionRef.current;
+    if (session === null || loadingProgress !== null) {
+      log(DOCUMENT_NOT_READY_MESSAGE);
+      return;
+    }
+    if (exportingRef.current) {
+      log("書き出しています。終わってから、もう一度お試しください");
+      return;
+    }
+    layoutCanvasRef.current?.flush();
+    const document = session.document;
+    pdfExportSessionRef.current = session;
+    setPdfExport({
+      layouts: document.layouts.map((layout) => ({
+        name: layout.name,
+        paper: layout.paper,
+        orientation: layout.orientation,
+        printStyle: printStyleOrDefault(document.printStyles, layout.printStyle).name,
+        viewportCount: layout.viewports.length,
+      })),
+      activeLayout: activeLayout?.name ?? null,
+      printStyleNames: allPrintStyles(document.printStyles).map((style) => style.name),
+    });
+  }, [activeLayout, loadingProgress]);
+
+  /**
+   * PDF を書き出す(Phase 25。要件 55)。保存先を選び、ワーカーで作って、ファイルに書いてから読み直して確かめる。
+   * 書き出しを始めたときの図面を書く(途中で編集しても、変わらない)
+   */
+  const runPdfExport = useCallback(
+    async (selection: PdfExportSelection) => {
+      setPdfExport(null);
+      if (selection.model !== null) setModelPlot(selection.model);
+      setPdfFrames(selection.drawViewportFrames);
+      const log = (line: string) => setCommandLog((prev) => [...prev, line].slice(-COMMAND_LOG_LIMIT));
+      const session = documentSessionRef.current;
+      const openedWith = pdfExportSessionRef.current;
+      pdfExportSessionRef.current = null;
+      if (session === null || blockEditRef.current !== null || loadingProgress !== null) {
+        log(DOCUMENT_NOT_READY_MESSAGE);
+        return;
+      }
+      if (session !== openedWith) {
+        log("書き出しの画面を開いたあとで、図面が変わりました。もう一度 PLOT から書き出してください");
+        return;
+      }
+      if (exportingRef.current) {
+        log("書き出しています。終わってから、もう一度お試しください");
+        return;
+      }
+      const document = session.document;
+      const missing = selection.layouts.filter((name) => !document.layouts.some((item) => item.name === name));
+      if (missing.length > 0) {
+        log(`選んだレイアウト(${missing.join("、")})が、図面にありません。もう一度 PLOT から書き出してください`);
+        return;
+      }
+      const model = renderModelFromDocument(document);
+      const sheets = [
+        ...(selection.model === null ? [] : [modelSheet(model.bounds, selection.model, document.printStyles)]),
+        ...selection.layouts.flatMap((name) => {
+          const layout = document.layouts.find((item) => item.name === name);
+          return layout === undefined ? [] : [layoutSheet(layout, document.printStyles, selection.drawViewportFrames)];
+        }),
+      ];
+      if (sheets.length === 0) {
+        log("印刷する用紙がありません");
+        return;
+      }
+      const suggestedName = pdfFileNameFor(fileInfo?.fileName ?? NEW_DRAWING_NAME, sheets.length === 1 ? sheets[0].name : null);
+      let handle: FileSystemFileHandle | null = null;
+      exportingRef.current = true;
+      try {
+        if (canWriteFiles()) {
+          handle = await pickSaveTarget(suggestedName, "pdf");
+          if (handle === null) {
+            log("PDF の書き出しを取り消しました");
+            return;
+          }
+          await ensureWritePermission(handle);
+        }
+        const name = handle?.name ?? suggestedName;
+        log(`PDF を書き出しています: ${name}`);
+        const plotted = await plotPdfInWorker(name.replace(/\.pdf$/i, ""), { entities: model.entities, entityBounds: model.entityBounds, layers: model.layers, pointStyle: model.pointStyle }, sheets);
+        if (handle !== null) await writeVerified(handle, plotted.bytes);
+        else downloadBytes(name, plotted.bytes, "application/pdf");
+        const megabytes = (plotted.bytes.byteLength / 1024 / 1024).toFixed(2);
+        log(`PDF に書き出しました: ${name}(${plotted.pages} ページ、図形 ${plotted.counts.entities.toLocaleString()} 個、${megabytes}MB、${(plotted.elapsedMs / 1000).toFixed(1)} 秒)`);
+        if (plotted.counts.missingGlyphs > 0) log(`フォントに無い文字 ${plotted.counts.missingGlyphs} 個は、□ で書きました`);
+        if (handle === null) log("このブラウザでは保存先を選べないため、ダウンロードのフォルダーに書き出しました");
+      } catch (error) {
+        console.error("[App] failed to export PDF", error);
+        log(`PDF を書き出せませんでした: ${error instanceof Error ? error.message : String(error)}`);
+      } finally {
+        exportingRef.current = false;
+      }
+    },
+    [fileInfo, loadingProgress],
+  );
+
   /** 自動バックアップから復元する(Phase 21。要件 #95)。いまの図面に未保存の変更があれば、確かめてから開く */
   const restoreBackup = useCallback(
     (entry: BackupEntry, target: RecoverableSession) => {
@@ -1421,6 +1558,7 @@ export default function App() {
     if (blockEditRef.current === null) {
       setBlockTableDocument(document);
       setLayouts(document.layouts);
+      setPrintStyles(document.printStyles);
     }
     setCadModel(renderModelFromDocument(document));
     // ブロック編集の間は、元の図面の未保存の変更も、未保存として扱う(handleDocumentChange と同じ。編集を始めた直後から)
@@ -1752,6 +1890,16 @@ export default function App() {
           break;
         case "exportDxf":
           openDxfExport();
+          break;
+        case "plotPdf":
+          openPdfExport();
+          break;
+        case "openPrintStyles":
+          if (blockEditRef.current !== null) appendCommandLog([IN_BLOCK_EDITOR_MESSAGE]);
+          else {
+            setPrintStyleNotice(null);
+            setShowPrintStyles(true);
+          }
           break;
         case "recoverBackup":
           openRecoveryList();
@@ -2093,6 +2241,7 @@ export default function App() {
       createNewDrawing,
       saveProject,
       openDxfExport,
+      openPdfExport,
       openRecoveryList,
       handleFitDrawing,
       handleToggleMeasurementMode,
@@ -2380,6 +2529,72 @@ export default function App() {
   );
   const handleViewportFit = useCallback((id: string) => layoutEdit((session, layout) => fitViewportToModel(session, layout, id, cadModel?.bounds ?? null)), [layoutEdit, cadModel]);
   const handleViewportDelete = useCallback((id: string) => layoutEdit((session, layout) => deleteViewport(session, layout, id)), [layoutEdit]);
+  const handleLayoutPrintStyle = useCallback((name: string) => layoutEdit((session, layout) => setLayoutPrintStyle(session, layout, name)), [layoutEdit]);
+  // 印刷スタイル(PRINTSTYLE。Phase 25)の編集。ブロック編集中は断る(図面の表ではないため)
+  const printStyleEdit = useCallback(
+    <T extends EditOutcome>(run: (session: DocumentSession) => T): T | EditOutcome => {
+      setPrintStyleNotice(null);
+      const locked = layerTableLocked();
+      if (locked !== null) return locked;
+      let result: T | null = null;
+      const outcome = runLayerEdit((session) => (result = run(session)));
+      return result ?? outcome;
+    },
+    [layerTableLocked, runLayerEdit],
+  );
+  const handleCreatePrintStyle = useCallback((base: string) => printStyleEdit((session) => createPrintStyle(session, base)), [printStyleEdit]);
+  const handleRenamePrintStyle = useCallback((from: string, to: string) => printStyleEdit((session) => renamePrintStyle(session, from, to)), [printStyleEdit]);
+  const handleDeletePrintStyle = useCallback((name: string) => printStyleEdit((session) => deletePrintStyle(session, name)), [printStyleEdit]);
+  const handleUpdatePrintStyle = useCallback((name: string, patch: PrintStylePatch) => printStyleEdit((session) => updatePrintStyle(session, name, patch)), [printStyleEdit]);
+  const handlePrintStyleLayerRule = useCallback(
+    (name: string, layer: string, patch: { lineWeight?: number | null; plot?: boolean }) => printStyleEdit((session) => setPrintStyleLayerRule(session, name, layer, patch)),
+    [printStyleEdit],
+  );
+  /** ほかのプロジェクトファイルの印刷スタイルを取り込む(ファイルを選ぶ → スタイルだけを読む → 1 つの変更で入れる) */
+  const handleImportPrintStyles = useCallback(() => {
+    // 取り込みは、ファイルを選び始めたときの図面に入れる(読み終わるまでに図面が変わったら、入れない)
+    const startedWith = documentSessionRef.current;
+    const input = window.document.createElement("input");
+    input.type = "file";
+    input.accept = PROJECT_FILE_EXTENSION;
+    input.addEventListener("change", () => {
+      const file = input.files?.[0];
+      if (file === undefined) return;
+      if (file.size > MAX_PRINT_STYLE_SOURCE_BYTES) {
+        const message = `ファイルが大きすぎます(${Math.round(file.size / 1024 / 1024)}MB。印刷スタイルの取り込みは ${MAX_PRINT_STYLE_SOURCE_BYTES / 1024 / 1024}MB までのファイルから)`;
+        appendCommandLog([message]);
+        setPrintStyleNotice(message);
+        return;
+      }
+      void file.arrayBuffer().then(
+        (buffer) => {
+          const session = documentSessionRef.current;
+          if (session === null) return;
+          if (session !== startedWith) {
+            const message = "ファイルを読んでいる間に図面が変わったため、印刷スタイルを取り込みませんでした";
+            appendCommandLog([message]);
+            setPrintStyleNotice(message);
+            return;
+          }
+          let outcome: EditOutcome;
+          try {
+            const read = readPrintStylesFromProject(new Uint8Array(buffer), new Set(session.document.layers.map((layer) => layer.name)));
+            outcome = printStyleEdit((target) => importPrintStyles(target, read.styles, read.droppedLayerRules));
+          } catch (error) {
+            outcome = { ok: false, message: `印刷スタイルを取り込めませんでした: ${error instanceof Error ? error.message : String(error)}` };
+            appendCommandLog([outcome.message]);
+          }
+          setPrintStyleNotice(outcome.message);
+        },
+        (error: unknown) => {
+          const message = `ファイルを読めませんでした: ${error instanceof Error ? error.message : String(error)}`;
+          appendCommandLog([message]);
+          setPrintStyleNotice(message);
+        },
+      );
+    });
+    input.click();
+  }, [appendCommandLog, printStyleEdit]);
   /** ビューポートの中の操作(ホイール・ドラッグ)を、図面に入れる(操作のひと続きごとに、Undo の1段階) */
   const handleViewportViewChange = useCallback(
     (layoutName: string, base: CadViewport, view: { viewCenter: Point2D; scale: number }) => {
@@ -2448,8 +2663,13 @@ export default function App() {
     [applyCommandResult, commandSession, focusCommandLineFor],
   );
 
+  // 書き出し・印刷スタイルの画面を開いているか(図面のショートカットを止める)
+  const modalOpen = pdfExport !== null || showPrintStyles || dxfExport !== null;
+
   useEffect(() => {
     function handleKeyDown(event: KeyboardEvent) {
+      // 書き出し・印刷スタイルの画面(モーダル)を開いている間は、図面のショートカットを使わない(Esc などは画面が受け取る)
+      if (modalOpen) return;
       // F3・F7・F9(Snap の切り替え)は、文字ではないので、コマンドラインに打っている最中でも効く。実行中のコマンドは終わらせない
       const snapSetting = SNAP_FUNCTION_KEYS[event.key];
       if (snapSetting !== undefined && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) {
@@ -2468,6 +2688,12 @@ export default function App() {
       if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === "s") {
         event.preventDefault();
         if (isDocumentOpen && !event.repeat) executeRequest({ type: "saveProject", saveAs: event.shiftKey });
+        return;
+      }
+      // Ctrl+P = PDF に書き出す(PLOT。Phase 25)。ブラウザの印刷の画面は出さない
+      if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "p") {
+        event.preventDefault();
+        if (isDocumentOpen && !event.repeat && commandSession.active === null) runCommand("PLOT");
         return;
       }
       // 入力欄に文字を打っているときは、ショートカットとして扱わない(コマンドラインへの「f」で全体表示しないように)
@@ -2569,6 +2795,7 @@ export default function App() {
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [
+    modalOpen,
     isDocumentOpen,
     isMeasurementMode,
     selectedMeasurementId,
@@ -2663,6 +2890,39 @@ export default function App() {
     />
   );
 
+  const pdfExportDialog = pdfExport && (
+    <PdfExportDialog
+      layouts={pdfExport.layouts}
+      activeLayout={pdfExport.activeLayout}
+      printStyleNames={pdfExport.printStyleNames}
+      initialModel={modelPlot}
+      initialFrames={pdfFrames}
+      onExport={(selection) => void runPdfExport(selection)}
+      onCancel={() => setPdfExport(null)}
+      onOpenPrintStyles={() => {
+        setPdfExport(null);
+        setPrintStyleNotice(null);
+        setShowPrintStyles(true);
+      }}
+    />
+  );
+
+  const printStylePanel = showPrintStyles && (
+    <PrintStylePanel
+      styles={printStyles}
+      layers={layers.map((layer) => layer.name)}
+      editable={isDocumentEditable && loadingProgress === null && blockEditName === null}
+      onCreate={handleCreatePrintStyle}
+      onRename={handleRenamePrintStyle}
+      onDelete={handleDeletePrintStyle}
+      onUpdate={handleUpdatePrintStyle}
+      onLayerRule={handlePrintStyleLayerRule}
+      onImport={handleImportPrintStyles}
+      onClose={() => setShowPrintStyles(false)}
+      externalMessage={printStyleNotice}
+    />
+  );
+
   const recoveryDialog = recovery && (
     <RecoveryDialog mode={recovery.mode} sessions={recovery.sessions} onRestore={restoreBackup} onDiscard={discardBackupSession} onClose={() => setRecovery(null)} />
   );
@@ -2720,6 +2980,8 @@ export default function App() {
       />
       {recoveryDialog}
       {dxfExportDialog}
+      {pdfExportDialog}
+      {printStylePanel}
       <Toolbar
         isDocumentOpen={isDocumentOpen}
         isMeasurementMode={isMeasurementMode}
@@ -2968,6 +3230,9 @@ export default function App() {
                 onFit={handleViewportFit}
                 onDelete={handleViewportDelete}
                 onAdd={() => runCommand("MVIEW")}
+                printStyleNames={allPrintStyles(printStyles).map((style) => style.name)}
+                onSetPrintStyle={handleLayoutPrintStyle}
+                onOpenPrintStyles={() => runCommand("PRINTSTYLE")}
               />
             ) : (
               <PropertyPanel

@@ -5,6 +5,7 @@
 // まだ機能の無い項目(図面情報・改訂・コメント・パラメータ)は、空の欄として場所だけを用意する(後の Phase で、形式を変えずに足す)。
 // 外部参照(Phase 23。版 2): 情報を references に書き、中身の DXF は ZIP の references/<番号>.dxf に入れる。開くときに、中身を読み直す。
 // レイアウト(Phase 24。版 3): layouts に、用紙(大きさ・向き)とビューポート(位置・大きさ・映す範囲・尺度・ロック・表示しないレイヤー)を書く。
+// 印刷スタイル(Phase 25。版 4): printStyles に図面の印刷スタイル(内蔵のものは書かない)を、レイアウトの printStyle に使うスタイルの名前を書く。
 //
 // 読み込みは、外から来たデータとして、項目ごとに型・範囲・つながり(レイヤー・ブロック・グループの図形)を確かめる。知らない項目は捨てる。
 import { createDocument } from "../model/document";
@@ -30,12 +31,13 @@ import {
   MIN_VIEWPORT_SCALE,
   validateLayoutName,
 } from "../layout/layoutRules";
-import type { CadBlock, CadBlockPoint, CadEntity, CadGroup, CadLayer, CadLayout, CadLineType, CadModelStats, CadPointStyle, CadReference, CadViewport } from "../../types/cad";
+import { findPrintStyle, MAX_PRINT_STYLES, printStyleProblem, validatePrintStyleName } from "../print/printStyle";
+import type { CadBlock, CadBlockPoint, CadEntity, CadGroup, CadLayer, CadLayout, CadLineType, CadModelStats, CadPointStyle, CadReference, CadViewport, PrintLayerRule, PrintStyle } from "../../types/cad";
 
 /** プロジェクトファイルの印(project.json の format) */
 export const PROJECT_FORMAT = "2dcad-project";
 /** いまの形式の版(project.json の projectVersion)。形を変えるときは上げて、移行(projectMigration.ts)を足す */
-export const PROJECT_VERSION = 3;
+export const PROJECT_VERSION = 4;
 /** プロジェクトファイルの拡張子 */
 export const PROJECT_FILE_EXTENSION = ".cadproj";
 
@@ -155,6 +157,7 @@ export function projectToJson(content: ProjectContent): Record<string, unknown> 
     source: content.source === null ? null : { fileName: content.source.fileName, byteLength: content.source.byteLength, fingerprint: content.source.fingerprint, fromDwg: content.source.fromDwg },
     references: projectReferenceInfos(document),
     layouts: document.layouts.map(layoutToJson),
+    printStyles: document.printStyles.map(printStyleToJson),
     // 後の Phase で使う欄(いまは空)
     projectInformation: {},
     revisions: [],
@@ -308,11 +311,60 @@ function layoutToJson(layout: CadLayout): Record<string, unknown> {
       locked: viewport.locked,
       hiddenLayers: viewport.hiddenLayers.slice(),
     })),
+    ...(layout.printStyle === undefined ? {} : { printStyle: layout.printStyle }),
   };
 }
 
+function printStyleToJson(style: PrintStyle): Record<string, unknown> {
+  return {
+    name: style.name,
+    colorMode: style.colorMode,
+    weights: { outline: style.weights.outline, annotation: style.weights.annotation, center: style.weights.center },
+    useObjectLineWeight: style.useObjectLineWeight,
+    layers: style.layers.map((rule) => ({ layer: rule.layer, plot: rule.plot, ...(rule.lineWeight === undefined ? {} : { lineWeight: rule.lineWeight }) })),
+  };
+}
+
+/**
+ * 印刷スタイル(Phase 25)を読む。名前(内蔵・ほかのスタイルと重ならない)・色の扱い・線の太さ・レイヤーが図面にあるか、を確かめる。
+ * dropUnknownLayers = 図面に無いレイヤーの上書きを、断らずに除く(ほかのプロジェクトから取り込むとき。除いた数を dropped に足す)
+ */
+export function readPrintStyles(value: unknown, path: string, layerNames: ReadonlySet<string>, dropUnknownLayers?: { dropped: number }): PrintStyle[] {
+  const styles: PrintStyle[] = [];
+  for (const [i, item] of asArray(value ?? [], path, MAX_PRINT_STYLES).entries()) {
+    const at = `${path}[${i}]`;
+    const raw = asObject(item, at);
+    const checkedName = validatePrintStyleName(asString(raw.name, `${at}.name`, 1000), styles);
+    if (!checkedName.ok) fail(`${at}.name`, checkedName.error);
+    const weights = asObject(raw.weights, `${at}.weights`);
+    const layers: PrintLayerRule[] = [];
+    for (const [k, entry] of asArray(raw.layers ?? [], `${at}.layers`, MAX_LAYERS).entries()) {
+      const rp = `${at}.layers[${k}]`;
+      const rule = asObject(entry, rp);
+      const layer = asString(rule.layer, `${rp}.layer`, 1000);
+      if (typeof rule.plot !== "boolean") fail(`${rp}.plot`, "真偽値ではありません");
+      const read = rule.lineWeight === undefined ? { layer, plot: rule.plot } : { layer, plot: rule.plot, lineWeight: asNumber(rule.lineWeight, `${rp}.lineWeight`, 0, 1000) };
+      if (layerNames.has(layer)) layers.push(read);
+      else if (dropUnknownLayers !== undefined) dropUnknownLayers.dropped++;
+      else fail(`${rp}.layer`, `レイヤー「${layer}」がありません`);
+    }
+    if (typeof raw.useObjectLineWeight !== "boolean") fail(`${at}.useObjectLineWeight`, "真偽値ではありません");
+    const style = {
+      name: checkedName.value,
+      colorMode: raw.colorMode,
+      weights: { outline: asNumber(weights.outline, `${at}.weights.outline`, 0, 1000), annotation: asNumber(weights.annotation, `${at}.weights.annotation`, 0, 1000), center: asNumber(weights.center, `${at}.weights.center`, 0, 1000) },
+      useObjectLineWeight: raw.useObjectLineWeight,
+      layers,
+    } as PrintStyle;
+    const problem = printStyleProblem(style);
+    if (problem !== null) fail(at, problem);
+    styles.push(style);
+  }
+  return styles;
+}
+
 /** レイアウト(Phase 24)を読む。名前の重なり・ビューポートの ID の重なり・大きさと尺度の範囲・表示しないレイヤーが図面にあるか、を確かめる */
-function readLayouts(value: unknown, path: string, layerNames: ReadonlySet<string>): CadLayout[] {
+function readLayouts(value: unknown, path: string, layerNames: ReadonlySet<string>, printStyles: readonly PrintStyle[]): CadLayout[] {
   const items = asArray(value ?? [], path, MAX_LAYOUTS);
   const names: CadLayout[] = [];
   // ファイル全体の数の上限(レイアウトごとの上限の掛け算で、読み込み・レイヤーの名前の変更が重くならないように)
@@ -355,7 +407,14 @@ function readLayouts(value: unknown, path: string, layerNames: ReadonlySet<strin
         hiddenLayers: [...new Set(hiddenLayers)],
       };
     });
-    const layout: CadLayout = { name: checkedName.value, paper: raw.paper, orientation: raw.orientation, viewports };
+    let printStyle: string | undefined;
+    if (raw.printStyle !== undefined) {
+      const name = asString(raw.printStyle, `${at}.printStyle`, 1000);
+      const style = findPrintStyle(printStyles, name);
+      if (style === undefined) fail(`${at}.printStyle`, `印刷スタイル「${name}」がありません`);
+      printStyle = style.name;
+    }
+    const layout: CadLayout = { name: checkedName.value, paper: raw.paper, orientation: raw.orientation, viewports, ...(printStyle === undefined ? {} : { printStyle }) };
     names.push(layout);
     return layout;
   });
@@ -464,11 +523,12 @@ export function parseProject(value: unknown, loadReference?: ReferenceLoader): P
     entities[i] = { ...entity, refs: entity.refs.map((ref) => (ref.broken === true || ids.has(ref.id) ? ref : { ...ref, broken: true as const })) };
   }
   const groups = readGroups(model.groups, "project.model.groups", ids);
-  const layouts = readLayouts(raw.layouts, "project.layouts", layerNames);
+  const printStyles = readPrintStyles(raw.printStyles, "project.printStyles", layerNames);
+  const layouts = readLayouts(raw.layouts, "project.layouts", layerNames, printStyles);
   const styles = asObject(raw.styles ?? {}, "project.styles");
   let document: CadDocument;
   try {
-    document = createDocument({ layers, entities, lineTypes, ltScale, groups, blocks, references, layouts, pointStyle, importStats });
+    document = createDocument({ layers, entities, lineTypes, ltScale, groups, blocks, references, layouts, printStyles, pointStyle, importStats });
   } catch (error) {
     fail("project.model", error instanceof Error ? error.message : String(error));
   }

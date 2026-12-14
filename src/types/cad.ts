@@ -373,7 +373,7 @@ export type CadViewport = {
 
 /**
  * レイアウト(Phase 24。要件 51・52): モデル空間とは別の、用紙の上の配置。図面に複数持てる。
- * 図枠・表題欄(Phase 26)・印刷スタイル(Phase 25)は、それぞれの Phase で足す。
+ * 図枠・表題欄は Phase 26 で足す。印刷スタイルは、名前で持つ(Phase 25)。
  */
 export type CadLayout = {
   /** 名前(大文字小文字を区別せずに、ほかのレイアウトと重ならない) */
@@ -382,6 +382,36 @@ export type CadLayout = {
   orientation: PaperOrientation;
   /** ビューポート(配列の順が描く順。後ろほど上) */
   viewports: readonly CadViewport[];
+  /** 印刷スタイルの名前(Phase 25)。無い・見つからないときは、既定の「モノクロ標準」 */
+  printStyle?: string;
+};
+
+/** 印刷の色の扱い(Phase 25。要件 56): カラー(白は黒で印刷)・モノクロ(すべて黒)・グレー(明るさに応じた灰色。白は黒) */
+export type PrintColorMode = "color" | "monochrome" | "grayscale";
+
+/** 印刷スタイルの、レイヤーごとの上書き */
+export type PrintLayerRule = {
+  layer: string;
+  /** 線の太さ(1/100mm)。無ければスタイルの分類の太さに従う */
+  lineWeight?: number;
+  /** false なら印刷しない */
+  plot: boolean;
+};
+
+/**
+ * 印刷スタイル(Phase 25。要件 56): 画面の表示とは別の、PDF の色と線の太さ。図面に複数持てる(内蔵のスタイルは図面に入れない)。
+ * 線の太さ(1/100mm)は、レイヤーの上書き → 図形・レイヤーの太線の指定(useObjectLineWeight のとき)→ 分類(外形線・寸法と文字・中心線)の順に決める。
+ */
+export type PrintStyle = {
+  /** 名前(大文字小文字を区別せずに、内蔵のスタイル・ほかのスタイルと重ならない) */
+  name: string;
+  colorMode: PrintColorMode;
+  /** 分類ごとの線の太さ(1/100mm) */
+  weights: { outline: number; annotation: number; center: number };
+  /** 図形・レイヤーに太線の指定(0.30mm 以上)があれば、それを使う */
+  useObjectLineWeight: boolean;
+  /** レイヤーごとの上書き(1つのレイヤーに1つまで) */
+  layers: readonly PrintLayerRule[];
 };
 
 /** 点の表示設定。modeはDXFの$PDMODE(0=点,1=非表示,2=+,3=×,4=縦線。+32で円、+64で四角を重ねる)、sizeは$PDSIZE */

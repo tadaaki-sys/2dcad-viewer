@@ -5,6 +5,7 @@
 // 版を上げるときに、MIGRATIONS に「古い版 → 1つ新しい版」の関数を足す。
 // 版 1 → 2(Phase 23): 外部参照の欄(references)を、外部参照の情報の一覧にした(版 1 では、いつも空の欄)。
 // 版 2 → 3(Phase 24): レイアウトの欄(layouts)を、レイアウトの一覧にした(版 2 までは、いつも空の欄)。
+// 版 3 → 4(Phase 25): 印刷スタイルの欄(printStyles)を足した(版 3 までは無い)。レイアウトは、印刷スタイルの名前を持てる(無ければ既定)。
 import { asObject, JsonFormatError } from "../model/entityJson";
 import { PROJECT_FORMAT, PROJECT_VERSION } from "./projectFormat";
 
@@ -17,6 +18,8 @@ export const PROJECT_MIGRATIONS: Readonly<Record<number, ProjectMigration>> = {
   1: (raw) => ({ ...raw, projectVersion: 2, references: [] }),
   // 版 2 の layouts は、場所だけの空の欄だった(中身は読まない)
   2: (raw) => ({ ...raw, projectVersion: 3, layouts: [] }),
+  // 版 3 には、印刷スタイルが無い(レイアウトは、すべて既定のスタイル)
+  3: (raw) => ({ ...raw, projectVersion: 4, printStyles: [] }),
 };
 
 /** 移行の結果。from = ファイルの版(移行しなかったときは、いまの版) */

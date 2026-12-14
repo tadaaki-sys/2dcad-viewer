@@ -19,6 +19,7 @@ type PickerWindow = Window & {
 
 const PROJECT_TYPE: PickerType = { description: "2D CAD プロジェクト", accept: { "application/zip": [PROJECT_FILE_EXTENSION] } };
 const DXF_TYPE: PickerType = { description: "DXF 図面", accept: { "application/dxf": [".dxf"] } };
+const PDF_TYPE: PickerType = { description: "PDF", accept: { "application/pdf": [".pdf"] } };
 const DRAWING_TYPE: PickerType = { description: "図面(DXF・DWG・プロジェクト)", accept: { "application/octet-stream": [".dxf", ".dwg", PROJECT_FILE_EXTENSION] } };
 
 /** 上書き保存(File System Access API)が使えるか */
@@ -45,12 +46,12 @@ export async function pickFileToOpen(): Promise<{ file: File; handle: FileSystem
   }
 }
 
-/** 保存先を選ぶ(名前を付けて保存)。kind = 保存するファイルの種類(プロジェクトファイル・DXF)。取り消したら null */
-export async function pickSaveTarget(suggestedName: string, kind: "project" | "dxf" = "project"): Promise<FileSystemFileHandle | null> {
+/** 保存先を選ぶ(名前を付けて保存)。kind = 保存するファイルの種類(プロジェクトファイル・DXF・PDF)。取り消したら null */
+export async function pickSaveTarget(suggestedName: string, kind: "project" | "dxf" | "pdf" = "project"): Promise<FileSystemFileHandle | null> {
   const w = window as PickerWindow;
   if (w.showSaveFilePicker === undefined) throw new Error("このブラウザでは、保存先を選ぶ画面を開けません");
   try {
-    return await w.showSaveFilePicker({ suggestedName, types: [kind === "dxf" ? DXF_TYPE : PROJECT_TYPE], excludeAcceptAllOption: true });
+    return await w.showSaveFilePicker({ suggestedName, types: [kind === "dxf" ? DXF_TYPE : kind === "pdf" ? PDF_TYPE : PROJECT_TYPE], excludeAcceptAllOption: true });
   } catch (error) {
     if (isAbort(error)) return null;
     throw error;
@@ -112,6 +113,23 @@ export function projectFileNameFor(name: string): string {
 }
 
 /** 書き出す DXF の名前の候補(元の名前の拡張子を外し、「_書き出し.dxf」を付ける。元の DXF と同じ名前にしない) */
+/** ファイルの名前に使えない文字(Windows)を「_」にする */
+// Windows で、ファイル名に使えない名前(拡張子が付いていても使えない)
+const WINDOWS_RESERVED_NAME = /^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\..*)?$/i;
+
+function safeFilePart(text: string): string {
+  // eslint-disable-next-line no-control-regex
+  const cleaned = text.replace(/[\\/:*?"<>|\u0000-\u001f]/g, "_").trim().replace(/[. ]+$/, "");
+  return WINDOWS_RESERVED_NAME.test(cleaned) ? `_${cleaned}` : cleaned;
+}
+
+/** PDF の名前の候補(Phase 25): 「図面名_レイアウト名.pdf」。用紙が 1 枚でなければ「図面名.pdf」 */
+export function pdfFileNameFor(drawingName: string, sheetName: string | null): string {
+  const base = safeFilePart(drawingName.replace(/\.(dxf|dwg|cadproj)$/i, "")) || "図面";
+  const sheet = sheetName === null ? "" : safeFilePart(sheetName);
+  return `${sheet === "" ? base : `${base}_${sheet}`}.pdf`;
+}
+
 export function dxfFileNameFor(name: string): string {
   const base = name.replace(/\.(dxf|dwg|cadproj)$/i, "");
   return `${base.length > 0 ? base : "図面"}_書き出し.dxf`;

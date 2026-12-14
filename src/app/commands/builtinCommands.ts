@@ -61,6 +61,8 @@ export const BUILTIN_COMMANDS: readonly AppCommandDefinition[] = [
   documentCommand("QSAVE", ["SAVE"], "上書き保存(プロジェクトファイル)", { type: "saveProject", saveAs: false }),
   documentCommand("SAVEAS", [], "名前を付けて保存(プロジェクトファイル)", { type: "saveProject", saveAs: true }),
   documentCommand("DXFOUT", [], "DXF に書き出す", { type: "exportDxf" }),
+  documentCommand("PLOT", ["PDFOUT"], "PDF に書き出す(印刷)", { type: "plotPdf" }),
+  documentCommand("PRINTSTYLE", [], "印刷スタイル(色・線の太さ・印刷しないレイヤー)", { type: "openPrintStyles" }),
   { name: "RECOVER", description: "自動バックアップから復元する", start: () => ({ type: "done", requests: [{ type: "recoverBackup" }] }) },
   documentCommand("FIT", ["F"], "全体表示", { type: "fitDrawing" }),
   documentCommand("MEASURE", ["M", "DI"], "測定の開始・終了", { type: "toggleMeasurement" }),
