@@ -3,6 +3,7 @@
 //
 // 定義を直すときは、新しい定義のオブジェクトを作り、ブロック表の定義を置き換え、その名前の参照(図面の参照・ほかの定義の中の入れ子の参照)を、
 // すべて新しい定義へ向け直す(cascadeBlocks)。参照は、定義を指すだけなので、定義を直すと、配置済みの参照が、すべて変わる。
+import { effectiveBlock, prunedParametric, syncParameters } from "../../core/block/parametric";
 import { blockUses, definitionPoint, expandInsert, inheritFromInsert, insertMatrix, isXref, leafCountOf, MAX_BLOCK_LEAVES } from "../../core/block/blockGeometry";
 import {
   findBasePoint,
@@ -81,7 +82,8 @@ export function cascadeBlocks(
     if (entity.type !== "INSERT") return entity;
     const next = updated.get(keyOf(entity.block.name));
     // 属性の値も、新しい定義の属性定義にそろえる(Phase 20d。同じタグの値は残し、新しいタグは既定値、無くなったタグは外す)
-    return next === undefined ? entity : syncAttributes({ ...entity, block: next });
+    // パラメトリックなブロックの値(Phase 27)も、新しい定義のパラメータにそろえる
+    return next === undefined ? entity : syncParameters(syncAttributes({ ...entity, block: next }));
   };
   for (const block of innerFirst(document.blocks)) {
     const start = replaced.get(keyOf(block.name)) ?? block;
@@ -206,6 +208,9 @@ export function createBlock(session: DocumentSession, editability: Editability, 
     ...(existing?.basePoints === undefined ? {} : { basePoints: existing.basePoints }),
     entities: contents,
   };
+  // パラメトリックな定義(Phase 27)を定義し直すときは、パラメータを引き継ぐ(中身の図形は新しくなるので、図形ごとのきまりは外れる)
+  const parametric = prunedParametric(existing?.parametric, contents);
+  if (parametric !== undefined) block.parametric = parametric;
   const removes: Change[] = [];
   for (let k = members.length - 1; k >= 0; k--) removes.push({ kind: "remove", entity: members[k].entity, index: members[k].index });
   const id = session.allocateEntityId();
@@ -279,7 +284,8 @@ export function insertBlock(
 function explodedChildren(insert: CadInsert): CadEntity[] {
   const matrix = insertMatrix(insert);
   const children: CadEntity[] = [];
-  for (const definitionChild of insert.block.entities) {
+  // パラメトリックなブロック(Phase 27)は、いまの寸法の形で分解する
+  for (const definitionChild of effectiveBlock(insert).entities) {
     // 属性定義(Phase 20d)は、いまの値の文字になる(非表示・空の値は、残さない)
     const child = attributeShown(definitionChild, insert);
     if (child !== null) children.push(inheritFromInsert(plain(movedEntity(child, matrix)), insert));
@@ -365,7 +371,11 @@ export function redefineBlockContents(session: DocumentSession, name: string, en
   if (tooMany !== null) return fail(`保存できませんでした: ${tooMany}`);
   const attributeError = attributeRulesError(contents);
   if (attributeError !== null) return fail(`保存できませんでした: ${attributeError}`);
-  const cascade = cascadeBlocks(document, new Map([[keyOf(block.name), { ...block, entities: contents }]]));
+  // パラメトリックなブロック(Phase 27)は、消した図形のきまりを外す
+  const parametric = prunedParametric(block.parametric, contents);
+  const redefined: CadBlock = { ...block, entities: contents, ...(parametric === undefined ? {} : { parametric }) };
+  if (parametric === undefined) delete (redefined as { parametric?: unknown }).parametric;
+  const cascade = cascadeBlocks(document, new Map([[keyOf(block.name), redefined]]));
   const repoints = replacesForAll(document, cascade.repoint);
   const outcome = session.apply({ label: `ブロック「${block.name}」を編集`, changes: [...cascade.changes, ...repoints] });
   if (!outcome.ok) return fail(`保存できませんでした: ${outcome.error}`);

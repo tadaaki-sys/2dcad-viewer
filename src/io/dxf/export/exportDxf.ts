@@ -29,6 +29,7 @@ import type { DxfExportVersion } from "./dxfTemplate";
 import { createDxfStringEncoder } from "./dxfTextEncoding";
 import { entityMismatch } from "./entityCompare";
 import { prepareXrefsForExport } from "./dxfXrefs";
+import { prepareParametricForExport } from "./dxfParametric";
 import type { XrefExportChoices } from "./dxfXrefs";
 import type { ColorsMatch } from "./entityCompare";
 
@@ -249,7 +250,9 @@ export function exportDxf(request: DxfExportRequest): DxfExportResult {
   const { sourceBytes, version } = request;
   // 外部参照(Phase 23)を、書き出す形にする(バインドする参照はブロックに、非表示の参照は取り除く)。以降は、直した図面を書いて確かめる
   const xrefs = prepareXrefsForExport(request.content.document, request.xrefModes ?? {});
-  const content: ProjectContent = xrefs.document === request.content.document ? request.content : { ...request.content, document: xrefs.document };
+  // パラメトリックなブロック(Phase 27)は、寸法ごとのふつうのブロックにする(DXF にはパラメータを書けない)
+  const parametric = prepareParametricForExport(xrefs.document);
+  const content: ProjectContent = parametric.document === request.content.document ? request.content : { ...request.content, document: parametric.document };
   const versionNumber = VERSION_NUMBER[version];
   const notes: string[] = [];
   let mode: DxfExportMode = "new";
@@ -292,7 +295,7 @@ export function exportDxf(request: DxfExportRequest): DxfExportResult {
     templateTextFont,
     externalBlocks: xrefs.external,
   });
-  notes.push(...xrefs.notes, ...patched.notes);
+  notes.push(...xrefs.notes, ...parametric.notes, ...patched.notes);
 
   let bytes = patched.bytes;
   let converted = false;

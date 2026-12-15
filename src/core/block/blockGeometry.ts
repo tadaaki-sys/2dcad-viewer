@@ -4,6 +4,7 @@ import { BYLAYER_COLOR, BYLAYER_LINETYPE, BYLAYER_LINEWEIGHT, byLayerMaskOf } fr
 import { composeAffine, transformEntityGeometry } from "../geometry/transform";
 import type { Affine2D, CadBlock, CadEntity, CadInsert, CadXrefState, Point2D } from "../../types/cad";
 import { attributeShown } from "./blockAttributes";
+import { effectiveBlock } from "./parametric";
 
 /** 入れ子のブロックを展開する深さの上限(取り込みの MAX_INSERT_DEPTH と同じ) */
 export const MAX_BLOCK_DEPTH = 64;
@@ -95,7 +96,8 @@ export function expandInsert(insert: CadInsert): readonly CadEntity[] {
     const matrix = insertMatrix(insert);
     const result: CadEntity[] = [];
     // 非表示の外部参照(Phase 23)は、中身を持たないものとして扱う(描画・選択・吸着・範囲のどれにも出ない)
-    const definitionChildren = insert.xref?.hidden === true ? [] : insert.block.entities;
+    // パラメトリックなブロック(Phase 27)は、参照のパラメータの値で伸び縮みさせた中身
+    const definitionChildren = insert.xref?.hidden === true ? [] : effectiveBlock(insert).entities;
     for (const definitionChild of definitionChildren) {
       // 属性定義(Phase 20d)は、参照の値の文字に置き換える(非表示・空の値は描かない)
       const child = attributeShown(definitionChild, insert);
@@ -241,7 +243,8 @@ export function blockUses(entities: readonly CadEntity[], target: string): boole
 
 /** 参照の、名前付きの基準点(Phase 20b)の、図面の座標。写せない(桁あふれ)点は除く */
 export function insertNamedPoints(insert: CadInsert): Array<{ name: string; point: Point2D }> {
-  const points = insert.block.basePoints;
+  // パラメトリックなブロック(Phase 27)の名前付きの基準点は、伸び縮みに合わせて動く
+  const points = effectiveBlock(insert).basePoints;
   if (points === undefined || points.length === 0) return [];
   const result: Array<{ name: string; point: Point2D }> = [];
   for (const { name, point } of points) {

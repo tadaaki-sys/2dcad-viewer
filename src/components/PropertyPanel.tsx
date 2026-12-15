@@ -7,6 +7,8 @@ import { DIMENSION_KIND_LABELS } from "../core/dimension/dimensionStyle";
 import { BYLAYER_COLOR, BYLAYER_LINETYPE, BYLAYER_LINEWEIGHT, followsLayer } from "../core/style/byLayer";
 import { insertAttributesOf } from "../app/document/attributeEditing";
 import { PropertyEditor } from "./PropertyEditor";
+import { insertParametersOf } from "../app/document/parametric";
+import { formatParameter } from "../core/block/parametric";
 import type { PropertyEditorProps } from "./PropertyEditor";
 import "./PropertyPanel.css";
 
@@ -140,6 +142,8 @@ function buildSingleEntityRows(entity: CadEntity, referenceFileOf?: (name: strin
     // 名前付きの基準点(Phase 20b)
     const points = entity.block.basePoints ?? [];
     if (points.length > 0) rows.push({ label: "Base Points", value: `${points.length}(${points.map((point) => point.name).join(", ")})` });
+    // パラメータ(Phase 27)
+    for (const { parameter, value } of insertParametersOf(entity)) rows.push({ label: `Parameter ${parameter.name}`, value: formatParameter(value) });
     // 属性(Phase 20d)。非表示の属性も出す
     for (const attribute of insertAttributesOf(entity)) rows.push({ label: `Attribute ${attribute.tag}`, value: `${attribute.value}${attribute.invisible ? " (invisible)" : ""}` });
   } else if (entity.type === "ELLIPSE") {

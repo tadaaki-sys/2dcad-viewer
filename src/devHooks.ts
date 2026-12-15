@@ -5,6 +5,8 @@
 import { titleBlockInsert } from "./core/layout/paperContent";
 import type { DocumentSession } from "./app/document/documentSession";
 import { addEntitiesChangeSet, removeEntitiesChangeSet, replaceEntitiesChangeSet } from "./core/history";
+import { flattenEntities } from "./core/block/blockGeometry";
+import { computeAllEntityBounds, unionOfEntityBounds } from "./core/spatial/entityBounds";
 import type { CadLine, PrintStyle } from "./types/cad";
 
 export type CadDevHooks = {
@@ -41,6 +43,8 @@ export type CadDevHooks = {
   }>;
   /** 案件情報(Phase 26) */
   projectInfo: () => Record<string, string>;
+  /** ブロックの参照(外部参照を除く。Phase 27): パラメータの値・属性の値と、描いた形の範囲 [minX, minY, maxX, maxY] */
+  inserts: () => Array<{ id: string; block: string; parametric: boolean; parameters: Record<string, number>; attributes: Record<string, string>; bounds: [number, number, number, number] | null }>;
   /** 図面の印刷スタイル(Phase 25。内蔵のものは含まない) */
   printStyles: () => PrintStyle[];
   /** いまの図面を、すぐに自動バックアップする(5 分待たずに、復元を確かめるため。Phase 21) */
@@ -133,6 +137,21 @@ export function installDevHooks(options: { getSession: () => DocumentSession | n
         })(),
       })),
     projectInfo: () => ({ ...session().document.projectInfo }),
+    inserts: () =>
+      session().document.entities.flatMap((e) => {
+        if (e.type !== "INSERT" || e.xref !== undefined) return [];
+        const bounds = unionOfEntityBounds(computeAllEntityBounds(flattenEntities([e])));
+        return [
+          {
+            id: e.id,
+            block: e.block.name,
+            parametric: e.block.parametric !== undefined,
+            parameters: { ...(e.parameters ?? {}) },
+            attributes: { ...(e.attributes ?? {}) },
+            bounds: bounds === null ? null : ([bounds.min.x, bounds.min.y, bounds.max.x, bounds.max.y] as [number, number, number, number]),
+          },
+        ];
+      }),
     printStyles: () => session().document.printStyles.map((style) => JSON.parse(JSON.stringify(style)) as PrintStyle),
     backupNow: () => options.backupNow(),
   };

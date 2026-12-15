@@ -99,6 +99,8 @@ export type AppRequest =
    * library があれば、name はブロックライブラリの件の名前で、取り込んでから置く(Phase 20b。mode = 図面に同じ名前があるときの扱い)
    */
   /** attributes = 属性の値(Phase 20d。タグ → 値。無いタグは既定値) */
+  /** 標準コンベヤを置く(Phase 27。CONVEYOR)。rotation はラジアン */
+  | { type: "placeConveyor"; position: Point2D; rotation: number; length: number; width: number }
   | { type: "insertBlock"; name: string; position: Point2D; scale: number; rotation: number; library?: { mode: LibraryConflictMode }; attributes?: Readonly<Record<string, string>> }
   /** ブロックの参照を、中身の図形に分解する */
   | { type: "explodeInserts"; ids: readonly EntityId[] }
@@ -260,6 +262,8 @@ export type AppEditing = {
   blockNameOf: (id: EntityId) => string | null;
   /** ブロックを置いた形の仮表示を作る関数を返す(挿入点・倍率・回転[ラジアン]を渡すと、置いた形を返す)。ブロックが無ければ、空を返す関数。source を省くと図面のブロック */
   createBlockPreview: (name: string, source?: BlockSource) => (position: Point2D, scale: number, rotation: number) => readonly PreviewShape[];
+  /** 標準コンベヤ(Phase 27)を置いた形の仮表示を作る関数を返す(長さ・幅を決めてから、位置・回転[ラジアン]を渡す)。値が範囲の外なら、空を返す関数 */
+  createConveyorPreview: (length: number, width: number) => (position: Point2D, rotation: number) => readonly PreviewShape[];
   /** ブロックライブラリの件の名前(Phase 20b) */
   libraryNames: () => readonly string[];
   /** ブロックの基準点と、名前付きの基準点。ブロックが無ければ null。source を省くと図面のブロック */
@@ -300,6 +304,7 @@ export const NO_EDITING: AppEditing = {
   blockNames: () => [],
   blockNameOf: () => null,
   createBlockPreview: () => () => [],
+  createConveyorPreview: () => () => [],
   libraryNames: () => [],
   blockAnchors: () => null,
   blockAttributes: () => [],

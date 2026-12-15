@@ -3,6 +3,8 @@ import type { KeyboardEvent } from "react";
 import type { EditOutcome } from "../app/document/editing";
 import type { StyleProperty } from "../app/document/propertyEditing";
 import { insertAttributesOf } from "../app/document/attributeEditing";
+import { insertParametersOf } from "../app/document/parametric";
+import { formatParameter } from "../core/block/parametric";
 import type { AttributeDefinitionChange } from "../app/document/attributeEditing";
 import { BY_LAYER } from "../core/layer/entityStyle";
 import { canHaveLineDash, canHaveLineWeight } from "../core/layer/layerRules";
@@ -25,6 +27,8 @@ export type PropertyEditorProps = {
   onSetAttribute?: (id: string, tag: string, value: string) => EditOutcome;
   /** 属性定義の設定を変える(Phase 20d) */
   onSetAttributeDefinition?: (id: string, change: AttributeDefinitionChange) => EditOutcome;
+  /** パラメトリックなブロック(Phase 27)の参照の、L・W などの値を変える。省略すると、パラメータの行を出さない */
+  onSetParameter?: (id: string, name: string, value: number) => EditOutcome;
 };
 
 const GEOMETRY_LABELS: Record<GeometryField, string> = {
@@ -120,7 +124,7 @@ function NumberField({ field, value, onCommit }: { field: GeometryField; value: 
  * プロパティの編集(選択した、編集できる図形): レイヤー・色・線種・線の太さ・線種尺度(複数選択でも)と、1つ選んだときの座標・半径・角度など。
  * 値の確認と図面への適用は、core/layer/entityStyle.ts・core/geometry/propertyGeometry.ts・app/document/propertyEditing.ts(ここは、表示と入力だけ)。
  */
-export function PropertyEditor({ entities, layers, lineTypes, onSetStyle, onSetGeometry, onMoveToLayer, onSetAttribute, onSetAttributeDefinition }: PropertyEditorProps) {
+export function PropertyEditor({ entities, layers, lineTypes, onSetStyle, onSetGeometry, onMoveToLayer, onSetAttribute, onSetAttributeDefinition, onSetParameter }: PropertyEditorProps) {
   const [result, setResult] = useState<EditOutcome | null>(null);
   // 断られた入力が、欄に残らないように、断られたとき、入力欄を作り直す(図形の値と、表示を食い違わせない)
   const [revision, setRevision] = useState(0);
@@ -237,6 +241,22 @@ export function PropertyEditor({ entities, layers, lineTypes, onSetStyle, onSetG
             </div>
           );
         })}
+      {single !== null && single.type === "INSERT" && onSetParameter !== undefined &&
+        insertParametersOf(single).map(({ parameter, value }) => (
+          <div key={`parameter:${parameter.name}`} className="property-editor__row">
+            <span title={`${formatParameter(parameter.min)}〜${formatParameter(parameter.max)} mm(作図した長さ ${formatParameter(parameter.base)})`}>{`Param ${parameter.name}`}</span>
+            <TextField
+              key={`${single.id}:parameter:${parameter.name}:${revision}`}
+              value={formatParameter(value)}
+              testId={`property-parameter-${parameter.name}`}
+              label={`パラメータ ${parameter.name}`}
+              onCommit={(text) => {
+                const number = text.trim() === "" ? Number.NaN : Number(text);
+                run(Number.isFinite(number) ? onSetParameter(single.id, parameter.name, number) : { ok: false, message: `${parameter.name} は数値で入力してください` });
+              }}
+            />
+          </div>
+        ))}
       {single !== null && single.type === "INSERT" && onSetAttribute !== undefined &&
         insertAttributesOf(single).map((attribute) => (
           <div key={`attribute:${attribute.tag}`} className="property-editor__row">

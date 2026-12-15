@@ -163,6 +163,7 @@ import { TitleBlockSection } from "./components/TitleBlockSection";
 import type { ManualTag, TitleBlockChoice } from "./components/TitleBlockSection";
 import { moveTitleBlock, placeTitleBlock, removeTitleBlock, setLayoutFrame, setProjectInfo, setSheetInfo, setTitleBlockScale, setTitleBlockValue } from "./app/document/titleBlocks";
 import type { ProjectInfoPatch } from "./app/document/titleBlocks";
+import { placeStandardConveyor, setInsertParameters } from "./app/document/parametric";
 import { STANDARD_TITLE_BLOCK_NAME } from "./core/layout/paperContent";
 import { isLinkedTag } from "./core/project/projectInfo";
 import { attributeDefinitionsOf } from "./core/block/blockAttributes";
@@ -178,6 +179,7 @@ import type { DxfExportPrecheck } from "./io/dxf/export/dxfExportPrecheck";
 import type { DxfExportVersion } from "./io/dxf/export/dxfTemplate";
 import { exportDxfInWorker } from "./utils/dxfExporter";
 import { xrefExportWarnings } from "./io/dxf/export/dxfXrefs";
+import { parametricExportWarnings } from "./io/dxf/export/dxfParametric";
 import type { XrefExportChoices } from "./io/dxf/export/dxfXrefs";
 import type { DxfSource, SourceSummary } from "./io/dxf/source";
 import "./App.css";
@@ -1150,7 +1152,8 @@ export default function App() {
           version,
         }),
       references: content.document.references.map(({ name, fileName, fromDwg }) => ({ name, fileName, fromDwg })),
-      xrefWarnings: (choices) => xrefExportWarnings(content.document, choices),
+      // パラメトリックなブロック(Phase 27)の知らせも、同じ欄に出す
+      xrefWarnings: (choices) => [...xrefExportWarnings(content.document, choices), ...parametricExportWarnings(content.document)],
       layoutCount: content.document.layouts.length,
     });
   }, [backupSnapshot]);
@@ -1746,7 +1749,9 @@ export default function App() {
       const document = blockEditRef.current?.main.document ?? documentSessionRef.current?.document ?? null;
       const entry = document === null ? null : entryFromDocument(document, name, new Date().toISOString());
       const outcome: LibraryOutcome = entry === null ? { ok: false, message: `ブロック「${name}」がありません` } : await blockLibrary.register(entry, overwrite);
-      appendCommandLog([outcome.message]);
+      // パラメトリックなブロック(Phase 27)の設定は、まだライブラリに入らない(ふつうのブロックとして登録される)
+      const parametric = document !== null && outcome.ok && document.blocks.some((block) => block.name.toUpperCase() === name.toUpperCase() && block.parametric !== undefined);
+      appendCommandLog(parametric ? [outcome.message, "パラメトリックの設定(L・W など)は、ライブラリには入りません(ライブラリでは、作図した寸法のふつうのブロックになります)"] : [outcome.message]);
       return outcome;
     },
     [blockLibrary, appendCommandLog],
@@ -1821,6 +1826,7 @@ export default function App() {
         request.type === "editGroup" ||
         request.type === "createBlock" ||
         request.type === "insertBlock" ||
+        request.type === "placeConveyor" ||
         request.type === "explodeInserts" ||
         request.type === "makeIndependent" ||
         request.type === "openBlockEditor" ||
@@ -1856,6 +1862,8 @@ export default function App() {
         request.type === "addBasePoint" ||
         // ライブラリからの取り込みは、ブロック表(とレイヤー表)を変える
         (request.type === "insertBlock" && request.library !== undefined) ||
+        // 標準コンベヤ(Phase 27)は、図面に定義が無ければ、ブロック表に足す
+        request.type === "placeConveyor" ||
         // ブロックとしての貼り付けは、ブロック表を変える(図形だけの貼り付けは、表を変えないときだけ認める。pasteClipboard の中で判断)
         (request.type === "pasteClipboard" && request.asBlock) ||
         // 外部参照の表を変える(Phase 23)
@@ -2046,6 +2054,15 @@ export default function App() {
             break;
           }
           applyEdit((session) => insertBlock(session, request.name, request.position, request.scale, request.rotation, style.style, request.attributes));
+          break;
+        }
+        case "placeConveyor": {
+          const style = insertStyle();
+          if (!style.ok) {
+            appendCommandLog([style.reason]);
+            break;
+          }
+          applyEdit((session) => placeStandardConveyor(session, { position: request.position, rotation: request.rotation, length: request.length, width: request.width }, style.style));
           break;
         }
         case "addBasePoint":
@@ -2403,6 +2420,11 @@ export default function App() {
   // 属性(Phase 20d): 参照の値と、属性定義の設定
   const handleSetAttribute = useCallback(
     (id: string, tag: string, value: string) => runLayerEdit((session, editability) => setAttributeValues(session, editability, id, { [tag]: value })),
+    [runLayerEdit],
+  );
+  // パラメトリックなブロック(Phase 27): 参照の L・W など
+  const handleSetParameter = useCallback(
+    (id: string, name: string, value: number) => runLayerEdit((session, editability) => setInsertParameters(session, editability, id, { [name]: value })),
     [runLayerEdit],
   );
   const handleSetAttributeDefinition = useCallback(
@@ -3350,6 +3372,7 @@ export default function App() {
                         onSetGeometry: handleSetGeometryProperty,
                         onSetAttribute: handleSetAttribute,
                         onSetAttributeDefinition: handleSetAttributeDefinition,
+                        onSetParameter: handleSetParameter,
                         onMoveToLayer: handleMoveSelectedToLayer,
                       }
                     : undefined

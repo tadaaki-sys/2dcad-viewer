@@ -6,6 +6,8 @@
 // 版 1 → 2(Phase 23): 外部参照の欄(references)を、外部参照の情報の一覧にした(版 1 では、いつも空の欄)。
 // 版 2 → 3(Phase 24): レイアウトの欄(layouts)を、レイアウトの一覧にした(版 2 までは、いつも空の欄)。
 // 版 3 → 4(Phase 25): 印刷スタイルの欄(printStyles)を足した(版 3 までは無い)。レイアウトは、印刷スタイルの名前を持てる(無ければ既定)。
+// 版 4 → 5(Phase 26): 案件情報・図枠・表題欄を足した(版 4 までは無い)。
+// 版 5 → 6(Phase 27): ブロックが、パラメトリックの設定(parametric)を、参照が、その値(parameters)を持てる(版 5 までは無い)。
 import { asObject, JsonFormatError } from "../model/entityJson";
 import { PROJECT_FORMAT, PROJECT_VERSION } from "./projectFormat";
 
@@ -22,6 +24,8 @@ export const PROJECT_MIGRATIONS: Readonly<Record<number, ProjectMigration>> = {
   3: (raw) => ({ ...raw, projectVersion: 4, printStyles: [] }),
   // 版 4 の案件情報の欄は、いつも空(どの項目も空として読む)。図枠・表題欄は無い
   4: (raw) => ({ ...raw, projectVersion: 5 }),
+  // 版 5 には、パラメトリックなブロックが無い(どのブロックも、ふつうのブロック)
+  5: (raw) => ({ ...raw, projectVersion: 6 }),
 };
 
 /** 移行の結果。from = ファイルの版(移行しなかったときは、いまの版) */

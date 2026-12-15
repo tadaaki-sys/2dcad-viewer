@@ -55,6 +55,7 @@ referenceNames: NO_EDITING.referenceNames,
 pendingReferenceName: NO_EDITING.pendingReferenceName,
 referenceNameOf: NO_EDITING.referenceNameOf,
 blockAttributes: NO_EDITING.blockAttributes,
+createConveyorPreview: NO_EDITING.createConveyorPreview,
 attributesOf: NO_EDITING.attributesOf,
     ...overrides,
   };

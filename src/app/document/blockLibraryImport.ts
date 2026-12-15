@@ -7,6 +7,7 @@
 // レイヤー: 図面に同じ名前(大文字小文字を区別しない)のレイヤーがあれば、図面の設定を使う(ByLayer の属性は、図面のレイヤーに合わせる)。
 // 無ければ、ライブラリの設定で作る(線種が図面の線種表に無ければ、実線のレイヤーにする)。破線は、図面の全体の線種尺度で作り直す。
 import { attributeValuesError, initialAttributes, syncAttributes } from "../../core/block/blockAttributes";
+import { syncParameters } from "../../core/block/parametric";
 import { blockUses, leafCountOf, MAX_BLOCK_LEAVES } from "../../core/block/blockGeometry";
 import { entryBlocks, layerFromLibrary } from "../../core/block/blockLibrary";
 import type { LibraryConflictMode, LibraryEntry, LibraryLayer } from "../../core/block/blockLibrary";
@@ -114,7 +115,8 @@ function createImporter(document: CadDocument, source: ImportSource): Importer {
       }
       if (next.layer !== layer.name) next = { ...next, layer: layer.name } as CadEntity;
       // 参照の属性の値は、使う定義(図面の定義のこともある)の属性定義にそろえる(Phase 20d)
-      if (next.type === "INSERT") next = syncAttributes({ ...next, block: resolveBlock(next.block) });
+      // パラメトリックなブロックの値(Phase 27)も、使う定義のパラメータにそろえる
+      if (next.type === "INSERT") next = syncParameters(syncAttributes({ ...next, block: resolveBlock(next.block) }));
       next = rescale(next);
       // ByLayer の属性は、図面のレイヤーの設定に合わせる(図面にあったレイヤーは、図面の設定が優先)
       return restyleEntityToLayer(next, layer, documentDashes);

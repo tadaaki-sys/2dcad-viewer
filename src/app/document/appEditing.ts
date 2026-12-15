@@ -9,6 +9,8 @@ import { composeAffine, rotationMatrix, scaleMatrix, translationMatrix } from ".
 import type { EntityId } from "../../core/model";
 import type { CadBlock, CadEntity, CadInsert, CadReference } from "../../types/cad";
 import { attributeDefinitionsOf } from "../../core/block/blockAttributes";
+import { insertParametersProblem } from "../../core/block/parametric";
+import { createStandardConveyor, STANDARD_CONVEYOR_NAME } from "../../core/block/standardConveyor";
 import { entryTopBlock } from "../../core/block/blockLibrary";
 import type { LibraryEntry } from "../../core/block/blockLibrary";
 import { createGripPreview } from "../../core/grip/gripPreview";
@@ -21,6 +23,10 @@ import type { DocumentSession } from "./documentSession";
 import { prepareLibraryImport } from "./blockLibraryImport";
 import { insertAttributesOf } from "./attributeEditing";
 import { resolvedClipboard } from "./clipboard";
+
+/** 内蔵の標準コンベヤ(仮表示用。1度だけ作る) */
+let builtinConveyorBlock: CadBlock | null = null;
+const builtinConveyor = (): CadBlock => (builtinConveyorBlock ??= createStandardConveyor());
 import type { Clipboard } from "./clipboard";
 
 /** 置いた外部参照だけを指せる(ロック・読み取り専用でも)。ブロックの参照が重なっていても、その下の外部参照を指せる(XBIND の一部) */
@@ -150,6 +156,16 @@ export function createAppEditing(sources: AppEditingSources): AppEditing {
         const matrix = composeAffine(composeAffine(scaleMatrix(origin, scale), rotationMatrix(origin, rotation)), translationMatrix(position.x, position.y));
         return preview([matrix]);
       };
+    },
+    createConveyorPreview: (length, width) => {
+      // 図面の「コンベヤ_標準」(BEDIT で直したものも)。無ければ、内蔵の定義(置くときに図面に足す)
+      const session = sources.getSession();
+      const block = (session === null ? undefined : getBlock(session.document, STANDARD_CONVEYOR_NAME)) ?? builtinConveyor();
+      const parameters = { L: length, W: width };
+      if (insertParametersProblem({ block, parameters }) !== null) return () => [];
+      const atOrigin: CadInsert = { id: "preview", type: "INSERT", layer: "0", color: "#ffffff", block, position: { x: 0, y: 0 }, rotation: 0, scale: 1, parameters };
+      const preview = createSelectionPreview([atOrigin]);
+      return (position, rotation) => (Number.isFinite(rotation) ? preview([composeAffine(rotationMatrix({ x: 0, y: 0 }, rotation), translationMatrix(position.x, position.y))]) : []);
     },
     libraryNames: () => (sources.getLibrary?.() ?? []).map((entry) => entry.name),
     clipboardInfo: () => {

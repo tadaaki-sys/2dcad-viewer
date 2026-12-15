@@ -8,6 +8,7 @@ import type { Change, ChangeSet } from "./changeSet";
 import { MAX_LAYOUT_COORDINATE, MAX_VIEWPORTS, viewportProblem } from "../layout/layoutRules";
 import { titleBlockProblem } from "../layout/paperContent";
 import { attributeValuesError } from "../block/blockAttributes";
+import { insertParametersProblem, parametricProblem } from "../block/parametric";
 import { projectInfoProblem, sheetInfoProblem } from "../project/projectInfo";
 import { findPrintStyle, MAX_PRINT_STYLES, printStyleProblem, validatePrintStyleName } from "../print/printStyle";
 
@@ -110,9 +111,18 @@ function checkBlocks(original: CadDocument, result: ApplyResult, changes: readon
         const kind = entity.type === "INSERT" && entity.xref !== undefined ? "外部参照の表" : "ブロック表";
         return fail(`図形 ${entity.id} が、${kind}に無い(古い)定義「${(entity as { block: CadBlock }).block.name}」を指すことになります`);
       }
+      // パラメトリックなブロック(Phase 27)の参照の値が、定義のパラメータ・範囲に合うか(定義を直したときも)
+      const parameters = entity.type === "INSERT" ? insertParametersProblem(entity) : null;
+      if (parameters !== null) return fail(`図形 ${entity.id}: ${parameters}`);
     }
     for (const block of document.blocks) {
+      if (block.parametric !== undefined) {
+        const problem = parametricProblem(block.parametric, new Set(block.entities.map((entity) => entity.id)));
+        if (problem !== null) return fail(`ブロック「${block.name}」: ${problem}`);
+      }
       for (const entity of block.entities) {
+        const parameters = entity.type === "INSERT" ? insertParametersProblem(entity) : null;
+        if (parameters !== null) return fail(`ブロック「${block.name}」の中の参照: ${parameters}`);
         if (entity.type === "INSERT" && entity.xref !== undefined) return fail(`ブロック「${block.name}」の中に、外部参照は入れられません`);
         if (!pointsAtTable(entity)) return fail(`ブロック「${block.name}」の中の参照が、ブロック表に無い(古い)定義を指すことになります`);
       }
@@ -123,6 +133,8 @@ function checkBlocks(original: CadDocument, result: ApplyResult, changes: readon
     for (const change of changes) {
       const entity = change.kind === "add" ? change.entity : change.kind === "replace" ? change.after : null;
       if (entity !== null && !pointsAtTable(entity)) return fail(`図形 ${entity.id} が、${entity.type === "INSERT" && entity.xref !== undefined ? "外部参照の表" : "ブロック表"}に無い(古い)定義を指しています`);
+      const parameters = entity !== null && entity.type === "INSERT" ? insertParametersProblem(entity) : null;
+      if (parameters !== null) return fail(`図形 ${entity!.id}: ${parameters}`);
     }
   }
   if ((blocksChanged || layersChanged) && document.blocks.length > 0) {

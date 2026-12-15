@@ -1,6 +1,9 @@
 // 図形を JSON(ファイル・ブラウザの保存)に書く形と、読み込んだ JSON の検査(Phase 20b。ブロックライブラリで使う。Phase 21 のプロジェクトファイルでも使う)。
 // 画面にも保存先にも依存しない純粋な処理。読み込みは、外から来たデータとして、項目ごとに型・範囲を確かめ、知らない項目は捨てる。
 import type {
+  CadBlockParameter,
+  CadBlockParametric,
+  CadParametricPartRule,
   CadAttributeDefinition,
   CadBlock,
   CadDimensionValues,
@@ -15,6 +18,7 @@ import type {
   SourceRecord,
 } from "../../types/cad";
 import { MAX_ATTRIBUTES, validateAttributeTag, validateAttributeText } from "../block/blockAttributes";
+import { insertParametersProblem, MAX_PARAMETER_VALUE, MAX_PARAMETERS, parametricProblem } from "../block/parametric";
 
 /** 読み込みを断る理由(どこが、なぜ正しくないか) */
 export class JsonFormatError extends Error {}
@@ -177,6 +181,38 @@ function optionalAttributes(raw: Raw, path: string): { attributes?: Record<strin
   return { attributes };
 }
 
+/** パラメトリックなブロックの参照の値(Phase 27)。キーはパラメータの名前、値は有限の数。定義に合うかは、呼ぶ側で確かめる */
+function optionalParameters(raw: Raw, path: string): { parameters?: Record<string, number> } {
+  if (raw.parameters === undefined) return {};
+  const at = `${path}.parameters`;
+  const source = asObject(raw.parameters, at);
+  const keys = Object.keys(source);
+  if (keys.length > MAX_PARAMETERS) fail(at, `パラメータが多すぎます(${MAX_PARAMETERS} 個まで)`);
+  const parameters: Record<string, number> = {};
+  for (const key of keys) parameters[asString(key, at, 16)] = asNumber(source[key], `${at}.${key}`, -MAX_PARAMETER_VALUE, MAX_PARAMETER_VALUE);
+  return keys.length === 0 ? {} : { parameters };
+}
+
+/** パラメトリックなブロックの定義(Phase 27)を、JSON に書く形にする */
+export function parametricToJson(parametric: CadBlockParametric): Record<string, unknown> {
+  return {
+    parameters: parametric.parameters.map((p) => ({ name: p.name, kind: p.kind, axis: p.axis, mode: p.mode, base: p.base, origin: p.origin, split: p.split, min: p.min, max: p.max })),
+    ...(parametric.rules === undefined ? {} : { rules: Object.fromEntries(Object.entries(parametric.rules).map(([id, rule]) => [id, { ...rule }])) }),
+  };
+}
+
+/** パラメトリックなブロックの定義(Phase 27)を読む(entities = 定義の中身。きまりが指す図形があるか確かめる)。知らない項目は捨てる */
+export function readParametric(value: unknown, path: string, entities: readonly CadEntity[]): CadBlockParametric {
+  const problem = parametricProblem(value, new Set(entities.map((entity) => entity.id)));
+  if (problem !== null) fail(path, problem);
+  const raw = value as CadBlockParametric;
+  const parameters = raw.parameters.map((p): CadBlockParameter => ({ name: p.name, kind: p.kind, axis: p.axis, mode: p.mode, base: p.base, origin: p.origin, split: p.split, min: p.min, max: p.max }));
+  if (raw.rules === undefined) return { parameters };
+  const rules: Record<string, CadParametricPartRule> = {};
+  for (const [id, rule] of Object.entries(raw.rules)) rules[id] = { ...(rule.x === undefined ? {} : { x: rule.x }), ...(rule.y === undefined ? {} : { y: rule.y }) };
+  return { parameters, rules };
+}
+
 function optional<T>(raw: Raw, key: string, read: (value: unknown) => T): T | undefined {
   return raw[key] === undefined ? undefined : read(raw[key]);
 }
@@ -318,6 +354,7 @@ export function entityFromJson(value: unknown, path: string, resolveBlock: (name
         ...(mirrored === true ? { mirrored } : {}),
         ...optionalAttributes(raw, path),
         ...(xref === undefined ? {} : { xref }),
+        ...optionalParameters(raw, path),
       };
     }
     default:
@@ -369,6 +406,11 @@ export function entityFromProjectJson(value: unknown, path: string, resolveBlock
   const raw = value as Raw;
   const sourceRecord = optional(raw, "sourceRecord", (v) => asSourceRecord(v, `${path}.sourceRecord`));
   let result: CadEntity = sourceRecord === undefined ? entity : { ...entity, sourceRecord };
+  // パラメトリックなブロックの参照(Phase 27)の値は、定義のパラメータ・範囲に合うこと(プロジェクトファイルでは、黙って直さない)
+  if (result.type === "INSERT") {
+    const problem = insertParametersProblem(result);
+    if (problem !== null) fail(`${path}.parameters`, problem);
+  }
   if (result.type === "DIMENSION" && raw.refs !== undefined) {
     const refs = asArray(raw.refs, `${path}.refs`, MAX_REFS).map((item, i) => asDimensionRef(item, `${path}.refs[${i}]`));
     if (refs.length > 0) result = { ...result, refs };

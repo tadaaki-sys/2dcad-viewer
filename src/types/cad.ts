@@ -280,7 +280,43 @@ export type CadBlock = {
    */
   basePoints?: readonly CadBlockPoint[];
   entities: readonly CadEntity[];
+  /**
+   * パラメトリックなブロック(Phase 27。要件 42)。L・W などのパラメータの値を変えると、拡大縮小ではなく、構造を保って伸び縮みする
+   * (伸縮線の先の部品は動き、またぐ図形は伸び、円・文字・入れ子のブロックは大きさを変えない)。無ければ、ふつうのブロック
+   */
+  parametric?: CadBlockParametric;
 };
+
+/** パラメトリックなブロックの定義(Phase 27) */
+export type CadBlockParametric = {
+  /** パラメータ(名前は大文字小文字を区別せずに重ならない。並びは画面の並び) */
+  parameters: readonly CadBlockParameter[];
+  /** 自動のきまりの代わりに使う、図形ごとのきまり(キーは定義の中の図形の ID)。無ければ、どの図形も自動 */
+  rules?: Readonly<Record<string, CadParametricPartRule>>;
+};
+
+/**
+ * 伸縮のパラメータ(Phase 27)。axis の方向(定義の座標)に、作図した長さ base を、値まで伸び縮みさせる。
+ * mode = "end": 伸縮線 split より先(座標が大きい側)が、差だけ動く。"both": 伸縮線の両側が、差の半分ずつ外へ動く(中心から左右対称)。
+ * origin = 長さの始まり("both" では中心)。「比例で置き直す」部品は、origin からの距離を、値 / base 倍にする
+ */
+export type CadBlockParameter = {
+  name: string;
+  kind: "stretch";
+  axis: "x" | "y";
+  mode: "end" | "both";
+  base: number;
+  origin: number;
+  split: number;
+  min: number;
+  max: number;
+};
+
+/** 部品の伸縮のきまり(Phase 27)。auto = 伸縮線から決める(手前は固定・先は動く・またぐ図形は頂点ごとに伸びる) */
+export type CadParametricRule = "auto" | "start" | "end" | "proportional" | "fixed";
+
+/** 図形ごとのきまり(パラメータの方向ごと。書いていない方向は auto) */
+export type CadParametricPartRule = { readonly x?: CadParametricRule; readonly y?: CadParametricRule };
 
 /** ブロックの名前付きの基準点(Phase 20b)。point は、定義の座標 */
 export type CadBlockPoint = {
@@ -317,6 +353,11 @@ export type CadInsert = {
    * hidden = 非表示(描かず、選べず、吸着もしない)。locked = ロック(薄く描き、選べず、編集できない。吸着はできる)
    */
   xref?: CadXrefState;
+  /**
+   * パラメトリックなブロック(Phase 27)の参照のときの、パラメータの値(キーは、定義のパラメータの名前)。
+   * 書いていないパラメータは、作図した長さ(base)。定義がパラメトリックでなければ、省略
+   */
+  parameters?: Readonly<Record<string, number>>;
 };
 
 /** 置いた外部参照ごとの状態(Phase 23) */

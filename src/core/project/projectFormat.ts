@@ -10,7 +10,7 @@
 // 読み込みは、外から来たデータとして、項目ごとに型・範囲・つながり(レイヤー・ブロック・グループの図形)を確かめる。知らない項目は捨てる。
 import { createDocument } from "../model/document";
 import type { CadDocument } from "../model/document";
-import { asArray, asColor, asNumber, asObject, asPoint, asString, entityFromProjectJson, entityToProjectJson, JsonFormatError } from "../model/entityJson";
+import { asArray, asColor, asNumber, asObject, asPoint, asString, entityFromProjectJson, entityToProjectJson, JsonFormatError, parametricToJson, readParametric } from "../model/entityJson";
 import { MAX_BLOCK_DEPTH } from "../block/blockGeometry";
 import { attributeRulesError, attributeValuesError, MAX_ATTRIBUTE_TEXT_LENGTH, MAX_ATTRIBUTES } from "../block/blockAttributes";
 import { MAX_TITLE_BLOCK_SCALE, MIN_TITLE_BLOCK_SCALE, titleBlockProblem } from "../layout/paperContent";
@@ -40,7 +40,7 @@ import type { CadBlock, CadBlockPoint, CadEntity, CadGroup, CadLayer, CadLayout,
 /** プロジェクトファイルの印(project.json の format) */
 export const PROJECT_FORMAT = "2dcad-project";
 /** いまの形式の版(project.json の projectVersion)。形を変えるときは上げて、移行(projectMigration.ts)を足す */
-export const PROJECT_VERSION = 5;
+export const PROJECT_VERSION = 6;
 /** プロジェクトファイルの拡張子 */
 export const PROJECT_FILE_EXTENSION = ".cadproj";
 
@@ -134,6 +134,7 @@ function blockToJson(block: CadBlock): Record<string, unknown> {
     basePoint: { x: block.basePoint.x, y: block.basePoint.y },
     ...(block.basePoints === undefined || block.basePoints.length === 0 ? {} : { basePoints: block.basePoints.map((p) => ({ name: p.name, point: { x: p.point.x, y: p.point.y } })) }),
     entities: block.entities.map((entity) => entityToProjectJson(entity)),
+    ...(block.parametric === undefined ? {} : { parametric: parametricToJson(block.parametric) }),
   };
 }
 
@@ -291,7 +292,9 @@ function readBlocks(value: unknown, path: string, layerNames: ReadonlySet<string
     visiting.delete(key);
     const attributeError = attributeRulesError(entities);
     if (attributeError !== null) fail(`${at}.entities`, attributeError);
-    const block: CadBlock = { ...entry.head, entities };
+    // パラメトリックなブロック(Phase 27)
+    const parametric = entry.raw.parametric === undefined ? undefined : readParametric(entry.raw.parametric, `${at}.parametric`, entities);
+    const block: CadBlock = { ...entry.head, entities, ...(parametric === undefined ? {} : { parametric }) };
     built.set(key, block);
     return block;
   };
