@@ -2,13 +2,16 @@
 // React にも画面にも依存しない。どれも、DocumentSession.apply を通る1つの変更(Undo は1段階)。
 // パラメータと同じ名前のタグの属性(L・W)は、値を変えると、自動でその値になる。
 import { attributeDefinitionsOf, initialAttributes } from "../../core/block/blockAttributes";
-import { formatParameter, parameterValueProblem, parameterValues, roundParameter } from "../../core/block/parametric";
+import { definitionPoint, isXref } from "../../core/block/blockGeometry";
+import { findParameter, formatParameter, isStretched, MAX_PARAMETERS, parameterValueProblem, parameterValues, parametricProblem, roundParameter } from "../../core/block/parametric";
 import { createStandardConveyor, STANDARD_CONVEYOR_NAME } from "../../core/block/standardConveyor";
 import type { Change } from "../../core/history";
 import { replaceEntitiesChangeSet } from "../../core/history";
 import { getBlock, getEntity } from "../../core/model";
 import type { EntityId } from "../../core/model";
-import type { CadBlock, CadBlockParameter, CadInsert, Point2D } from "../../types/cad";
+import type { CadBlock, CadBlockParameter, CadBlockParametric, CadEntity, CadInsert, Point2D } from "../../types/cad";
+import type { CadDocument } from "../../core/model";
+import { applyRedefinition } from "./blocks";
 import type { InsertStyle } from "./blocks";
 import type { DocumentSession } from "./documentSession";
 import type { Editability } from "./editability";
@@ -138,4 +141,138 @@ export function placeStandardConveyor(session: DocumentSession, placement: Conve
   if (!outcome.ok) return fail(`${NAME}けませんでした: ${outcome.error}`);
   const added = changes.length > 1 ? `。ブロック「${STANDARD_CONVEYOR_NAME}」を図面に足しました` : "";
   return { ok: true, message: `コンベヤ(L=${formatParameter(length)}・W=${formatParameter(width)})を置きました${added}。寸法は、プロパティ欄で変えられます` };
+}
+
+// ---- ブロックのパラメータの定義(BPARAMETER。Phase 27b) ----
+
+const keyOf = (name: string): string => name.toUpperCase();
+
+/** 図面の中の、そのブロックの参照(最上位の図形と、ほかの定義の中の参照) */
+function insertsOfBlock(document: CadDocument, block: CadBlock): CadInsert[] {
+  const found: CadInsert[] = [];
+  const visit = (entities: readonly CadEntity[]): void => {
+    for (const entity of entities) if (entity.type === "INSERT" && entity.xref === undefined && keyOf(entity.block.name) === keyOf(block.name)) found.push(entity);
+  };
+  visit(document.entities);
+  for (const other of document.blocks) visit(other.entities);
+  return found;
+}
+
+/** ブロックのパラメータの使われ方: 参照の数と、パラメータごとの、作図した長さと違う値を持つ参照の数 */
+export type ParameterUsage = { inserts: number; customized: Readonly<Record<string, number>> };
+
+export function parameterUsage(document: CadDocument, block: CadBlock): ParameterUsage {
+  const inserts = insertsOfBlock(document, block);
+  const customized: Record<string, number> = {};
+  for (const parameter of block.parametric?.parameters ?? []) customized[parameter.name] = inserts.filter((insert) => insert.parameters?.[parameter.name] !== undefined && insert.parameters[parameter.name] !== parameter.base).length;
+  return { inserts: inserts.length, customized };
+}
+
+/** 追加するパラメータ。splitAt = 伸縮線を通る点(図面の座標。置いた参照の上で指示する)。名前は英大文字 */
+export type NewParameter = { name: string; axis: "x" | "y"; mode: "end" | "both"; splitAt: Point2D; base: number; min: number; max: number };
+
+type Target = { insert: CadInsert; block: CadBlock };
+
+/** 参照を選んで、そのブロックの定義を変える操作の、共通の確かめ */
+function targetOf(session: DocumentSession, editability: Editability, id: EntityId, name: string): Target | EditOutcome {
+  const insert = getEntity(session.document, id);
+  if (insert === undefined || insert.type !== "INSERT") return fail(`${name}できませんでした: ブロックの参照が見つかりません`);
+  if (isXref(insert)) return fail(`${name}できませんでした: 外部参照は、ブロックではありません`);
+  const why = editability.reasonFor(id);
+  if (why !== null) return fail(`${name}できません: ${why}`);
+  const block = getBlock(session.document, insert.block.name);
+  if (block === undefined || block !== insert.block) return fail(`${name}できませんでした: ブロック「${insert.block.name}」がありません`);
+  return { insert, block };
+}
+
+const isOutcome = (value: Target | EditOutcome): value is EditOutcome => "ok" in value;
+
+/** 設定を確かめて、定義を置き換える(そのブロックの参照すべてが、新しい定義を指す。Undo は1段階) */
+function redefineParametric(session: DocumentSession, block: CadBlock, parametric: CadBlockParametric | undefined, label: string, name: string): EditOutcome | null {
+  if (parametric !== undefined) {
+    const problem = parametricProblem(parametric, new Set(block.entities.map((entity) => entity.id)));
+    if (problem !== null) return fail(`${name}できません: ${problem}`);
+  }
+  const { parametric: _old, ...rest } = block;
+  void _old;
+  const applied = applyRedefinition(session, block, parametric === undefined ? rest : { ...rest, parametric }, label);
+  return applied.ok ? null : fail(`${name}できませんでした: ${applied.error}`);
+}
+
+/**
+ * ブロックに、パラメータを追加する(BPARAMETER)。置いた参照を選び、伸縮線の位置はその参照の上の点で指示する(定義の座標に戻して持つ)。
+ * 追加しても、いまある参照は、作図した長さのままなので、形は変わらない。原点(比例で置き直す基準)は、ブロックの基準点
+ */
+export function addBlockParameter(session: DocumentSession, editability: Editability, insertId: EntityId, spec: NewParameter): EditOutcome {
+  const NAME = "パラメータを追加";
+  const target = targetOf(session, editability, insertId, NAME);
+  if (isOutcome(target)) return target;
+  const { insert, block } = target;
+  // 寸法を変えた参照の上で指示した点は、伸び縮みした形の上の位置なので、定義の座標に戻せない
+  if (isStretched(insert)) return fail(`${NAME}できません: この参照は寸法を変えてあります(寸法を作図した長さに戻してから、指示してください)`);
+  const existing = block.parametric?.parameters ?? [];
+  if (existing.length >= MAX_PARAMETERS) return fail(`${NAME}できません: 1つのブロックに付けられるパラメータは ${MAX_PARAMETERS} 個までです`);
+  if (block.parametric !== undefined && findParameter(block.parametric, spec.name) !== undefined) return fail(`${NAME}できません: パラメータ「${spec.name}」は、すでにあります(変えるときは、範囲だけ変えられます。それ以外は、削除してから付け直してください)`);
+  if (!Number.isFinite(spec.splitAt.x) || !Number.isFinite(spec.splitAt.y)) return fail(`${NAME}できません: 点が正しくありません`);
+  const local = definitionPoint(insert, spec.splitAt);
+  if (local === null) return fail(`${NAME}できません: 参照の倍率から、定義の座標に戻せません`);
+  const parameter: CadBlockParameter = {
+    name: spec.name,
+    kind: "stretch",
+    axis: spec.axis,
+    mode: spec.mode,
+    base: roundParameter(spec.base),
+    origin: roundParameter(spec.axis === "x" ? block.basePoint.x : block.basePoint.y),
+    split: roundParameter(spec.axis === "x" ? local.x : local.y),
+    min: roundParameter(spec.min),
+    max: roundParameter(spec.max),
+  };
+  const parametric: CadBlockParametric = { ...(block.parametric ?? {}), parameters: [...existing, parameter] };
+  const failed = redefineParametric(session, block, parametric, `ブロック「${block.name}」にパラメータ「${parameter.name}」を追加`, NAME);
+  if (failed !== null) return failed;
+  const axisLabel = parameter.axis === "x" ? "X" : "Y";
+  return {
+    ok: true,
+    message: `ブロック「${block.name}」にパラメータ「${parameter.name}」を追加しました(${axisLabel} 方向・${parameter.mode === "both" ? "両側" : "終端"}・作図した長さ ${formatParameter(parameter.base)}・範囲 ${formatParameter(parameter.min)}〜${formatParameter(parameter.max)}・伸縮線 ${axisLabel}=${formatParameter(parameter.split)})。置いた参照は、プロパティ欄で寸法を変えられます`,
+  };
+}
+
+/**
+ * パラメータの範囲(最小・最大)を変える。範囲の外の値を持つ参照が1つでもあれば、断る(値を黙って変えない)。
+ * 作図した長さ・方向・伸縮線を変えると、置いた参照の形が変わってしまうので、変えられない(削除して付け直す)
+ */
+export function setParameterRange(session: DocumentSession, editability: Editability, insertId: EntityId, parameterName: string, min: number, max: number): EditOutcome {
+  const NAME = "範囲を変更";
+  const target = targetOf(session, editability, insertId, NAME);
+  if (isOutcome(target)) return target;
+  const { block } = target;
+  const parameter = block.parametric === undefined ? undefined : findParameter(block.parametric, parameterName);
+  if (block.parametric === undefined || parameter === undefined) return fail(`${NAME}できません: ブロック「${block.name}」に、パラメータ「${parameterName}」はありません`);
+  const next: CadBlockParameter = { ...parameter, min: roundParameter(min), max: roundParameter(max) };
+  if (next.min === parameter.min && next.max === parameter.max) return fail(`${NAME}: 範囲が変わっていません`);
+  const outside = insertsOfBlock(session.document, block).filter((insert) => {
+    const value = insert.parameters?.[parameter.name] ?? parameter.base;
+    return value < next.min || value > next.max;
+  });
+  if (outside.length > 0) return fail(`${NAME}できません: 新しい範囲の外の値を持つ参照が ${outside.length} 個あります(先に、その参照の ${parameter.name} を範囲の中に変えてください)`);
+  const parameters = block.parametric.parameters.map((item) => (item === parameter ? next : item));
+  const failed = redefineParametric(session, block, { ...block.parametric, parameters }, `ブロック「${block.name}」のパラメータ「${parameter.name}」の範囲を変更`, NAME);
+  if (failed !== null) return failed;
+  return { ok: true, message: `ブロック「${block.name}」のパラメータ「${parameter.name}」の範囲を ${formatParameter(next.min)}〜${formatParameter(next.max)} にしました` };
+}
+
+/** パラメータを削除する。そのパラメータの値を持っていた参照は、作図した長さの形に戻る。最後の1つを削除すると、ブロックはふつうのブロックに戻る(部品のきまりも外す) */
+export function removeBlockParameter(session: DocumentSession, editability: Editability, insertId: EntityId, parameterName: string): EditOutcome {
+  const NAME = "パラメータを削除";
+  const target = targetOf(session, editability, insertId, NAME);
+  if (isOutcome(target)) return target;
+  const { block } = target;
+  const parameter = block.parametric === undefined ? undefined : findParameter(block.parametric, parameterName);
+  if (block.parametric === undefined || parameter === undefined) return fail(`${NAME}できません: ブロック「${block.name}」に、パラメータ「${parameterName}」はありません`);
+  const parameters = block.parametric.parameters.filter((item) => item !== parameter);
+  const customized = parameterUsage(session.document, block).customized[parameter.name] ?? 0;
+  const failed = redefineParametric(session, block, parameters.length === 0 ? undefined : { ...block.parametric, parameters }, `ブロック「${block.name}」のパラメータ「${parameter.name}」を削除`, NAME);
+  if (failed !== null) return failed;
+  const reset = customized > 0 ? `。寸法を変えてあった参照 ${customized} 個は、作図した長さの形に戻りました` : "";
+  return { ok: true, message: `ブロック「${block.name}」のパラメータ「${parameter.name}」を削除しました${parameters.length === 0 ? "(パラメータが無くなったので、ふつうのブロックに戻りました)" : ""}${reset}` };
 }

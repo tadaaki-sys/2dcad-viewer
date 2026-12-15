@@ -63,7 +63,7 @@ import { attachReference, bindReference, bindReferencePart, detachReference, ref
 import type { ReferenceRow } from "./app/document/references";
 import { referenceNameFor, sameReferenceIn } from "./core/reference/referenceRules";
 import { loadReferenceInWorker } from "./utils/referenceLoader";
-import type { CadGroup, CadLayout, CadViewport, PaperOrientation, PaperSize } from "./types/cad";
+import type { CadGroup, CadLayout, CadParametricPartRule, CadParametricRule, CadViewport, PaperOrientation, PaperSize } from "./types/cad";
 import { createDocument, documentFromCadModel, getBlock, getEntity, getLayout, hasEntity } from "./core/model";
 import type { CadDocument } from "./core/model";
 import {
@@ -163,7 +163,8 @@ import { TitleBlockSection } from "./components/TitleBlockSection";
 import type { ManualTag, TitleBlockChoice } from "./components/TitleBlockSection";
 import { moveTitleBlock, placeTitleBlock, removeTitleBlock, setLayoutFrame, setProjectInfo, setSheetInfo, setTitleBlockScale, setTitleBlockValue } from "./app/document/titleBlocks";
 import type { ProjectInfoPatch } from "./app/document/titleBlocks";
-import { placeStandardConveyor, setInsertParameters } from "./app/document/parametric";
+import { addBlockParameter, placeStandardConveyor, removeBlockParameter, setInsertParameters, setParameterRange } from "./app/document/parametric";
+import { RULE_LABELS, sameRules } from "./core/block/parametric";
 import { STANDARD_TITLE_BLOCK_NAME } from "./core/layout/paperContent";
 import { isLinkedTag } from "./core/project/projectInfo";
 import { attributeDefinitionsOf } from "./core/block/blockAttributes";
@@ -310,7 +311,17 @@ export default function App() {
   // ブロックの参照の数を数える図面(元の図面。ブロック編集の間も、元の図面のまま)
   const [blockTableDocument, setBlockTableDocument] = useState<CadDocument | null>(null);
   // ブロック編集(BEDIT)。編集の間は、定義の中身だけの別のドキュメント(edit)を、いまの図面として扱い、元の図面(main)と、その編集可否の判断を預かる
-  const blockEditRef = useRef<{ name: string; main: DocumentSession; mainEditability: Editability; unsubscribe: () => void } | null>(null);
+  // rules = 部品の伸び縮みのきまり(BRULE。Phase 27b)の作業コピー(図形の ID → きまり)。rulesChanged なら、保存のときに定義へ反映する
+  const blockEditRef = useRef<{
+    name: string;
+    main: DocumentSession;
+    mainEditability: Editability;
+    unsubscribe: () => void;
+    rules: Record<string, CadParametricPartRule>;
+    /** 編集を始めたときのきまり(作業コピーが、これと意味として違うときだけ、保存で定義へ反映する) */
+    originalRules: Readonly<Record<string, CadParametricPartRule>>;
+    rulesChanged: boolean;
+  } | null>(null);
   const [blockEditName, setBlockEditName] = useState<string | null>(null);
   // 図面の線種表と、全体の線種尺度(新しい図形の破線を作る・レイヤー管理パネルに見せる)。図面のドキュメントから写す
   const [lineStyle, setLineStyle] = useState<{ lineTypes: readonly CadLineType[]; ltScale: number }>(() => ({ lineTypes: buildLineTypeTable(undefined), ltScale: 1 }));
@@ -525,6 +536,12 @@ export default function App() {
         getLibrary: () => libraryEntriesRef.current,
         getClipboard: () => clipboardRef.current,
         getPendingReference: () => pendingReferenceRef.current,
+        getPartRules: () => {
+          const state = blockEditRef.current;
+          const parametric = state === null ? undefined : getBlock(state.main.document, state.name)?.parametric;
+          if (state === null || parametric === undefined) return null;
+          return { axes: [...new Set(parametric.parameters.map((parameter) => parameter.axis))], rules: state.rules };
+        },
       }),
       allocateEntityId: () => {
         const session = documentSessionRef.current;
@@ -1587,12 +1604,15 @@ export default function App() {
 
   /** 編集用のセッション edit を、いまの図面にする(元の図面 main と、その編集可否は預かる)。BEDIT の開始と、保存に失敗したときの編集の再開で使う */
   const enterBlockEditor = useCallback(
-    (name: string, main: DocumentSession, mainEditability: Editability, edit: DocumentSession) => {
+    (name: string, main: DocumentSession, mainEditability: Editability, edit: DocumentSession, carried?: { rules: Record<string, CadParametricPartRule>; originalRules: Readonly<Record<string, CadParametricPartRule>>; rulesChanged: boolean }) => {
       // 実行中のコマンド(元の図面の図形を対象にしている)は、持ち越さない
       commandSession.reset();
       setActiveCommand(null);
       const unsubscribe = edit.subscribe(handleDocumentChange);
-      blockEditRef.current = { name, main, mainEditability, unsubscribe };
+      // 部品のきまりの作業コピー(保存に失敗して戻ったときは、直前の作業コピーを引き継ぐ)
+      const originalRules = carried?.originalRules ?? { ...(getBlock(main.document, name)?.parametric?.rules ?? {}) };
+      const rules = carried?.rules ?? { ...originalRules };
+      blockEditRef.current = { name, main, mainEditability, unsubscribe, rules, originalRules, rulesChanged: carried?.rulesChanged ?? false };
       documentSessionRef.current = edit;
       // 定義の中身は、どれも編集できる(中身は、作ったときに編集できた図形だけ。ロックされたレイヤーの図形だけは、withLockedLayers が除く)
       editabilityRef.current = { isEditable: () => true, reasonFor: () => null };
@@ -1646,7 +1666,7 @@ export default function App() {
         return;
       }
       const entities = edit.document.entities;
-      const changed = edit.canUndo;
+      const changed = edit.canUndo || state.rulesChanged;
       state.unsubscribe();
       blockEditRef.current = null;
       documentSessionRef.current = state.main;
@@ -1668,7 +1688,7 @@ export default function App() {
       void backup.backup("blockEdit");
       let outcome: { ok: boolean; message: string };
       try {
-        outcome = redefineBlockContents(state.main, state.name, entities);
+        outcome = redefineBlockContents(state.main, state.name, entities, state.rulesChanged ? state.rules : undefined);
       } catch (error) {
         console.error("[App] failed to save the block", error);
         outcome = { ok: false, message: `保存できませんでした: ${error instanceof Error ? error.message : String(error)}` };
@@ -1676,7 +1696,7 @@ export default function App() {
       appendCommandLog([outcome.message]);
       // 保存できなかったときは、編集を失わないよう、同じ編集(中身と Undo の履歴)のまま、ブロック編集に戻る
       if (!outcome.ok && getBlock(state.main.document, state.name) !== undefined) {
-        enterBlockEditor(state.name, state.main, state.mainEditability, edit);
+        enterBlockEditor(state.name, state.main, state.mainEditability, edit, { rules: state.rules, originalRules: state.originalRules, rulesChanged: state.rulesChanged });
         appendCommandLog([`ブロック「${state.name}」の編集に戻りました。直してから BCLOSE で保存するか、破棄(BCLOSE → D)してください`]);
       }
     },
@@ -1749,9 +1769,8 @@ export default function App() {
       const document = blockEditRef.current?.main.document ?? documentSessionRef.current?.document ?? null;
       const entry = document === null ? null : entryFromDocument(document, name, new Date().toISOString());
       const outcome: LibraryOutcome = entry === null ? { ok: false, message: `ブロック「${name}」がありません` } : await blockLibrary.register(entry, overwrite);
-      // パラメトリックなブロック(Phase 27)の設定は、まだライブラリに入らない(ふつうのブロックとして登録される)
-      const parametric = document !== null && outcome.ok && document.blocks.some((block) => block.name.toUpperCase() === name.toUpperCase() && block.parametric !== undefined);
-      appendCommandLog(parametric ? [outcome.message, "パラメトリックの設定(L・W など)は、ライブラリには入りません(ライブラリでは、作図した寸法のふつうのブロックになります)"] : [outcome.message]);
+      // パラメトリックなブロック(Phase 27b)は、パラメータと部品のきまりも、ライブラリに入る
+      appendCommandLog([outcome.message]);
       return outcome;
     },
     [blockLibrary, appendCommandLog],
@@ -1827,6 +1846,9 @@ export default function App() {
         request.type === "createBlock" ||
         request.type === "insertBlock" ||
         request.type === "placeConveyor" ||
+        request.type === "addBlockParameter" ||
+        request.type === "setParameterRange" ||
+        request.type === "removeBlockParameter" ||
         request.type === "explodeInserts" ||
         request.type === "makeIndependent" ||
         request.type === "openBlockEditor" ||
@@ -1864,6 +1886,10 @@ export default function App() {
         (request.type === "insertBlock" && request.library !== undefined) ||
         // 標準コンベヤ(Phase 27)は、図面に定義が無ければ、ブロック表に足す
         request.type === "placeConveyor" ||
+        // ブロックのパラメータの定義(Phase 27b)は、ブロック表を変える
+        request.type === "addBlockParameter" ||
+        request.type === "setParameterRange" ||
+        request.type === "removeBlockParameter" ||
         // ブロックとしての貼り付けは、ブロック表を変える(図形だけの貼り付けは、表を変えないときだけ認める。pasteClipboard の中で判断)
         (request.type === "pasteClipboard" && request.asBlock) ||
         // 外部参照の表を変える(Phase 23)
@@ -2063,6 +2089,48 @@ export default function App() {
             break;
           }
           applyEdit((session) => placeStandardConveyor(session, { position: request.position, rotation: request.rotation, length: request.length, width: request.width }, style.style));
+          break;
+        }
+        case "addBlockParameter":
+          applyEdit((session, editability) => addBlockParameter(session, editability, request.id, request.spec));
+          break;
+        case "setParameterRange":
+          applyEdit((session, editability) => setParameterRange(session, editability, request.id, request.name, request.min, request.max));
+          break;
+        case "removeBlockParameter":
+          applyEdit((session, editability) => removeBlockParameter(session, editability, request.id, request.name));
+          break;
+        case "setPartRules": {
+          // 部品のきまりは、ブロック編集の最中の作業コピーに持つ(BCLOSE の保存で、定義に反映する。破棄すれば、捨てる)
+          const state = blockEditRef.current;
+          if (state === null) {
+            appendCommandLog(["BRULE は、ブロック編集中(BEDIT)に使います"]);
+            break;
+          }
+          const next = { ...state.rules };
+          // 編集中の図面にある部品だけ(古くなった ID は、保存のときにも外れるが、件数に数えない)
+          const ids = request.ids.filter((id) => documentSessionRef.current !== null && getEntity(documentSessionRef.current.document, id) !== undefined);
+          if (ids.length === 0) {
+            appendCommandLog(["対象の部品が、編集中の図面にありません(きまりは変わりませんでした)"]);
+            break;
+          }
+          for (const id of ids) {
+            const rule = { ...(next[id] ?? {}) } as { x?: CadParametricRule; y?: CadParametricRule };
+            for (const axis of ["x", "y"] as const) {
+              const value = request[axis];
+              if (value === undefined) continue;
+              // "auto" は、例外の解除(きまりを持たない)
+              if (value === "auto") delete rule[axis];
+              else rule[axis] = value;
+            }
+            if (rule.x === undefined && rule.y === undefined) delete next[id];
+            else next[id] = rule;
+          }
+          state.rules = next;
+          // 編集を始めたときと意味として同じなら、変更なし(保存で、無駄な定義の更新・Undo の段階を作らない)
+          state.rulesChanged = !sameRules(next, state.originalRules);
+          const parts = [request.x === undefined ? null : `X=${RULE_LABELS[request.x]}`, request.y === undefined ? null : `Y=${RULE_LABELS[request.y]}`].filter((part) => part !== null);
+          appendCommandLog([`${ids.length} 個の部品のきまりを決めました(${parts.join("・")})。BCLOSE で保存すると、定義に反映されます`]);
           break;
         }
         case "addBasePoint":

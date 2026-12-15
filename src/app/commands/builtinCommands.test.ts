@@ -21,6 +21,8 @@ describe("built-in commands", () => {
       "LIBINSERT",
       "BPOINT",
       "CONVEYOR",
+      "BPARAMETER",
+      "BRULE",
       "COPYCLIP", "COPYBASE", "CUTCLIP", "PASTECLIP", "PASTEORIG", "PASTEBLOCK",
       "ATTDEF",
       "ATTEDIT",

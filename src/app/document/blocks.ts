@@ -3,7 +3,7 @@
 //
 // 定義を直すときは、新しい定義のオブジェクトを作り、ブロック表の定義を置き換え、その名前の参照(図面の参照・ほかの定義の中の入れ子の参照)を、
 // すべて新しい定義へ向け直す(cascadeBlocks)。参照は、定義を指すだけなので、定義を直すと、配置済みの参照が、すべて変わる。
-import { effectiveBlock, prunedParametric, syncParameters } from "../../core/block/parametric";
+import { effectiveBlock, isStretched, prunedParametric, sameRules, syncParameters } from "../../core/block/parametric";
 import { blockUses, definitionPoint, expandInsert, inheritFromInsert, insertMatrix, isXref, leafCountOf, MAX_BLOCK_LEAVES } from "../../core/block/blockGeometry";
 import {
   findBasePoint,
@@ -18,7 +18,7 @@ import { attributeDefinitionsOf, attributeRulesError, attributeShown, initialAtt
 import type { Change } from "../../core/history";
 import { getBlock, getEntity, indexOfEntity } from "../../core/model";
 import type { CadDocument, EntityId } from "../../core/model";
-import type { CadBlock, CadEntity, CadInsert, LineDash, Point2D } from "../../types/cad";
+import type { CadBlock, CadBlockParametric, CadEntity, CadInsert, CadParametricPartRule, LineDash, Point2D } from "../../types/cad";
 import { resolveEditTargets } from "./editability";
 import type { Editability } from "./editability";
 import type { DocumentSession } from "./documentSession";
@@ -360,11 +360,11 @@ export function makeIndependent(session: DocumentSession, editability: Editabili
 }
 
 /** 定義の中身を、entities に置き換える(ブロック編集 BEDIT の保存)。その名前の参照・入れ子は、すべて新しい定義で描く */
-export function redefineBlockContents(session: DocumentSession, name: string, entities: readonly CadEntity[]): EditOutcome {
+export function redefineBlockContents(session: DocumentSession, name: string, entities: readonly CadEntity[], rules?: Readonly<Record<string, CadParametricPartRule>>): EditOutcome {
   const document = session.document;
   const block = getBlock(document, name);
   if (block === undefined) return fail(`ブロック「${name}」がありません(削除された可能性があります)`);
-  if (entities === block.entities) return fail("変更がありません");
+  if (entities === block.entities && (rules === undefined || sameRules(rules, block.parametric?.rules))) return fail("変更がありません");
   const contents = entities.map(plain);
   if (blockUses(contents, block.name)) return fail(`保存できませんでした: ブロック「${block.name}」の中に、ブロック「${block.name}」自身の参照を置くことはできません`);
   const tooMany = tooManyLeaves(contents);
@@ -372,7 +372,9 @@ export function redefineBlockContents(session: DocumentSession, name: string, en
   const attributeError = attributeRulesError(contents);
   if (attributeError !== null) return fail(`保存できませんでした: ${attributeError}`);
   // パラメトリックなブロック(Phase 27)は、消した図形のきまりを外す
-  const parametric = prunedParametric(block.parametric, contents);
+  // 部品のきまり(BRULE。Phase 27b)は、ブロック編集の最中の作業コピーで置き換える(無ければ、いまのきまりのまま)
+  const withRules: CadBlockParametric | undefined = block.parametric === undefined || rules === undefined ? block.parametric : replaceRules(block.parametric, rules);
+  const parametric = prunedParametric(withRules, contents);
   const redefined: CadBlock = { ...block, entities: contents, ...(parametric === undefined ? {} : { parametric }) };
   if (parametric === undefined) delete (redefined as { parametric?: unknown }).parametric;
   const cascade = cascadeBlocks(document, new Map([[keyOf(block.name), redefined]]));
@@ -434,8 +436,19 @@ export function deleteBlock(session: DocumentSession, name: string): EditOutcome
   return { ok: true, message: `ブロック「${block.name}」を削除しました` };
 }
 
+/** 部品のきまりを、置き換えた設定(空なら、きまりの欄ごと外す) */
+function replaceRules(parametric: CadBlockParametric, rules: Readonly<Record<string, CadParametricPartRule>>): CadBlockParametric {
+  // "auto" は、きまりが無いのと同じ(例外の解除)なので、書かない
+  const kept = Object.entries(rules)
+    .map(([id, rule]): [string, CadParametricPartRule] => [id, { ...(rule.x === undefined || rule.x === "auto" ? {} : { x: rule.x }), ...(rule.y === undefined || rule.y === "auto" ? {} : { y: rule.y }) }])
+    .filter(([, rule]) => rule.x !== undefined || rule.y !== undefined);
+  const { rules: _old, ...rest } = parametric;
+  void _old;
+  return kept.length === 0 ? rest : { ...rest, rules: Object.fromEntries(kept) };
+}
+
 /** 定義を next に置き換え、その名前の参照・入れ子を、すべて新しい定義へ向け直す、1つの変更を適用する */
-function applyRedefinition(session: DocumentSession, block: CadBlock, next: CadBlock, label: string): { ok: true } | { ok: false; error: string } {
+export function applyRedefinition(session: DocumentSession, block: CadBlock, next: CadBlock, label: string): { ok: true } | { ok: false; error: string } {
   const document = session.document;
   const cascade = cascadeBlocks(document, new Map([[keyOf(block.name), next]]));
   const outcome = session.apply({ label, changes: [...cascade.changes, ...replacesForAll(document, cascade.repoint)] });
@@ -456,6 +469,8 @@ export function addBasePoint(session: DocumentSession, editability: Editability,
   const block = getBlock(document, insert.block.name);
   if (block === undefined || block !== insert.block) return fail(`基準点を付けられませんでした: ブロック「${insert.block.name}」がありません`);
   if (!Number.isFinite(world.x) || !Number.isFinite(world.y)) return fail("基準点を付けられませんでした: 点が正しくありません");
+  // 寸法を変えた参照の上で指示した点は、伸び縮みした形の上の位置なので、定義の座標に戻せない(寸法を作図した長さに戻してから)
+  if (isStretched(insert)) return fail("基準点を付けられませんでした: この参照は寸法を変えてあります(寸法を作図した長さに戻してから、指示してください)");
   const point = definitionPoint(insert, world);
   if (point === null) return fail("基準点を付けられませんでした: 参照の倍率から、定義の座標に戻せません");
   const points = block.basePoints ?? [];

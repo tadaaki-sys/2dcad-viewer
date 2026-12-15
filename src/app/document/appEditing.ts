@@ -9,13 +9,15 @@ import { composeAffine, rotationMatrix, scaleMatrix, translationMatrix } from ".
 import type { EntityId } from "../../core/model";
 import type { CadBlock, CadEntity, CadInsert, CadReference } from "../../types/cad";
 import { attributeDefinitionsOf } from "../../core/block/blockAttributes";
-import { insertParametersProblem } from "../../core/block/parametric";
+import { insertParametersProblem, isStretched } from "../../core/block/parametric";
 import { createStandardConveyor, STANDARD_CONVEYOR_NAME } from "../../core/block/standardConveyor";
 import { entryTopBlock } from "../../core/block/blockLibrary";
 import type { LibraryEntry } from "../../core/block/blockLibrary";
 import { createGripPreview } from "../../core/grip/gripPreview";
 import { groupOf } from "../../core/group/groups";
-import type { AppEditing, BlockSource, GripTarget } from "../commands/types";
+import { BUILTIN_CONVEYOR_PARAMETERS } from "../commands/types";
+import type { AppEditing, BlockSource, GripTarget, PartRulesInfo } from "../commands/types";
+import { parameterUsage } from "./parametric";
 import { resolveEditTargets } from "./editability";
 import { ANY_EDITABILITY, pickEntityAt, pickTargetOf } from "./picking";
 import type { Editability } from "./editability";
@@ -56,6 +58,8 @@ export type AppEditingSources = {
   getClipboard?: () => Clipboard | null;
   /** 読み込んで、まだ置いていない外部参照(Phase 23)。省略すると、無し */
   getPendingReference?: () => CadReference | null;
+  /** ブロック編集中のブロックの、部品のきまり(Phase 27b。BRULE)。ブロック編集中でない・パラメータが無ければ null。省略すると、null */
+  getPartRules?: () => PartRulesInfo | null;
 }
 
 export function createAppEditing(sources: AppEditingSources): AppEditing {
@@ -167,6 +171,21 @@ export function createAppEditing(sources: AppEditingSources): AppEditing {
       const preview = createSelectionPreview([atOrigin]);
       return (position, rotation) => (Number.isFinite(rotation) ? preview([composeAffine(rotationMatrix({ x: 0, y: 0 }, rotation), translationMatrix(position.x, position.y))]) : []);
     },
+    conveyorParameters: () => {
+      const session = sources.getSession();
+      const parameters = (session === null ? undefined : getBlock(session.document, STANDARD_CONVEYOR_NAME))?.parametric?.parameters;
+      const length = parameters?.find((parameter) => parameter.name === "L");
+      const width = parameters?.find((parameter) => parameter.name === "W");
+      return length !== undefined && width !== undefined ? { length, width } : { length: BUILTIN_CONVEYOR_PARAMETERS.length, width: BUILTIN_CONVEYOR_PARAMETERS.width };
+    },
+    parametricInfoOf: (id) => {
+      const session = sources.getSession();
+      const entity = session === null ? undefined : getEntity(session.document, id);
+      if (session === null || entity === undefined || entity.type !== "INSERT" || entity.xref !== undefined) return null;
+      const usage = parameterUsage(session.document, entity.block);
+      return { blockName: entity.block.name, parameters: entity.block.parametric?.parameters ?? [], inserts: usage.inserts, customized: usage.customized, hasCustomValues: isStretched(entity) };
+    },
+    partRulesInEditor: () => sources.getPartRules?.() ?? null,
     libraryNames: () => (sources.getLibrary?.() ?? []).map((entry) => entry.name),
     clipboardInfo: () => {
       const clipboard = sources.getClipboard?.() ?? null;

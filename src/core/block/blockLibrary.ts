@@ -5,14 +5,17 @@
 // (ライブラリをあとで直しても、置いたブロックは変わらない)。
 import type { CadDocument } from "../model";
 import type { CadBlock, CadBlockPoint, CadEntity, CadLayer, CadLineType } from "../../types/cad";
-import { asArray, asColor, asNumber, asObject, asPoint, asString, entityFromJson, entityToJson, JsonFormatError } from "../model/entityJson";
+import { asArray, asColor, asNumber, asObject, asPoint, asString, entityFromJson, entityToJson, JsonFormatError, parametricToJson, readParametric } from "../model/entityJson";
 import { blockLeafCount, MAX_BLOCK_DEPTH, MAX_BLOCK_LEAVES } from "./blockGeometry";
 import { attributeRulesError } from "./blockAttributes";
+import { insertParametersProblem } from "./parametric";
 import { MAX_BASE_POINTS, validateBasePointName, validateBlockCategory, validateBlockName } from "./blockRules";
 
 /** ライブラリファイルの印と、形式の版 */
 export const LIBRARY_FILE_FORMAT = "cad-viewer-block-library";
-export const LIBRARY_FILE_VERSION = 1;
+/** 版 2 = パラメトリックな設定(Phase 27b。定義の parametric)を持てる。版 1 のファイルも読める(書き出しは、いつも版 2) */
+export const LIBRARY_FILE_VERSION = 2;
+const READABLE_VERSIONS: readonly unknown[] = [1, 2];
 /** 1件に入れられる定義の数(最上位と入れ子)の上限 */
 export const MAX_ENTRY_BLOCKS = 1000;
 /** 1つの定義の中身(1段)の図形の数の上限 */
@@ -32,6 +35,8 @@ export type LibraryBlockJson = {
   category?: string;
   basePoint: { x: number; y: number };
   basePoints?: CadBlockPoint[];
+  /** パラメトリックな設定(Phase 27b。entityJson の parametricToJson の形) */
+  parametric?: Record<string, unknown>;
   entities: Record<string, unknown>[];
 };
 
@@ -117,6 +122,7 @@ function blockToJson(block: CadBlock): LibraryBlockJson {
     ...(block.category === undefined ? {} : { category: block.category }),
     basePoint: { x: block.basePoint.x, y: block.basePoint.y },
     ...(block.basePoints === undefined || block.basePoints.length === 0 ? {} : { basePoints: block.basePoints.map((p) => ({ name: p.name, point: { x: p.point.x, y: p.point.y } })) }),
+    ...(block.parametric === undefined ? {} : { parametric: parametricToJson(block.parametric) }),
     entities: block.entities.map(entityToJson),
   };
 }
@@ -174,7 +180,7 @@ function parseEntry(value: unknown, path: string): Parsed {
   const name = asString(raw.name, `${path}.name`, 255);
   const rawBlocks = asArray(raw.blocks, `${path}.blocks`, MAX_ENTRY_BLOCKS);
   // まず、定義の名前・基準点などを読み、名前で引けるようにする(中身の参照は、内側が先とは限らないので、あとで解決する)
-  const heads = new Map<string, { raw: Record<string, unknown>; json: Omit<LibraryBlockJson, "entities">; index: number }>();
+  const heads = new Map<string, { raw: Record<string, unknown>; json: Omit<LibraryBlockJson, "entities" | "parametric">; index: number }>();
   rawBlocks.forEach((item, i) => {
     const at = `${path}.blocks[${i}]`;
     const blockRaw = asObject(item, at);
@@ -229,9 +235,15 @@ function parseEntry(value: unknown, path: string): Parsed {
     visiting.delete(key);
     const attributeError = attributeRulesError(entities);
     if (attributeError !== null) throw new JsonFormatError(`${at}.entities: ${attributeError}`);
-    const block: CadBlock = { ...head.json, entities };
+    // 入れ子の参照の、パラメータの値は、入れ子の定義の範囲の中であること(外から来たデータなので、黙って直さない)
+    entities.forEach((entity, i) => {
+      const problem = entity.type === "INSERT" ? insertParametersProblem(entity) : null;
+      if (problem !== null) throw new JsonFormatError(`${at}.entities[${i}].parameters: ${problem}`);
+    });
+    const parametric = head.raw.parametric === undefined ? undefined : readParametric(head.raw.parametric, `${at}.parametric`, entities);
+    const block: CadBlock = { ...head.json, entities, ...(parametric === undefined ? {} : { parametric }) };
     built.set(key, block);
-    jsons.set(key, { ...head.json, entities: entities.map(entityToJson) });
+    jsons.set(key, { ...head.json, ...(parametric === undefined ? {} : { parametric: parametricToJson(parametric) }), entities: entities.map(entityToJson) });
     return block;
   };
   const top = build(keyOf(name), 0);
@@ -353,7 +365,7 @@ export function parseLibraryFile(text: string): LibraryFileResult {
   try {
     const raw = asObject(json, "ファイル");
     if (raw.format !== LIBRARY_FILE_FORMAT) return { ok: false, error: "ブロックライブラリのファイルではありません(形式の印がありません)" };
-    if (raw.version !== LIBRARY_FILE_VERSION) return { ok: false, error: `このアプリでは読めない版のファイルです(版 ${String(raw.version)}。読めるのは版 ${LIBRARY_FILE_VERSION})` };
+    if (!READABLE_VERSIONS.includes(raw.version)) return { ok: false, error: `このアプリでは読めない版のファイルです(版 ${String(raw.version)}。読めるのは版 1・${LIBRARY_FILE_VERSION})` };
     const items = asArray(raw.blocks, "ファイル.blocks", MAX_LIBRARY_ENTRIES);
     const entries: LibraryEntry[] = [];
     const names = new Set<string>();

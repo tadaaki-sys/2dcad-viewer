@@ -1,11 +1,14 @@
-// パラメトリックなブロック(Phase 27a。要件 42)の E2E テスト。
+// パラメトリックなブロック(Phase 27a・27b。要件 42)の E2E テスト。
 //  - CONVEYOR で標準コンベヤを置く(長さ・幅 → 尾端の中心 → 向き)。定義と参照の追加は Undo の 1 段階
 //  - 置いたコンベヤを選び、プロパティ欄で L・W を変える(拡大縮小ではなく伸び縮み。属性 L・W も変わる)。Undo・Redo
 //  - 範囲の外の値は断られ、欄は元の値に戻る
 //  - DXF の書き出しの画面に、パラメータは保たれない知らせが出る
+//  - (27b)自分のブロックに BPARAMETER でパラメータを付け、BEDIT の中の BRULE で部品のきまりを決め、ライブラリに登録して、別の図面に置いても同じに伸び縮みする
+//  - (27b)BPARAMETER で範囲を変える・削除する(Undo で戻る)
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
-import { calibrate, propertyPanel } from "./helpers";
+import { factoryLayoutDxf } from "../src/regression/fixtures";
+import { calibrate, openDrawing, propertyPanel } from "./helpers";
 import type { Mapping } from "./helpers";
 import type {} from "../src/devHooks";
 
@@ -95,5 +98,164 @@ test.describe("parametric conveyor (Phase 27a)", () => {
     await typeCommand(page, "dxfout");
     await expect(page.getByTestId("dxf-export-warnings")).toContainText("DXF では L・W などのパラメータは保たれません");
     await page.getByTestId("dxf-export-cancel").click();
+  });
+});
+
+/** 見本図面を開いて編集できる状態にし、L 字の2本の線 (20,250)-(120,250)・(20,250)-(20,290) から、ブロック「Conv」(基準点 (20,250))を作る */
+async function openWithBlock(page: Page): Promise<Mapping> {
+  await openDrawing(page, "factory.dxf", factoryLayoutDxf());
+  await ready(page);
+  const mapping = await calibrate(page);
+  await page.evaluate(() => window.__cadDev!.addLine(20, 250, 120, 250));
+  await page.evaluate(() => window.__cadDev!.addLine(20, 250, 20, 290));
+  await click(page, mapping, 70, 250);
+  await page.keyboard.down("Control");
+  await click(page, mapping, 20, 280);
+  await page.keyboard.up("Control");
+  await expect(propertyPanel(page)).toContainText("2 entities selected");
+  await typeCommand(page, "block");
+  await typeCommand(page, "Conv");
+  await typeCommand(page, "");
+  await click(page, mapping, 20, 250);
+  await expect(log(page)).toContainText("ブロック「Conv」を作成しました(2 個の図形)");
+  await click(page, mapping, 900, 330);
+  return mapping;
+}
+
+/** BPARAMETER で、ブロック「Conv」に、X 方向・終端・伸縮線 x=70・作図した長さ 100・範囲 50〜1000 の L を付ける */
+async function addLength(page: Page, mapping: Mapping): Promise<void> {
+  await typeCommand(page, "bparameter");
+  await expect(log(page)).toContainText("ブロックの参照をクリックしてください");
+  await click(page, mapping, 70, 250);
+  await expect(log(page)).toContainText("パラメータの名前を入力してください");
+  await typeCommand(page, "l");
+  await typeCommand(page, "x");
+  await typeCommand(page, "e");
+  await typeCommand(page, "70,270");
+  await typeCommand(page, "100");
+  await typeCommand(page, "50");
+  await typeCommand(page, "1000");
+  await expect(log(page)).toContainText("ブロック「Conv」にパラメータ「L」を追加しました");
+}
+
+test.describe("parametric blocks of your own (Phase 27b)", () => {
+  test("BPARAMETER adds L; the property panel stretches it; BRULE (inside BEDIT) fixes a part; the library keeps the settings for another drawing", async ({ page }) => {
+    const mapping = await openWithBlock(page);
+    await addLength(page, mapping);
+    expect((await history(page)).nextUndoLabel).toBe("ブロック「Conv」にパラメータ「L」を追加");
+    // 追加しても、置いた参照の形は変わらない。選ぶと、プロパティ欄に L が出る
+    let [conv] = await inserts(page);
+    expect(conv).toMatchObject({ block: "Conv", parametric: true });
+    expect(conv.bounds![2]).toBeCloseTo(120, 6);
+    await click(page, mapping, 70, 250);
+    await expect(propertyPanel(page)).toContainText("Parameter L100");
+    await page.getByTestId("property-parameter-L").fill("300");
+    await page.getByTestId("property-parameter-L").press("Enter");
+    await expect(propertyPanel(page)).toContainText("Parameter L300");
+    [conv] = await inserts(page);
+    expect(conv.bounds![2]).toBeCloseTo(320, 6);
+    await click(page, mapping, 900, 330);
+
+    // BEDIT の中で、2本の線の X 方向を「固定」にして、BCLOSE で保存する
+    await typeCommand(page, "bedit");
+    await typeCommand(page, "Conv");
+    await expect(page.getByTestId("block-editor-banner")).toContainText("ブロック編集中: Conv");
+    // 編集用の図面は、全体が見える大きさに変わるので、座標の対応を取り直して、2本の線を選ぶ
+    await page.mouse.move(600, 300);
+    await page.waitForTimeout(300);
+    const editing = await calibrate(page);
+    await click(page, editing, 70, 250);
+    await page.keyboard.down("Control");
+    await click(page, editing, 20, 280);
+    await page.keyboard.up("Control");
+    await expect(propertyPanel(page)).toContainText("2 entities selected");
+    await typeCommand(page, "brule");
+    await expect(log(page)).toContainText("X 方向のきまりを選んでください");
+    await typeCommand(page, "f");
+    await expect(log(page)).toContainText("2 個の部品のきまりを決めました(X=動かさない)");
+    await typeCommand(page, "bclose");
+    await typeCommand(page, "");
+    await expect(log(page)).toContainText("ブロック「Conv」を保存しました");
+    // L = 300 のまま、横の線は伸びない(縦の線は、伸縮線の手前なので、もともと動かない)
+    [conv] = await inserts(page);
+    expect(conv.parameters).toEqual({ L: 300 });
+    expect(conv.bounds![2]).toBeCloseTo(120, 6);
+
+    // ライブラリに登録して、別の図面に置く。設定(パラメータ・きまり)も一緒に来る
+    await typeCommand(page, "blocks");
+    await page.getByTestId("block-register-Conv").click();
+    await expect(page.getByTestId("block-panel-result")).toContainText("ブロック「Conv」をライブラリに登録しました");
+    await expect(page.getByTestId("block-panel-result")).not.toContainText("ライブラリには入りません");
+    await page.getByTestId("block-panel-close").click();
+
+    await openDrawing(page, "factory.dxf", factoryLayoutDxf());
+    // ブロック編集の保存の前の自動バックアップが残っているので、開き直すと、復元の確認が出る(「後で」で閉じる)
+    const later = page.getByRole("button", { name: "後で" });
+    if (await later.isVisible({ timeout: 2000 }).catch(() => false)) await later.click();
+    await ready(page);
+    const fresh = await calibrate(page);
+    await typeCommand(page, "blocklib");
+    await page.getByTestId("library-insert-Conv").click();
+    await expect(log(page)).toContainText("「Conv」の挿入点");
+    await typeCommand(page, "300,250");
+    await typeCommand(page, "");
+    await typeCommand(page, "");
+    await expect(log(page)).toContainText("ライブラリから、ブロック「Conv」を挿入しました");
+    [conv] = await inserts(page);
+    expect(conv).toMatchObject({ block: "Conv", parametric: true });
+    expect(conv.bounds![0]).toBeCloseTo(300, 6);
+    expect(conv.bounds![2]).toBeCloseTo(400, 6);
+    await click(page, fresh, 350, 250);
+    await expect(propertyPanel(page)).toContainText("Parameter L100");
+    await page.getByTestId("property-parameter-L").fill("300");
+    await page.getByTestId("property-parameter-L").press("Enter");
+    await expect(propertyPanel(page)).toContainText("Parameter L300");
+    [conv] = await inserts(page);
+    // 「固定」にした横の線は、置き直した図面でも伸びない
+    expect(conv.bounds![2]).toBeCloseTo(400, 6);
+  });
+
+  test("BPARAMETER changes the range (a value outside is refused) and deletes the parameter (the reference returns to the drawn size); Undo brings it back", async ({ page }) => {
+    const mapping = await openWithBlock(page);
+    await addLength(page, mapping);
+    await click(page, mapping, 70, 250);
+    await page.getByTestId("property-parameter-L").fill("300");
+    await page.getByTestId("property-parameter-L").press("Enter");
+    await expect(propertyPanel(page)).toContainText("Parameter L300");
+    await click(page, mapping, 900, 330);
+
+    // 範囲を 50〜200 にしようとすると、L = 300 の参照があるので断られる。50〜500 にはできる
+    await typeCommand(page, "bparameter");
+    await click(page, mapping, 70, 250);
+    await typeCommand(page, "L");
+    await typeCommand(page, "r");
+    await typeCommand(page, "");
+    await typeCommand(page, "200");
+    await expect(log(page)).toContainText("範囲の外の値を持つ参照が 1 個あります");
+    await typeCommand(page, "bparameter");
+    await click(page, mapping, 70, 250);
+    await typeCommand(page, "L");
+    await typeCommand(page, "r");
+    await typeCommand(page, "");
+    await typeCommand(page, "500");
+    await expect(log(page)).toContainText("パラメータ「L」の範囲を 50〜500 にしました");
+
+    // 削除: 確認(N は何もしない)→ Y で削除。参照は作図した長さの形に戻る
+    await typeCommand(page, "bparameter");
+    await click(page, mapping, 70, 250);
+    await typeCommand(page, "L");
+    await typeCommand(page, "d");
+    await expect(log(page)).toContainText("寸法を変えてある参照 1 個は、作図した長さの形に戻ります");
+    await typeCommand(page, "y");
+    await expect(log(page)).toContainText("ふつうのブロックに戻りました");
+    let [conv] = await inserts(page);
+    expect(conv.parametric).toBe(false);
+    expect(conv.bounds![2]).toBeCloseTo(120, 6);
+    await press(page, "Control+z");
+    await expect(log(page)).toContainText("元に戻しました: ブロック「Conv」のパラメータ「L」を削除");
+    [conv] = await inserts(page);
+    expect(conv.parametric).toBe(true);
+    expect(conv.parameters).toEqual({ L: 300 });
+    expect(conv.bounds![2]).toBeCloseTo(320, 6);
   });
 });

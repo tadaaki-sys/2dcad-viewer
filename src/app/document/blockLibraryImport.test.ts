@@ -12,6 +12,8 @@ import { insertLibraryBlock, prepareEntitiesImport } from "./blockLibraryImport"
 import type { InsertStyle } from "./blocks";
 import { createAppEditing } from "./appEditing";
 import { createEditability } from "./editability";
+import { createStandardConveyor, STANDARD_CONVEYOR_NAME } from "../../core/block/standardConveyor";
+import { setInsertParameters } from "./parametric";
 
 const pt = (x: number, y: number): Point2D => ({ x, y });
 const STYLE: InsertStyle = { layer: "0", color: "#ffffff", byLayer: BYLAYER_ALL };
@@ -252,5 +254,34 @@ describe("attributes from the library (Phase 20d)", () => {
       { MODEL: "BC-1", L: "1000" },
       { MODEL: "M", L: "1000" },
     ]);
+  });
+});
+
+describe("a parametric block from the library (Phase 27b)", () => {
+  const conveyorEntry = (): LibraryEntry => entryFromDocument(createDocument({ layers: [{ name: "0", color: "#ffffff", visible: true }], entities: [], blocks: [createStandardConveyor()] }), STANDARD_CONVEYOR_NAME, "") as LibraryEntry;
+
+  it("places it with the parameters and rules; the size can be changed afterwards (one undo step each)", () => {
+    const session = target();
+    expect(insertLibraryBlock(session, conveyorEntry(), "useDrawing", pt(0, 0), 1, 0, STYLE).ok).toBe(true);
+    const block = getBlock(session.document, STANDARD_CONVEYOR_NAME)!;
+    expect(block.parametric).toEqual(createStandardConveyor().parametric);
+    const insert = inserts(session.document)[0];
+    expect(insert.block).toBe(block);
+    expect(insert.parameters).toBeUndefined();
+    const editability = createEditability(null);
+    // 置いた参照は、新しく描いた図形(n…)なので、編集できる
+    expect(setInsertParameters(session, editability, insert.id, { L: 6000 }).ok).toBe(true);
+    expect(inserts(session.document)[0].parameters).toEqual({ L: 6000 });
+  });
+
+  it("redefining a drawing's block with the library's keeps references and their values inside the new range", () => {
+    const session = target();
+    insertLibraryBlock(session, conveyorEntry(), "useDrawing", pt(0, 0), 1, 0, STYLE);
+    const editability = createEditability(null);
+    setInsertParameters(session, editability, inserts(session.document)[0].id, { L: 6000 });
+    expect(insertLibraryBlock(session, conveyorEntry(), "redefine", pt(0, 5000), 1, 0, STYLE).ok).toBe(true);
+    const [first, second] = inserts(session.document);
+    expect(first.block).toBe(second.block);
+    expect(first.parameters).toEqual({ L: 6000 });
   });
 });

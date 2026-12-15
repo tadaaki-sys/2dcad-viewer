@@ -32,7 +32,37 @@ export const RULE_LABELS: Readonly<Record<CadParametricRule, string>> = {
   fixed: "動かさない",
 };
 
+/** パラメータの名前の確かめ(英大文字で始まる 16 文字までの英数字・_)。問題が無ければ null */
+export function parameterNameProblem(name: string): string | null {
+  return PARAMETER_NAME.test(name) ? null : "パラメータの名前は、英大文字で始まる 16 文字までの英数字・_ にしてください(例: L・W・LEG_PITCH)";
+}
+
 export const isParametricRule = (value: unknown): value is CadParametricRule => typeof value === "string" && (RULES as readonly string[]).includes(value);
+
+/** 部品のきまりを、比べられる形にする("auto"・未指定の軸は、きまり無し。きまりが無い図形は除く) */
+function effectiveRules(rules: Readonly<Record<string, CadParametricPartRule>> | undefined): Array<[string, string, string]> {
+  const list: Array<[string, string, string]> = [];
+  for (const [id, rule] of Object.entries(rules ?? {})) {
+    const x = rule.x === undefined || rule.x === "auto" ? "" : rule.x;
+    const y = rule.y === undefined || rule.y === "auto" ? "" : rule.y;
+    if (x !== "" || y !== "") list.push([id, x, y]);
+  }
+  return list.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+}
+
+/** 2つの部品のきまりが、意味として同じか("auto"・未指定・きまり無しの図形は、同じこと) */
+export function sameRules(a: Readonly<Record<string, CadParametricPartRule>> | undefined, b: Readonly<Record<string, CadParametricPartRule>> | undefined): boolean {
+  const left = effectiveRules(a);
+  const right = effectiveRules(b);
+  return left.length === right.length && left.every((item, i) => item[0] === right[i][0] && item[1] === right[i][1] && item[2] === right[i][2]);
+}
+
+/** 参照が、作図した長さと違う値を持っているか(伸び縮みした形か)。値が作図した長さと同じなら、形は変わらない */
+export function isStretched(insert: Pick<CadInsert, "block" | "parameters">): boolean {
+  const parametric = insert.block.parametric;
+  if (parametric === undefined || insert.parameters === undefined) return false;
+  return parametric.parameters.some((parameter) => insert.parameters![parameter.name] !== undefined && insert.parameters![parameter.name] !== parameter.base);
+}
 
 /** 定義のパラメータを、名前で引く(大文字小文字を区別しない) */
 export function findParameter(parametric: CadBlockParametric, name: string): CadBlockParameter | undefined {

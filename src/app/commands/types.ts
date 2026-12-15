@@ -2,7 +2,9 @@
 import type { CommandDefinition, CommandSession, PreviewShape } from "../../core/commands";
 import type { EntityId } from "../../core/model";
 import type { StretchWindow } from "../../core/geometry/stretch";
-import type { Affine2D, CadBlockPoint, CadDimension, CadEntity, CadLayout, LineDash, PaperOrientation, PaperSize, Point2D } from "../../types/cad";
+import type { Affine2D, CadBlockParameter, CadBlockPoint, CadDimension, CadEntity, CadLayout, CadParametricPartRule, CadParametricRule, LineDash, PaperOrientation, PaperSize, Point2D } from "../../types/cad";
+import { createStandardConveyor } from "../../core/block/standardConveyor";
+import type { NewParameter } from "../document/parametric";
 import type { LibraryConflictMode } from "../../core/block/blockLibrary";
 import type { FoundAnchor } from "../../core/dimension/dimensionRefs";
 import type { TextStyle } from "../../core/text/textStyle";
@@ -101,6 +103,15 @@ export type AppRequest =
   /** attributes = 属性の値(Phase 20d。タグ → 値。無いタグは既定値) */
   /** 標準コンベヤを置く(Phase 27。CONVEYOR)。rotation はラジアン */
   | { type: "placeConveyor"; position: Point2D; rotation: number; length: number; width: number }
+  // ---- パラメトリックなブロックの定義(Phase 27b) ----
+  /** ブロックに、パラメータを追加する(BPARAMETER。id = 置いた参照) */
+  | { type: "addBlockParameter"; id: EntityId; spec: NewParameter }
+  /** パラメータの範囲(最小・最大)を変える(BPARAMETER) */
+  | { type: "setParameterRange"; id: EntityId; name: string; min: number; max: number }
+  /** パラメータを削除する(BPARAMETER) */
+  | { type: "removeBlockParameter"; id: EntityId; name: string }
+  /** ブロック編集中の部品(ids)の、伸び縮みのきまりを決める(BRULE)。x・y を省いた軸は、変えない。"auto" で、例外を解除する */
+  | { type: "setPartRules"; ids: readonly EntityId[]; x?: CadParametricRule; y?: CadParametricRule }
   | { type: "insertBlock"; name: string; position: Point2D; scale: number; rotation: number; library?: { mode: LibraryConflictMode }; attributes?: Readonly<Record<string, string>> }
   /** ブロックの参照を、中身の図形に分解する */
   | { type: "explodeInserts"; ids: readonly EntityId[] }
@@ -167,6 +178,21 @@ export type AppRequest =
   /** 表題欄を動かす(position = null で図枠の右下へ) */
   | { type: "moveTitleBlock"; layout: string; position: Point2D | null }
   | { type: "removeTitleBlock"; layout: string };
+
+/** 参照が指すブロックの、パラメータの概要(BPARAMETER 用) */
+export type ParametricInfo = {
+  blockName: string;
+  parameters: readonly CadBlockParameter[];
+  /** 図面の中の、そのブロックの参照の数 */
+  inserts: number;
+  /** パラメータごとの、作図した長さと違う値を持つ参照の数 */
+  customized: Readonly<Record<string, number>>;
+  /** 指した参照が、寸法を変えてあるか */
+  hasCustomValues: boolean;
+};
+
+/** ブロック編集中の、部品のきまり(BRULE 用)。axes = ブロックのパラメータの方向。rules = 図形の ID → きまり(作業中のもの) */
+export type PartRulesInfo = { axes: readonly ("x" | "y")[]; rules: Readonly<Record<string, CadParametricPartRule>> };
 
 /** グリップを指したクリック(どの図形の、何番のグリップか。point は、そのグリップの位置) */
 export type GripTarget = { id: EntityId; index: number; point: Point2D }
@@ -264,6 +290,12 @@ export type AppEditing = {
   createBlockPreview: (name: string, source?: BlockSource) => (position: Point2D, scale: number, rotation: number) => readonly PreviewShape[];
   /** 標準コンベヤ(Phase 27)を置いた形の仮表示を作る関数を返す(長さ・幅を決めてから、位置・回転[ラジアン]を渡す)。値が範囲の外なら、空を返す関数 */
   createConveyorPreview: (length: number, width: number) => (position: Point2D, rotation: number) => readonly PreviewShape[];
+  /** CONVEYOR の長さ L・幅 W の範囲(図面の「コンベヤ_標準」の定義。無い・L・W が無ければ内蔵の定義。Phase 27b) */
+  conveyorParameters: () => { length: CadBlockParameter; width: CadBlockParameter };
+  /** 参照が指すブロックのパラメータの概要(BPARAMETER。Phase 27b)。ブロックの参照でない・見つからないときは null */
+  parametricInfoOf: (id: EntityId) => ParametricInfo | null;
+  /** ブロック編集中のブロックの、部品のきまり(BRULE。Phase 27b)。ブロック編集中でない・パラメータが無いときは null */
+  partRulesInEditor: () => PartRulesInfo | null;
   /** ブロックライブラリの件の名前(Phase 20b) */
   libraryNames: () => readonly string[];
   /** ブロックの基準点と、名前付きの基準点。ブロックが無ければ null。source を省くと図面のブロック */
@@ -283,6 +315,12 @@ export type AppEditing = {
   /** 図形 id が、置いた外部参照なら、その外部参照の名前(Phase 23b)。そうでなければ null */
   referenceNameOf: (id: EntityId) => string | null;
 };
+
+/** 内蔵の標準コンベヤの、長さ L・幅 W のパラメータ(図面に定義が無いときの範囲) */
+export const BUILTIN_CONVEYOR_PARAMETERS = ((): { length: CadBlockParameter; width: CadBlockParameter } => {
+  const parameters = createStandardConveyor().parametric!.parameters;
+  return { length: parameters.find((parameter) => parameter.name === "L")!, width: parameters.find((parameter) => parameter.name === "W")! };
+})();
 
 /** 編集できない状態(図面が無い・準備中)。初期値と、テストで使う */
 export const NO_EDITING: AppEditing = {
@@ -305,6 +343,9 @@ export const NO_EDITING: AppEditing = {
   blockNameOf: () => null,
   createBlockPreview: () => () => [],
   createConveyorPreview: () => () => [],
+  conveyorParameters: () => ({ length: BUILTIN_CONVEYOR_PARAMETERS.length, width: BUILTIN_CONVEYOR_PARAMETERS.width }),
+  parametricInfoOf: () => null,
+  partRulesInEditor: () => null,
   libraryNames: () => [],
   blockAnchors: () => null,
   blockAttributes: () => [],

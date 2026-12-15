@@ -20,6 +20,7 @@ import {
 } from "./blockLibrary";
 import type { LibraryEntry } from "./blockLibrary";
 import { flattenInsert, MAX_BLOCK_LEAVES } from "./blockGeometry";
+import { createStandardConveyor } from "./standardConveyor";
 
 const pt = (x: number, y: number): Point2D => ({ x, y });
 const LAYERS: CadLayer[] = [
@@ -106,7 +107,7 @@ describe("library file", () => {
   it("refuses something that is not a library file: not JSON, no format mark, another version", () => {
     expect(parseLibraryFile("{oops").ok).toBe(false);
     expect(parseLibraryFile(JSON.stringify({ blocks: [] }))).toMatchObject({ ok: false, error: expect.stringContaining("形式の印") });
-    expect(parseLibraryFile(JSON.stringify({ format: LIBRARY_FILE_FORMAT, version: 2, blocks: [] }))).toMatchObject({ ok: false, error: expect.stringContaining("版 2") });
+    expect(parseLibraryFile(JSON.stringify({ format: LIBRARY_FILE_FORMAT, version: 3, blocks: [] }))).toMatchObject({ ok: false, error: expect.stringContaining("版 3") });
   });
 
   const withBlocks = (mutate: (raw: ReturnType<typeof entry>) => unknown): string => JSON.stringify({ format: LIBRARY_FILE_FORMAT, version: 1, blocks: [mutate(JSON.parse(JSON.stringify(entry())))] });
@@ -292,3 +293,52 @@ describe("attributes in the library (Phase 20d)", () => {
     expect(errorOf(fileOf(entry, (raw) => (tagged(raw).entities[0].isMText = true)))).toContain("1行");
   });
 });
+
+describe("parametric blocks in the library (file version 2)", () => {
+  const conveyor = createStandardConveyor();
+  const line: CadBlock = {
+    name: "Line",
+    basePoint: pt(0, 0),
+    entities: [{ id: "c1", type: "INSERT", layer: "0", color: "#ffffff", block: conveyor, position: pt(0, 0), rotation: 0, scale: 1, parameters: { L: 5000 } } as CadEntity],
+  };
+  const document = () => createDocument({ layers: [{ name: "0", color: "#ffffff", visible: true }], entities: [], blocks: [conveyor, line] });
+  const entryOf = (name: string) => entryFromDocument(document(), name, "") as LibraryEntry;
+
+  it("keeps the parameters and part rules through the entry, the file and a nested reference's values", () => {
+    const entry = entryOf(conveyor.name);
+    expect(topJson(entry).parametric).toMatchObject({ parameters: [{ name: "L" }, { name: "W" }] });
+    const text = serializeLibraryFile([entry, entryOf("Line")], "");
+    expect(JSON.parse(text).version).toBe(2);
+    const read = parseLibraryFile(text);
+    expect(read.ok).toBe(true);
+    if (!read.ok) return;
+    expect(read.entries[0]).toEqual(entry);
+    expect(entryTopBlock(read.entries[0]).parametric).toEqual(conveyor.parametric);
+    const inner = entryTopBlock(read.entries[1]).entities[0];
+    expect(inner.type === "INSERT" && inner.parameters).toEqual({ L: 5000 });
+    expect(inner.type === "INSERT" && inner.block.parametric).toEqual(conveyor.parametric);
+  });
+
+  it("still reads a version 1 file (no parametric settings)", () => {
+    const text = serializeLibraryFile([entryFromDocument(sampleDocument(), "Conveyor", "") as LibraryEntry], "");
+    const v1 = JSON.stringify({ ...JSON.parse(text), version: 1 });
+    expect(parseLibraryFile(v1).ok).toBe(true);
+  });
+
+  it("refuses broken settings: a rule for a missing part, a bad axis, a value outside the nested range", () => {
+    const text = (change: (raw: any) => void): string => {
+      const raw = JSON.parse(serializeLibraryFile([entryOf("Line")], ""));
+      change(raw.blocks[0]);
+      return JSON.stringify(raw);
+    };
+    const conveyorBlock = (raw: any) => raw.blocks.find((block: any) => block.name === conveyor.name);
+    expect(parseLibraryFile(text((entry) => (conveyorBlock(entry).parametric.rules = { nope: { x: "fixed" } }))).ok).toBe(false);
+    expect(parseLibraryFile(text((entry) => (conveyorBlock(entry).parametric.parameters[0].axis = "z"))).ok).toBe(false);
+    expect(parseLibraryFile(text((entry) => (entry.blocks.find((block: any) => block.name === "Line").entities[0].parameters = { L: 5 }))).ok).toBe(false);
+    expect(parseLibraryFile(text(() => undefined)).ok).toBe(true);
+  });
+});
+
+function topJson(entry: LibraryEntry) {
+  return entry.blocks[entry.blocks.length - 1];
+}

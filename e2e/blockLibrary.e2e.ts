@@ -140,7 +140,7 @@ test.describe("block library and named base points", () => {
     const download = await downloading;
     expect(download.suggestedFilename()).toBe("block-library.json");
     const text = await readFile((await download.path())!, "utf8");
-    expect(JSON.parse(text)).toMatchObject({ format: "cad-viewer-block-library", version: 1, blocks: [{ name: "Conv" }] });
+    expect(JSON.parse(text)).toMatchObject({ format: "cad-viewer-block-library", version: 2, blocks: [{ name: "Conv" }] });
 
     // 同じ名前があるので、どうするか聞かれる → 中止
     await page.getByTestId("library-import-file").setInputFiles({ name: "block-library.json", mimeType: "application/json", buffer: Buffer.from(text, "utf8") });
