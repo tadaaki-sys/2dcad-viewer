@@ -6,6 +6,13 @@ import { PropertyPanel } from "./components/PropertyPanel";
 import { MeasurementPanel } from "./components/MeasurementPanel";
 import { StatusBar } from "./components/StatusBar";
 import { StartScreen } from "./components/StartScreen";
+import { TemplatePanel } from "./components/TemplatePanel";
+import type { TemplateResult } from "./components/TemplatePanel";
+import { useTemplates } from "./hooks/useTemplates";
+import { builtinTemplateContent } from "./app/document/builtinTemplates";
+import { buildTemplateFile, readTemplateFile } from "./io/project/templateFile";
+import { BUILTIN_TEMPLATES, templateFileName, templateNameFromFile, templateSizeProblem } from "./core/template/templateRules";
+import type { BuiltinTemplateId } from "./core/template/templateRules";
 import { CommandLine } from "./components/CommandLine";
 import { ResizablePanel } from "./components/ResizablePanel";
 import { LoadingOverlay } from "./components/LoadingOverlay";
@@ -363,6 +370,9 @@ export default function App() {
   const { recentFiles, addRecentFile } = useRecentFiles();
   // ブロックライブラリ(Phase 20b)。図面とは別に、このブラウザに保存する。コマンド(INSERT・LIBINSERT)は、関数で最新の一覧を読む
   const blockLibrary = useBlockLibrary();
+  // テンプレート(Phase 28c)。ユーザーテンプレートは、このブラウザに保存する(図面とは別のデータ)
+  const templates = useTemplates();
+  const [showTemplates, setShowTemplates] = useState(false);
   const libraryEntriesRef = useRef<readonly LibraryEntry[]>([]);
   // クリップボード(Phase 20c)。このタブの中だけ。図面を開き直しても残る(別の図面に貼り付けられる)
   const clipboardRef = useRef<Clipboard | null>(null);
@@ -1069,6 +1079,155 @@ export default function App() {
     attachSession(document, null, NEW_DRAWING_NAME);
     setCommandLog((prev) => [...prev, "白紙の図面を作りました"].slice(-COMMAND_LOG_LIMIT));
   }, [terminateWorker, backup, backupSnapshot, beginDrawing, attachSession]);
+
+  /**
+   * テンプレートから、新しい図面を作る(Phase 28c)。図面とスタイル(文字・寸法)が、テンプレートのものになる(プロジェクトを開くときと同じ)。
+   * 保存先は無い(名前を付けて保存する)。いまの図面に未保存の変更があれば、確認する。確認でやめたら false
+   */
+  const createDrawingFromTemplate = useCallback(
+    (content: ProjectContent, templateName: string): boolean => {
+      if (blockEditRef.current !== null) {
+        setCommandLog((prev) => [...prev, IN_BLOCK_EDITOR_MESSAGE].slice(-COMMAND_LOG_LIMIT));
+        return false;
+      }
+      if (loadingProgress !== null) {
+        setCommandLog((prev) => [...prev, "図面を読み込み中です。完了してからお試しください"].slice(-COMMAND_LOG_LIMIT));
+        return false;
+      }
+      if (!confirmDiscardChanges("new")) return false;
+      terminateWorker();
+      setErrorMessage(null);
+      if (backupSnapshot()?.isDirty) void backup.backup("beforeOpen");
+      sourceFileHandleRef.current = null;
+      const document = content.document;
+      beginDrawing(renderModelFromDocument(document), { fileName: NEW_DRAWING_NAME, fileSizeBytes: 0 }, 0);
+      setTextStyles(content.styles.text);
+      setDimensionStyles(content.styles.dimension);
+      attachSession(document, null, NEW_DRAWING_NAME);
+      setCommandLog((prev) => [...prev, `テンプレート「${templateName}」から新しい図面を作りました(スタイルは、テンプレートのものになりました)`].slice(-COMMAND_LOG_LIMIT));
+      setShowTemplates(false);
+      return true;
+    },
+    [terminateWorker, backup, backupSnapshot, beginDrawing, attachSession, confirmDiscardChanges, loadingProgress],
+  );
+
+  const handleCreateBuiltinTemplate = useCallback(
+    (id: BuiltinTemplateId) => {
+      const info = BUILTIN_TEMPLATES.find((template) => template.id === id);
+      if (info === undefined) return;
+      let content: ProjectContent;
+      try {
+        content = builtinTemplateContent(id);
+      } catch (error) {
+        setCommandLog((prev) => [...prev, `テンプレート「${info.name}」を作れませんでした: ${error instanceof Error ? error.message : String(error)}`].slice(-COMMAND_LOG_LIMIT));
+        return;
+      }
+      createDrawingFromTemplate(content, info.name);
+    },
+    [createDrawingFromTemplate],
+  );
+
+  const handleCreateUserTemplate = useCallback(
+    (name: string) => {
+      const record = templates.find(name);
+      if (record === undefined) {
+        setCommandLog((prev) => [...prev, `テンプレート「${name}」はありません`].slice(-COMMAND_LOG_LIMIT));
+        return;
+      }
+      try {
+        createDrawingFromTemplate(readTemplateFile(record.bytes).content, record.name);
+      } catch (error) {
+        setCommandLog((prev) => [...prev, `テンプレート「${record.name}」を開けませんでした: ${error instanceof Error ? error.message : String(error)}`].slice(-COMMAND_LOG_LIMIT));
+      }
+    },
+    [createDrawingFromTemplate, templates],
+  );
+
+  /** ファイル(.cadtmpl。プロジェクトファイルでも可)から作る。図形などが入っていても、テンプレートの中身(図形なし)になる */
+  const handleCreateTemplateFromFile = useCallback(
+    (file: File) => {
+      void (async () => {
+        try {
+          // 大きすぎるファイルは、メモリに読み込む前に断る
+          const tooLarge = templateSizeProblem(file.size);
+          if (tooLarge !== null) throw new Error(tooLarge);
+          const read = readTemplateFile(new Uint8Array(await file.arrayBuffer()));
+          if (createDrawingFromTemplate(read.content, templateNameFromFile(file.name)) && read.droppedEntities > 0) {
+            setCommandLog((prev) => [...prev, `ファイルの図形 ${read.droppedEntities.toLocaleString()} 個は、入れていません(テンプレートは、図形を持ちません)`].slice(-COMMAND_LOG_LIMIT));
+          }
+        } catch (error) {
+          setCommandLog((prev) => [...prev, `テンプレートのファイルを開けませんでした: ${error instanceof Error ? error.message : String(error)}`].slice(-COMMAND_LOG_LIMIT));
+        }
+      })();
+    },
+    [createDrawingFromTemplate],
+  );
+
+  const handleImportTemplate = useCallback(
+    async (file: File): Promise<TemplateResult> => {
+      let read: ReturnType<typeof readTemplateFile>;
+      try {
+        const tooLarge = templateSizeProblem(file.size);
+        if (tooLarge !== null) throw new Error(tooLarge);
+        read = readTemplateFile(new Uint8Array(await file.arrayBuffer()));
+      } catch (error) {
+        return { ok: false, message: `ファイルを読めませんでした: ${error instanceof Error ? error.message : String(error)}` };
+      }
+      const name = templateNameFromFile(file.name);
+      const exists = templates.find(name) !== undefined;
+      if (exists && !window.confirm(`テンプレート「${name}」は、すでにあります。上書きしますか?`)) return { ok: false, message: "取り込みをやめました" };
+      let bytes: Uint8Array;
+      try {
+        bytes = buildTemplateFile(read.content);
+      } catch (error) {
+        return { ok: false, message: `テンプレートにできませんでした: ${error instanceof Error ? error.message : String(error)}` };
+      }
+      const outcome = await templates.register(name, bytes, exists);
+      return read.droppedEntities > 0 && outcome.ok ? { ok: true, message: `${outcome.message}(ファイルの図形 ${read.droppedEntities.toLocaleString()} 個は、入れていません)` } : outcome;
+    },
+    [templates],
+  );
+
+  const handleExportTemplate = useCallback(
+    async (name: string): Promise<TemplateResult> => {
+      const record = templates.find(name);
+      if (record === undefined) return { ok: false, message: `テンプレート「${name}」はありません` };
+      downloadBytes(templateFileName(record.name), record.bytes, "application/zip");
+      return { ok: true, message: `テンプレート「${record.name}」をファイルに書き出しました(${templateFileName(record.name)})` };
+    },
+    [templates],
+  );
+
+  /** いまの図面を、ユーザーテンプレートに登録する(TEMPLATESAVE)。同じ名前があれば、確認して上書き */
+  const saveCurrentAsTemplate = useCallback(
+    async (name: string) => {
+      const log = (line: string) => setCommandLog((prev) => [...prev, line].slice(-COMMAND_LOG_LIMIT));
+      if (blockEditRef.current !== null) {
+        log("ブロック編集中はテンプレートに登録できません。BCLOSE で編集を終えてからお試しください");
+        return;
+      }
+      const snapshot = backupSnapshot();
+      if (snapshot === null) {
+        log(DOCUMENT_NOT_READY_MESSAGE);
+        return;
+      }
+      const existing = templates.find(name);
+      if (existing !== undefined && !window.confirm(`テンプレート「${existing.name}」は、すでにあります。上書きしますか?`)) {
+        log("登録をやめました");
+        return;
+      }
+      let bytes: Uint8Array;
+      try {
+        bytes = buildTemplateFile(snapshot.content);
+      } catch (error) {
+        log(`テンプレートにできませんでした: ${error instanceof Error ? error.message : String(error)}`);
+        return;
+      }
+      const outcome = await templates.register(name, bytes, existing !== undefined);
+      log(outcome.ok ? `${outcome.message}(図形・案件情報は入れていません)` : outcome.message);
+    },
+    [backupSnapshot, templates],
+  );
 
   /**
    * プロジェクトファイルに保存する(QSAVE・SAVEAS。Phase 21。要件 #73〜#75)。
@@ -2171,6 +2330,12 @@ export default function App() {
         case "toggleMachineGuides":
           setMachineGuides((previous) => !previous);
           break;
+        case "openTemplates":
+          setShowTemplates(true);
+          break;
+        case "saveTemplate":
+          void saveCurrentAsTemplate(request.name);
+          break;
         case "addBlockParameter":
           applyEdit((session, editability) => addBlockParameter(session, editability, request.id, request.spec));
           break;
@@ -2442,6 +2607,7 @@ export default function App() {
     },
     [
       applyMachineVisibility,
+      saveCurrentAsTemplate,
       handleOpenFileRequest,
       handleCloseDocument,
       createNewDrawing,
@@ -3196,6 +3362,23 @@ export default function App() {
     return () => terminateWorker();
   }, [terminateWorker]);
 
+  // テンプレートのパネル(Phase 28c)。スタート画面と、図面を開いているときの両方で出す
+  const templatePanel = showTemplates ? (
+    <TemplatePanel
+      userTemplates={templates.records.map((record) => ({ name: record.name, savedAt: record.savedAt }))}
+      storageAvailable={templates.status !== "memory"}
+      loading={templates.status === "loading"}
+      onCreateBuiltin={handleCreateBuiltinTemplate}
+      onCreateUser={handleCreateUserTemplate}
+      onCreateFromFile={handleCreateTemplateFromFile}
+      onRename={(from, to) => templates.rename(from, to)}
+      onDelete={(name) => templates.remove(name)}
+      onExport={handleExportTemplate}
+      onImport={handleImportTemplate}
+      onClose={() => setShowTemplates(false)}
+    />
+  ) : null;
+
   if (!isDocumentOpen) {
     return (
       <>
@@ -3205,7 +3388,9 @@ export default function App() {
           onFileSelected={(file) => void handleFileSelected(file)}
           onBrowse={canWriteFiles() ? handleOpenFileRequest : undefined}
           onNew={createNewDrawing}
+          onTemplates={() => setShowTemplates(true)}
         />
+        {templatePanel}
         {recoveryDialog}
         {dxfExportDialog}
         {loadingProgress && loadStartedAt !== null && (
@@ -3228,6 +3413,7 @@ export default function App() {
         style={{ display: "none" }}
         onChange={handleOpenFileInputChange}
       />
+      {templatePanel}
       {recoveryDialog}
       {dxfExportDialog}
       {pdfExportDialog}

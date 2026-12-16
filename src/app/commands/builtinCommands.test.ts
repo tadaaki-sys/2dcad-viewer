@@ -24,7 +24,7 @@ describe("built-in commands", () => {
       "MACHINE",
       "BPARAMETER",
       "BRULE",
-      "MSHOW", "MALIGN", "MACHINES", "MGUIDE",
+      "MSHOW", "MALIGN", "MACHINES", "MGUIDE", "TEMPLATE", "TEMPLATES", "TEMPLATESAVE",
       "COPYCLIP", "COPYBASE", "CUTCLIP", "PASTECLIP", "PASTEORIG", "PASTEBLOCK",
       "ATTDEF",
       "ATTEDIT",

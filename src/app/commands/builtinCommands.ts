@@ -3,6 +3,7 @@
 import { CommandRegistry, CommandSession } from "../../core/commands";
 import { BLOCK_COMMANDS } from "./blockCommands";
 import { MACHINE_COMMANDS } from "./machineCommands";
+import { TEMPLATE_COMMANDS } from "./templateCommands";
 import { PARAMETRIC_COMMANDS } from "./parametricCommands";
 import { REFERENCE_COMMANDS } from "./referenceCommands";
 import { LAYOUT_COMMANDS, LAYOUT_TAB_COMMANDS, layoutTabRefusal } from "./layoutCommands";
@@ -86,6 +87,7 @@ export const BUILTIN_COMMANDS: readonly AppCommandDefinition[] = [
   ...BLOCK_COMMANDS,
   ...PARAMETRIC_COMMANDS,
   ...MACHINE_COMMANDS,
+  ...TEMPLATE_COMMANDS,
   ...CLIPBOARD_COMMANDS,
   ...ATTRIBUTE_COMMANDS,
   ...REFERENCE_COMMANDS,

@@ -115,6 +115,10 @@ export type AppRequest =
   | { type: "openMachines" }
   /** 投影基準線(表示専用の補助線)の、オン・オフ(Phase 28b。MGUIDE) */
   | { type: "toggleMachineGuides" }
+  /** テンプレートのパネルを開く(Phase 28c。TEMPLATE・TEMPLATES) */
+  | { type: "openTemplates" }
+  /** いまの図面を、ユーザーテンプレートに登録する(Phase 28c。TEMPLATESAVE)。図形・案件情報は入れない */
+  | { type: "saveTemplate"; name: string }
   // ---- パラメトリックなブロックの定義(Phase 27b) ----
   /** ブロックに、パラメータを追加する(BPARAMETER。id = 置いた参照) */
   | { type: "addBlockParameter"; id: EntityId; spec: NewParameter }

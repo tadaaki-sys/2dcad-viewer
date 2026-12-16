@@ -14,9 +14,11 @@ type StartScreenProps = {
   onBrowse?: () => void;
   /** 白紙の図面を作る(NEW。Phase 21) */
   onNew: () => void;
+  /** テンプレートから新しい図面を作る(Phase 28c)。省略するとボタンを出さない */
+  onTemplates?: () => void;
 };
 
-export function StartScreen({ recentFiles, errorMessage, onFileSelected, onBrowse, onNew }: StartScreenProps) {
+export function StartScreen({ recentFiles, errorMessage, onFileSelected, onBrowse, onNew, onTemplates }: StartScreenProps) {
   const [isDragActive, setIsDragActive] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -67,6 +69,11 @@ export function StartScreen({ recentFiles, errorMessage, onFileSelected, onBrows
         <button type="button" className="start-screen__button start-screen__button--new" onClick={onNew} data-testid="start-new">
           新規図面
         </button>
+        {onTemplates !== undefined && (
+          <button type="button" className="start-screen__button start-screen__button--new" onClick={onTemplates} data-testid="start-templates">
+            テンプレートから作る
+          </button>
+        )}
         <input
           ref={fileInputRef}
           type="file"
