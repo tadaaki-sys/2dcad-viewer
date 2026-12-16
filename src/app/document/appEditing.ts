@@ -26,6 +26,7 @@ import type { DocumentSession } from "./documentSession";
 import { prepareLibraryImport } from "./blockLibraryImport";
 import { insertAttributesOf } from "./attributeEditing";
 import { resolvedClipboard } from "./clipboard";
+import { machineInfos } from "./machineViews";
 
 /** 内蔵の標準コンベヤ(仮表示用。1度だけ作る) */
 let builtinConveyorBlock: CadBlock | null = null;
@@ -185,6 +186,10 @@ export function createAppEditing(sources: AppEditingSources): AppEditing {
       const length = parameters?.find((parameter) => parameter.name === "L");
       const width = parameters?.find((parameter) => parameter.name === "W");
       return length !== undefined && width !== undefined ? { length, width } : { length: BUILTIN_CONVEYOR_PARAMETERS.length, width: BUILTIN_CONVEYOR_PARAMETERS.width };
+    },
+    machines: () => {
+      const session = sources.getSession();
+      return session === null ? [] : machineInfos(session.document);
     },
     parametricInfoOf: (id) => {
       const session = sources.getSession();

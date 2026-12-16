@@ -2,7 +2,7 @@ import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState }
 import type { CadLayer, CadModel, Measurement, Point2D } from "../types/cad";
 import { Camera } from "../core/view/Camera";
 import { CanvasRenderer } from "./renderer/CanvasRenderer";
-import type { DragSelectionBox, Renderer } from "./renderer/Renderer";
+import type { DragSelectionBox, OverlayLine, Renderer } from "./renderer/Renderer";
 import { findEntitiesInBox, findEntitiesNearPoint } from "../core/selection/Selection";
 import { isLockedXref } from "../core/block/blockGeometry";
 import type { SnapCandidate } from "../core/snap/SnapEngine";
@@ -90,6 +90,8 @@ type CadCanvasProps = {
   getPreview?: (worldPoint: Point2D) => readonly PreviewShape[];
   /** コマンドの状態が変わるたびに増える番号。変わったら、いまのカーソル位置でゴム紐を作り直す */
   previewRevision?: number;
+  /** 表示専用の補助線(機械の投影基準線。Phase 28b)。図面のデータではない */
+  overlayLines?: readonly OverlayLine[];
   /** Snap の設定(OSNAP・種類ごとのオン・オフ・グリッド) */
   snapSettings: SnapSettings;
   /** 垂線・接線・ORTHO・極トラッキングの基準の点(作図中の直前の点など)。無ければ null */
@@ -145,6 +147,7 @@ export const CadCanvas = forwardRef<CadCanvasHandle, CadCanvasProps>(function Ca
     onPointPick,
     getPreview,
     previewRevision,
+    overlayLines,
     snapSettings,
     snapFromPoint = null,
     trackingSettings,
@@ -233,6 +236,7 @@ export const CadCanvas = forwardRef<CadCanvasHandle, CadCanvasProps>(function Ca
     grips,
     hotGrip,
     onGripClick,
+    overlayLines,
   });
   stateRef.current = {
     snapEnabledTypes,
@@ -260,6 +264,7 @@ export const CadCanvas = forwardRef<CadCanvasHandle, CadCanvasProps>(function Ca
     grips,
     hotGrip,
     onGripClick,
+    overlayLines,
   };
 
   function draw() {
@@ -301,6 +306,7 @@ export const CadCanvas = forwardRef<CadCanvasHandle, CadCanvasProps>(function Ca
       acquiredPoints: acquirer.points,
       trackingLabel: trackingLabelRef.current,
       previewShapes: previewRef.current,
+      overlayLines: stateRef.current.overlayLines,
       spatialIndex: currentSpatialIndex,
       grips: stateRef.current.grips,
       hoverGripKey: hoverGripKeyRef.current,
@@ -464,6 +470,12 @@ export const CadCanvas = forwardRef<CadCanvasHandle, CadCanvasProps>(function Ca
     draw();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedEntityIds]);
+
+  // 表示専用の補助線(機械の投影基準線)が変わったら、描き直す
+  useEffect(() => {
+    draw();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [overlayLines]);
 
   useEffect(() => {
     const container = containerRef.current;

@@ -2,7 +2,7 @@ import { distance, normalizeArcSpan, pointOnArc, pointOnEllipse } from "../geome
 import { getEntitySegments } from "../geometry/entityGeometry";
 import type { CadEntity, Point2D } from "../../types/cad";
 import type { SpatialIndex } from "../spatial/SpatialIndex";
-import { insertNamedPoints, isHiddenXref } from "../block/blockGeometry";
+import { insertNamedPoints, isHiddenInsert } from "../block/blockGeometry";
 import { flattenVisibleEntitiesNear } from "./insertLeaves";
 import { collectCenterCandidates, collectQuadrantCandidates } from "./centerQuadrantCandidates";
 import { collectExtensionCandidates } from "./extensionCandidates";
@@ -141,7 +141,7 @@ export type SnapOptions = {
 function collectInsertionCandidates({ insertEntities, visibleLayerNames, worldPoint, toleranceWorld }: GeneratorContext): SnapCandidate[] {
   const results: SnapCandidate[] = [];
   for (const entity of insertEntities) {
-    if (entity.type !== "INSERT" || !visibleLayerNames.has(entity.layer) || isHiddenXref(entity)) continue;
+    if (entity.type !== "INSERT" || !visibleLayerNames.has(entity.layer) || isHiddenInsert(entity)) continue;
     if (distance(entity.position, worldPoint) <= toleranceWorld) results.push({ point: entity.position, type: "insertion" });
     for (const { name, point } of insertNamedPoints(entity)) {
       if (distance(point, worldPoint) <= toleranceWorld) results.push({ point, type: "insertion", label: name });

@@ -7,7 +7,7 @@ import { normalizeArcSpan, pointOnEllipse } from "../../core/geometry/geometry";
 import { lineWeightToScreenWidthPx } from "../../core/style/lineWeight";
 import type { Camera } from "../../core/view/Camera";
 import type { PreviewShape } from "../../core/commands";
-import type { DragSelectionBox, Renderer, RenderParams } from "./Renderer";
+import type { DragSelectionBox, OverlayLine, Renderer, RenderParams } from "./Renderer";
 import { drawGrid, drawSnapMarker } from "./snapMarker";
 import { drawGrips } from "./gripRender";
 import { drawTracking } from "./trackingRender";
@@ -393,6 +393,23 @@ function drawPreviewRound(
   ctx.stroke();
 }
 
+/** 表示専用の補助線(機械の投影基準線。Phase 28b): 細い破線。図面のデータではなく、印刷にも出ない */
+function drawOverlayLines(ctx: CanvasRenderingContext2D, camera: Camera, lines: readonly OverlayLine[]): void {
+  ctx.save();
+  ctx.strokeStyle = "#5fb3ff";
+  ctx.lineWidth = 1;
+  ctx.setLineDash([10, 5]);
+  ctx.beginPath();
+  for (const line of lines) {
+    const a = camera.worldToScreen(line.a);
+    const b = camera.worldToScreen(line.b);
+    ctx.moveTo(a.x, a.y);
+    ctx.lineTo(b.x, b.y);
+  }
+  ctx.stroke();
+  ctx.restore();
+}
+
 function drawPreviewShapes(ctx: CanvasRenderingContext2D, camera: Camera, shapes: readonly PreviewShape[]): void {
   ctx.save();
   ctx.strokeStyle = PREVIEW_COLOR;
@@ -508,6 +525,7 @@ export class CanvasRenderer implements Renderer {
     acquiredPoints,
     trackingLabel,
     previewShapes,
+    overlayLines,
     spatialIndex,
     grips,
     hoverGripKey,
@@ -700,6 +718,8 @@ export class CanvasRenderer implements Renderer {
 
     // トラッキングの補助線(ゴム紐より下)
     drawTracking(ctx, camera, viewportWidth, viewportHeight, trackingGuides ?? [], acquiredPoints ?? [], trackingLabel ?? null);
+
+    if (overlayLines !== undefined && overlayLines.length > 0) drawOverlayLines(ctx, camera, overlayLines);
 
     if (previewShapes && previewShapes.length > 0) {
       drawPreviewShapes(ctx, camera, previewShapes);

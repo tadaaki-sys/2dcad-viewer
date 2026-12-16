@@ -7,6 +7,9 @@ import type { TrackingGuide } from "../../core/tracking/trackingGeometry";
 import type { TrackingLabel } from "./trackingRender";
 import type { GripMark } from "./gripRender";
 
+/** 表示専用の補助線の 1 本(図面の座標) */
+export type OverlayLine = { a: Point2D; b: Point2D };
+
 export type DragSelectionBox = {
   screenMin: Point2D;
   screenMax: Point2D;
@@ -43,6 +46,8 @@ export type RenderParams = {
   grips?: readonly GripMark[];
   hoverGripKey?: string | null;
   hotGrip?: GripMark | null;
+  /** 表示専用の補助線(機械の投影基準線。Phase 28b)。図面のデータではない。無ければ省略 */
+  overlayLines?: readonly OverlayLine[];
   /** ロックされたレイヤー(Phase 19)。その図形は、薄く(背景へ半分寄せた色で)描く。無ければ省略 */
   lockedLayerNames?: ReadonlySet<string>;
 };

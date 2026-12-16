@@ -107,6 +107,14 @@ export type AppRequest =
   | { type: "placeConveyor"; position: Point2D; rotation: number; length: number; width: number }
   /** コンベヤの機械(平面・正面・側面の 3 つの図)を置く(Phase 28。MACHINE)。position は、正面図の基点(尾端の床の位置) */
   | { type: "placeMachine"; position: Point2D; length: number; width: number; gap: number }
+  /** 機械の図を、表示・非表示にする(Phase 28b。MVIEW)。visibility = 図の種類 → 表示するか */
+  | { type: "setMachineViews"; name: string; visibility: Readonly<Partial<Record<"top" | "front" | "side", boolean>>> }
+  /** 機械の図を整列する(Phase 28b。MALIGN)。rule = 規則の位置へ、projection = 投影基準線だけそろえる */
+  | { type: "alignMachine"; name: string; mode: "rule" | "projection" }
+  /** 機械の一覧のパネルを開く(Phase 28b。MACHINES) */
+  | { type: "openMachines" }
+  /** 投影基準線(表示専用の補助線)の、オン・オフ(Phase 28b。MGUIDE) */
+  | { type: "toggleMachineGuides" }
   // ---- パラメトリックなブロックの定義(Phase 27b) ----
   /** ブロックに、パラメータを追加する(BPARAMETER。id = 置いた参照) */
   | { type: "addBlockParameter"; id: EntityId; spec: NewParameter }
@@ -182,6 +190,16 @@ export type AppRequest =
   /** 表題欄を動かす(position = null で図枠の右下へ) */
   | { type: "moveTitleBlock"; layout: string; position: Point2D | null }
   | { type: "removeTitleBlock"; layout: string };
+
+/** 機械(Phase 28)の概要(MVIEW・MALIGN・機械のパネル用)。views = 図の種類 → 表示しているか(図が無い種類は、書かない) */
+export type MachineInfo = {
+  name: string;
+  /** L・W(どの図にも値が無いとき null) */
+  length: number | null;
+  width: number | null;
+  gap: number;
+  views: Readonly<Partial<Record<"top" | "front" | "side", { id: string; shown: boolean }>>>;
+};
 
 /** 参照が指すブロックの、パラメータの概要(BPARAMETER 用) */
 export type ParametricInfo = {
@@ -298,6 +316,8 @@ export type AppEditing = {
   createConveyorPreview: (length: number, width: number) => (position: Point2D, rotation: number) => readonly PreviewShape[];
   /** CONVEYOR の長さ L・幅 W の範囲(図面の「コンベヤ_標準」の定義。無い・L・W が無ければ内蔵の定義。Phase 27b) */
   conveyorParameters: () => { length: CadBlockParameter; width: CadBlockParameter };
+  /** 図面の機械の一覧(Phase 28) */
+  machines: () => readonly MachineInfo[];
   /** 参照が指すブロックのパラメータの概要(BPARAMETER。Phase 27b)。ブロックの参照でない・見つからないときは null */
   parametricInfoOf: (id: EntityId) => ParametricInfo | null;
   /** ブロック編集中のブロックの、部品のきまり(BRULE。Phase 27b)。ブロック編集中でない・パラメータが無いときは null */
@@ -351,6 +371,7 @@ export const NO_EDITING: AppEditing = {
   createBlockPreview: () => () => [],
   createConveyorPreview: () => () => [],
   conveyorParameters: () => ({ length: BUILTIN_CONVEYOR_PARAMETERS.length, width: BUILTIN_CONVEYOR_PARAMETERS.width }),
+  machines: () => [],
   parametricInfoOf: () => null,
   partRulesInEditor: () => null,
   libraryNames: () => [],

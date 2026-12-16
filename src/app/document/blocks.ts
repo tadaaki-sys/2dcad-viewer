@@ -31,8 +31,16 @@ const keyOf = (name: string): string => name.toUpperCase();
 /** 新しい参照の、レイヤー・色・線種・線の太さ(現在のレイヤーに描く図形と同じ。画面の側が、描く先から作る) */
 export type InsertStyle = { layer: string; color: string; lineDash?: LineDash; lineWeight?: number; byLayer?: number };
 
-/** 寸法から、関連付け(refs)を除いたもの(定義の中・分解した図形では、参照を追わないため) */
+/**
+ * 寸法から、関連付け(refs)を除いたもの(定義の中・分解した図形では、参照を追わないため)。
+ * 参照から、非表示の機械の図の目印(machineHidden。Phase 28)も除く(ブロックの中に、見えない参照を作らない)
+ */
 function plain(entity: CadEntity): CadEntity {
+  if (entity.type === "INSERT" && entity.machineHidden === true) {
+    const { machineHidden: _hidden, ...rest } = entity;
+    void _hidden;
+    return rest;
+  }
   if (entity.type !== "DIMENSION" || entity.refs === undefined) return entity;
   const { refs: _refs, ...rest } = entity;
   void _refs;

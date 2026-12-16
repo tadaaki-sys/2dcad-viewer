@@ -58,7 +58,7 @@ export function machineSiblingProblem(document: CadDocument, editability: Editab
 }
 
 /** 機械の図の位置のずれを、機械の座標(正面図の向き)から、図面の座標にするための行列の線形部分 */
-function frameOf(document: CadDocument, machine: CadMachine): readonly [number, number, number, number] {
+export function frameOf(document: CadDocument, machine: CadMachine): readonly [number, number, number, number] {
   for (const kind of ["front", "top", "side"] as const) {
     const id = machine.views[kind];
     const entity = id === undefined ? undefined : getEntity(document, id);
@@ -79,13 +79,38 @@ const sameValues = (a: Readonly<Record<string, number>>, b: Readonly<Record<stri
 export type PlannedMachines = { ok: true; changeSet: ChangeSet } | { ok: false; error: string };
 
 /**
+ * 複製(コピー・配列・貼り付けなど)で足される参照の、非表示の目印(machineHidden)を外す。機械の図でない参照が、見えないまま残らないように
+ * (機械の図は、機械の表にある ID だけ。複製は、機械の図にならない)
+ */
+function stripCopiedHidden(document: CadDocument, changeSet: ChangeSet): ChangeSet {
+  let owners: Set<string> | null = null;
+  let changes: Change[] | null = null;
+  changeSet.changes.forEach((change, at) => {
+    if (change.kind !== "add" || change.entity.type !== "INSERT" || change.entity.machineHidden !== true) return;
+    if (owners === null) {
+      owners = new Set();
+      for (const table of [document.machines, ...changeSet.changes.flatMap((item) => (item.kind === "machines" ? [item.after] : []))]) {
+        for (const machine of table) for (const id of Object.values(machine.views)) if (id !== undefined) owners.add(id);
+      }
+    }
+    if (owners.has(change.entity.id)) return;
+    const { machineHidden: _hidden, ...rest } = change.entity;
+    void _hidden;
+    changes ??= [...changeSet.changes];
+    changes[at] = { ...change, entity: rest };
+  });
+  return changes === null ? changeSet : { ...changeSet, changes };
+}
+
+/**
  * 機械の連動と整合を、変更の後ろに足す(DocumentSession.apply が、連動寸法の追従のあとに呼ぶ)。
  *  - 機械の図のパラメータの値が変わったら、ほかの図の同じ名前の値と、規則による位置のずれを足す。
  *    (図が 2 つ以上、同じ名前を別の値に変えたときは、どちらか決められないので断る)
  *  - 図が削除された(同じ変更の中で、追加し直されていない)ら、機械から外す。
  * 機械の表を自分で変える変更(機械を置く)は、その変更が責任を持つので、足さない。足すものが無ければ、渡した変更そのもの。
  */
-export function planMachines(document: CadDocument, changeSet: ChangeSet): PlannedMachines {
+export function planMachines(document: CadDocument, original: ChangeSet): PlannedMachines {
+  const changeSet = stripCopiedHidden(document, original);
   const unchanged: PlannedMachines = { ok: true, changeSet };
   if (document.machines.length === 0 || changeSet.changes.some((change) => change.kind === "machines")) return unchanged;
   const index = machineViewIndex(document.machines);

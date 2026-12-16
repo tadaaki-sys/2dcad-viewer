@@ -84,6 +84,13 @@ export function findClipboardAnchor(anchors: readonly ClipboardAnchor[], label: 
  * 選んだ図形を、クリップボードの中身にする(図面は変えない)。編集できない図形は除く。
  * basePoint が null なら、写す図形の範囲の左下を基点にする(AutoCAD の COPYCLIP と同じ)。
  */
+function withoutMachineHidden(entity: CadEntity): CadEntity {
+  if (entity.type !== "INSERT" || entity.machineHidden !== true) return entity;
+  const { machineHidden: _hidden, ...rest } = entity;
+  void _hidden;
+  return rest;
+}
+
 export function copyToClipboard(document: CadDocument, editability: Editability, ids: readonly EntityId[], basePoint: Point2D | null): CopyResult {
   const targets = resolveEditTargets(editability, ids);
   const found = targets.editable
@@ -92,7 +99,8 @@ export function copyToClipboard(document: CadDocument, editability: Editability,
     .sort((a, b) => a.index - b.index)
     .map((item) => item.entity);
   // 外部参照(Phase 23)は写さない(中身は図面の外のファイルのもので、貼り付け先の図面には無いため)
-  const entities = found.filter((entity) => !isXref(entity));
+  // 非表示の機械の図(Phase 28)は、目印を外して写す(貼り付けた複製は、機械の図ではないので、見えるものになる)
+  const entities = found.filter((entity) => !isXref(entity)).map((entity) => withoutMachineHidden(entity));
   const xrefs = found.length - entities.length;
   const skipped = `${targets.skipped > 0 ? `(編集できない図形 ${targets.skipped} 個は除きました: ${targets.reason ?? ""})` : ""}${xrefs > 0 ? `(外部参照 ${xrefs} 個は写せないため除きました)` : ""}`;
   if (entities.length === 0) return { ok: false, message: `写せる図形がありません${skipped}` };

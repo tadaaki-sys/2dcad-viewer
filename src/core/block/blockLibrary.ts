@@ -230,6 +230,7 @@ function parseEntry(value: unknown, path: string): Parsed {
       if (ids.has(entity.id)) throw new JsonFormatError(`${at}.entities[${i}].id: 図形の ID「${entity.id}」が重なります`);
       ids.add(entity.id);
       if (!layerNames.has(entity.layer)) throw new JsonFormatError(`${at}.entities[${i}].layer: レイヤー「${entity.layer}」の設定が、件の中にありません`);
+      if (entity.type === "INSERT" && entity.machineHidden === true) throw new JsonFormatError(`${at}.entities[${i}].machineHidden: ブロックの中の参照は、非表示にできません`);
       return entity;
     });
     visiting.delete(key);

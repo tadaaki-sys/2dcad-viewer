@@ -2,6 +2,7 @@
 // 依頼(AppRequest)を実際に実行するのは画面の側(App.tsx)。
 import { CommandRegistry, CommandSession } from "../../core/commands";
 import { BLOCK_COMMANDS } from "./blockCommands";
+import { MACHINE_COMMANDS } from "./machineCommands";
 import { PARAMETRIC_COMMANDS } from "./parametricCommands";
 import { REFERENCE_COMMANDS } from "./referenceCommands";
 import { LAYOUT_COMMANDS, LAYOUT_TAB_COMMANDS, layoutTabRefusal } from "./layoutCommands";
@@ -84,6 +85,7 @@ export const BUILTIN_COMMANDS: readonly AppCommandDefinition[] = [
   ...GROUP_COMMANDS,
   ...BLOCK_COMMANDS,
   ...PARAMETRIC_COMMANDS,
+  ...MACHINE_COMMANDS,
   ...CLIPBOARD_COMMANDS,
   ...ATTRIBUTE_COMMANDS,
   ...REFERENCE_COMMANDS,

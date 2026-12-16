@@ -289,6 +289,8 @@ function readBlocks(value: unknown, path: string, layerNames: ReadonlySet<string
       if (ids.has(entity.id)) fail(`${at}.entities[${i}].id`, `図形の ID「${entity.id}」が重なります`);
       ids.add(entity.id);
       if (!layerNames.has(entity.layer)) fail(`${at}.entities[${i}].layer`, `レイヤー「${entity.layer}」がありません`);
+      // 非表示の機械の図の目印は、図面の図形だけが持てる(ブロックの中に、見えない参照を残さない。Phase 28)
+      if (entity.type === "INSERT" && entity.machineHidden === true) fail(`${at}.entities[${i}].machineHidden`, "ブロックの中の参照は、非表示にできません");
       return entity;
     });
     visiting.delete(key);
@@ -657,6 +659,11 @@ export function parseProject(value: unknown, loadReference?: ReferenceLoader): P
   const layouts = readLayouts(raw.layouts, "project.layouts", layerNames, printStyles, blockByKey);
   const projectInfo = readProjectInfo(raw.projectInformation, "project.projectInformation");
   const machines = readMachines(raw.machines, "project.machines", entities);
+  // 非表示にした機械の図(machineHidden)は、機械の表にある図だけ(見えないまま残る参照を、作らない)
+  const machineViewIds = new Set(machines.flatMap((machine) => Object.values(machine.views)));
+  entities.forEach((entity, i) => {
+    if (entity.type === "INSERT" && entity.machineHidden === true && !machineViewIds.has(entity.id)) fail(`project.model.entities[${i}].machineHidden`, `図形 ${entity.id} は、機械の図ではないので、非表示にできません`);
+  });
   const styles = asObject(raw.styles ?? {}, "project.styles");
   let document: CadDocument;
   try {

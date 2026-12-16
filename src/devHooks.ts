@@ -44,7 +44,7 @@ export type CadDevHooks = {
   /** 案件情報(Phase 26) */
   projectInfo: () => Record<string, string>;
   /** ブロックの参照(外部参照を除く。Phase 27): パラメータの値・属性の値と、描いた形の範囲 [minX, minY, maxX, maxY] */
-  inserts: () => Array<{ id: string; block: string; position: { x: number; y: number }; parametric: boolean; parameters: Record<string, number>; attributes: Record<string, string>; bounds: [number, number, number, number] | null }>;
+  inserts: () => Array<{ id: string; block: string; position: { x: number; y: number }; machineHidden: boolean; parametric: boolean; parameters: Record<string, number>; attributes: Record<string, string>; bounds: [number, number, number, number] | null }>;
   /** 機械の表(Phase 28): 名前・図の間の隙間・各図の参照の ID */
   machines: () => Array<{ name: string; gap: number; views: Record<string, string> }>;
   /** 図面の印刷スタイル(Phase 25。内蔵のものは含まない) */
@@ -148,6 +148,7 @@ export function installDevHooks(options: { getSession: () => DocumentSession | n
             id: e.id,
             block: e.block.name,
             position: { x: e.position.x, y: e.position.y },
+            machineHidden: e.machineHidden === true,
             parametric: e.block.parametric !== undefined,
             parameters: { ...(e.parameters ?? {}) },
             attributes: { ...(e.attributes ?? {}) },

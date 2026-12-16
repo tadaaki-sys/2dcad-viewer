@@ -56,12 +56,49 @@ function checkGroups(original: CadDocument, result: ApplyResult, changes: readon
 }
 
 /**
+ * 非表示の目印(machineHidden。Phase 28)は、機械の図だけが持てる。changes = 追加・置き換えた図形だけを確かめる。null なら、図面全体を確かめる。
+ * (図面の中の現在の図形で確かめる: あとで取り除かれた図形は、確かめない)
+ */
+function machineHiddenProblem(document: CadDocument, changes: readonly Change[] | null): string | null {
+  const ids = new Set<string>();
+  for (const machine of document.machines) for (const id of Object.values(machine.views)) if (id !== undefined) ids.add(id);
+  const check = (entity: CadEntity): string | null => {
+    const at = document.indexById.get(entity.id);
+    const current = at === undefined ? undefined : document.entities[at];
+    if (current === undefined || current.type !== "INSERT" || current.machineHidden !== true || ids.has(current.id)) return null;
+    return `図形 ${current.id} は、機械の図ではないので、非表示にできません`;
+  };
+  if (changes === null) {
+    for (const entity of document.entities) {
+      if (entity.type !== "INSERT" || entity.machineHidden !== true) continue;
+      const problem = check(entity);
+      if (problem !== null) return problem;
+    }
+    return null;
+  }
+  for (const change of changes) {
+    // ブロックの定義の中に、非表示の目印を持つ参照を入れない(見えない参照が、ブロックの中に残らないように)
+    const block = change.kind === "blockAdd" ? change.block : change.kind === "blockReplace" ? change.after : null;
+    if (block !== null && block.entities.some((child) => child.type === "INSERT" && child.machineHidden === true)) return `ブロック「${block.name}」の中に、非表示の機械の図は入れられません`;
+    const entity = change.kind === "add" ? change.entity : change.kind === "replace" ? change.after : null;
+    if (entity === null || entity.type !== "INSERT" || entity.machineHidden !== true) continue;
+    const problem = check(entity);
+    if (problem !== null) return problem;
+  }
+  return null;
+}
+
+/**
  * 機械の表の整合を確かめる(Phase 28): どの機械の図の ID も、図面にあるブロックの参照(INSERT。外部参照ではない)を指すこと。
  * 機械の表が空なら、何もしない(機械を使わない図面の適用を遅くしない)。
  */
-function checkMachines(result: ApplyResult): ApplyResult {
+function checkMachines(original: CadDocument, result: ApplyResult, changes: readonly Change[]): ApplyResult {
   if (!result.ok) return result;
   const document = result.document;
+  // 非表示の目印(machineHidden)は、機械の図だけが持てる(機械の表に無い参照が、見えないまま残らないように)。
+  // 追加・置き換えた参照を確かめる。機械の表が変わったときは、図面全体を確かめる
+  const hiddenProblem = machineHiddenProblem(document, original.machines !== document.machines ? null : changes);
+  if (hiddenProblem !== null) return fail(hiddenProblem);
   if (document.machines.length === 0) return result;
   for (const machine of document.machines) {
     for (const id of Object.values(machine.views)) {
@@ -220,7 +257,7 @@ export function applyChangeSet(document: CadDocument, changeSet: ChangeSet): App
   if (changeSet.changes.length === 0) return fail("変更がありません");
   const bulk = applyBulk(document, changeSet.changes);
   const result = bulk !== null ? finish(document, bulk) : (applyStructured(document, changeSet.changes) ?? finish(document, applySequentially(document, changeSet.changes)));
-  return checkMachines(checkBlocks(document, checkGroups(document, result, changeSet.changes), changeSet.changes));
+  return checkMachines(document, checkBlocks(document, checkGroups(document, result, changeSet.changes), changeSet.changes), changeSet.changes);
 }
 
 /** 図形の並びの位置を変えない変更(置き換え・グループ表・ブロック表の変更)。高速経路の前後に、1件ずつ適用してよい */
@@ -282,7 +319,7 @@ function applyStructured(document: CadDocument, changes: readonly Change[]): App
 /** 1件ずつ順に適用する方法だけで適用する(高速経路を通らない)。高速経路と結果が同じことを、テストで確かめるために使う */
 export function applyChangeSetSequentially(document: CadDocument, changeSet: ChangeSet): ApplyResult {
   if (changeSet.changes.length === 0) return fail("変更がありません");
-  return checkMachines(checkBlocks(document, checkGroups(document, finish(document, applySequentially(document, changeSet.changes)), changeSet.changes), changeSet.changes));
+  return checkMachines(document, checkBlocks(document, checkGroups(document, finish(document, applySequentially(document, changeSet.changes)), changeSet.changes), changeSet.changes), changeSet.changes);
 }
 
 function finish(document: CadDocument, applied: Applied): ApplyResult {

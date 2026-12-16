@@ -30,6 +30,7 @@ import { createDxfStringEncoder } from "./dxfTextEncoding";
 import { entityMismatch } from "./entityCompare";
 import { prepareXrefsForExport } from "./dxfXrefs";
 import { prepareParametricForExport } from "./dxfParametric";
+import { prepareMachinesForExport } from "./dxfMachines";
 import type { XrefExportChoices } from "./dxfXrefs";
 import type { ColorsMatch } from "./entityCompare";
 
@@ -251,7 +252,9 @@ export function exportDxf(request: DxfExportRequest): DxfExportResult {
   // 外部参照(Phase 23)を、書き出す形にする(バインドする参照はブロックに、非表示の参照は取り除く)。以降は、直した図面を書いて確かめる
   const xrefs = prepareXrefsForExport(request.content.document, request.xrefModes ?? {});
   // パラメトリックなブロック(Phase 27)は、寸法ごとのふつうのブロックにする(DXF にはパラメータを書けない)
-  const parametric = prepareParametricForExport(xrefs.document);
+  // 非表示にした機械の図(Phase 28)は、書き出さない
+  const machines = prepareMachinesForExport(xrefs.document);
+  const parametric = prepareParametricForExport(machines.document);
   const content: ProjectContent = parametric.document === request.content.document ? request.content : { ...request.content, document: parametric.document };
   const versionNumber = VERSION_NUMBER[version];
   const notes: string[] = [];
@@ -295,7 +298,7 @@ export function exportDxf(request: DxfExportRequest): DxfExportResult {
     templateTextFont,
     externalBlocks: xrefs.external,
   });
-  notes.push(...xrefs.notes, ...parametric.notes, ...patched.notes);
+  notes.push(...xrefs.notes, ...machines.notes, ...parametric.notes, ...patched.notes);
 
   let bytes = patched.bytes;
   let converted = false;

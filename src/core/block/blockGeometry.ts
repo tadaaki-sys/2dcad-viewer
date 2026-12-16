@@ -63,9 +63,9 @@ export function isXref(entity: CadEntity): entity is CadInsert & { xref: CadXref
   return entity.type === "INSERT" && entity.xref !== undefined;
 }
 
-/** 非表示の外部参照か(描かず、選べず、吸着もしない) */
-export function isHiddenXref(entity: CadEntity): boolean {
-  return entity.type === "INSERT" && entity.xref?.hidden === true;
+/** 非表示の参照か: 非表示の外部参照(Phase 23)・非表示にした機械の図(Phase 28)。描かず、選べず、吸着もしない */
+export function isHiddenInsert(entity: CadEntity): boolean {
+  return entity.type === "INSERT" && (entity.xref?.hidden === true || entity.machineHidden === true);
 }
 
 /** ロックされた外部参照か(薄く描き、選べず、編集できない。吸着はできる) */
@@ -95,9 +95,9 @@ export function expandInsert(insert: CadInsert): readonly CadEntity[] {
   if (children === undefined) {
     const matrix = insertMatrix(insert);
     const result: CadEntity[] = [];
-    // 非表示の外部参照(Phase 23)は、中身を持たないものとして扱う(描画・選択・吸着・範囲のどれにも出ない)
+    // 非表示の外部参照(Phase 23)・非表示の機械の図(Phase 28)は、中身を持たないものとして扱う(描画・選択・吸着・範囲のどれにも出ない)
     // パラメトリックなブロック(Phase 27)は、参照のパラメータの値で伸び縮みさせた中身
-    const definitionChildren = insert.xref?.hidden === true ? [] : effectiveBlock(insert).entities;
+    const definitionChildren = insert.xref?.hidden === true || insert.machineHidden === true ? [] : effectiveBlock(insert).entities;
     for (const definitionChild of definitionChildren) {
       // 属性定義(Phase 20d)は、参照の値の文字に置き換える(非表示・空の値は描かない)
       const child = attributeShown(definitionChild, insert);

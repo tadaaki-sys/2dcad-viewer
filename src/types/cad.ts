@@ -374,6 +374,11 @@ export type CadInsert = {
    * 書いていないパラメータは、作図した長さ(base)。定義がパラメトリックでなければ、省略
    */
   parameters?: Readonly<Record<string, number>>;
+  /**
+   * 機械(Phase 28)の図を、非表示にしているとき true(描かず、選べず、吸着もしない。連動と保存には、ふつうに加わる)。
+   * 機械の図の参照だけが持てる(機械の表が、その図を指していること)。非表示にしていなければ、省略
+   */
+  machineHidden?: true;
 };
 
 /** 置いた外部参照ごとの状態(Phase 23) */

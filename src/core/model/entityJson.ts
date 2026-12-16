@@ -342,12 +342,15 @@ export function entityFromJson(value: unknown, path: string, resolveBlock: (name
       const block = resolveBlock(name, xref !== undefined);
       if (block === undefined) fail(`${path}.block`, xref !== undefined ? `外部参照「${name}」がありません` : `ブロック「${name}」の定義がありません`);
       const mirrored = optional(raw, "mirrored", (v) => asBoolean(v, `${path}.mirrored`));
+      // 非表示にした機械の図(Phase 28)。true だけを持つ(機械の図であることは、読み込みの最後に確かめる)
+      const machineHidden = optional(raw, "machineHidden", (v) => asBoolean(v, `${path}.machineHidden`));
       return {
         ...common,
         ...stroke,
         ...extras,
         type,
         block,
+        ...(machineHidden === true ? { machineHidden: true as const } : {}),
         position: asPoint(raw.position, `${path}.position`),
         rotation: asNumber(raw.rotation, `${path}.rotation`, -1e6, 1e6),
         scale: asNumber(raw.scale, `${path}.scale`, 1e-6, 1e6),

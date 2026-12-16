@@ -6,6 +6,7 @@
 //  - (27b)自分のブロックに BPARAMETER でパラメータを付け、BEDIT の中の BRULE で部品のきまりを決め、ライブラリに登録して、別の図面に置いても同じに伸び縮みする
 //  - (27b)BPARAMETER で範囲を変える・削除する(Undo で戻る)
 //  - (28a)MACHINE で機械(平面・正面・側面の 3 つの図)を置き、どの図で L を変えても 3 つとも連動する(Undo は 1 段階)。3 つはグループで、1 つを消すと機械から外れる
+//  - (28b)MSHOW・機械のパネルで、図ごとに表示/非表示(非表示の図は見えず、Undo で戻る)。MOVE で個別に動かした図を、MALIGN で規則の位置へ戻す(Undo は 1 段階)
 //  - (27c)選んだコンベヤの L のグリップ(形の端のひし形)をつかんで、値を打つ・位置をクリックして、L を変える(Undo は 1 段階。範囲の外の値は断られる)
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
@@ -390,5 +391,80 @@ test.describe("machine: three views (Phase 28a)", () => {
     expect(Object.keys((await page.evaluate(() => window.__cadDev!.machines()))[0].views).sort()).toEqual(["front", "top"]);
     await press(page, "Control+z");
     expect(Object.keys((await page.evaluate(() => window.__cadDev!.machines()))[0].views).sort()).toEqual(["front", "side", "top"]);
+  });
+});
+
+test.describe("machine: show / hide and align (Phase 28b)", () => {
+  test("MSHOW hides a view (the panel shows it unchecked, Undo brings it back); MOVE offsets a view and MALIGN puts it back as ONE Undo step", async ({ page }) => {
+    await page.goto("/");
+    await page.getByTestId("start-new").click();
+    await expect(page.locator(".status-bar")).toContainText("新規図面", { timeout: 30_000 });
+    await ready(page);
+    await typeCommand(page, "machine");
+    await typeCommand(page, "3000");
+    await typeCommand(page, "");
+    await typeCommand(page, "");
+    await typeCommand(page, "0,0");
+    await expect(log(page)).toContainText("機械「機械1」(L=3000・W=600)を置きました");
+    const byBlock = async (name: string) => (await inserts(page)).find((i) => i.block === name)!;
+
+    // MSHOW: 機械の名前は Enter(1台だけ)、側面図(S)を非表示
+    await typeCommand(page, "mshow");
+    await expect(log(page)).toContainText("機械の名前を入力してください");
+    await typeCommand(page, "");
+    await expect(log(page)).toContainText("平面図=表示・正面図=表示・側面図=表示");
+    await typeCommand(page, "s");
+    await expect(log(page)).toContainText("機械「機械1」の側面図を非表示にしました");
+    expect(await byBlock("コンベヤ_側面")).toMatchObject({ machineHidden: true, bounds: null });
+    expect((await byBlock("コンベヤ_正面")).machineHidden).toBe(false);
+    expect((await history(page)).nextUndoLabel).toBe("機械「機械1」の側面図を非表示");
+
+    // 機械のパネル: 側面図のチェックが外れている。チェックで表示に戻す
+    await typeCommand(page, "machines");
+    await expect(page.getByTestId("machine-panel")).toBeVisible();
+    await expect(page.getByTestId("machine-view-機械1-side")).not.toBeChecked();
+    await expect(page.getByTestId("machine-view-機械1-front")).toBeChecked();
+    await page.getByTestId("machine-view-機械1-side").check();
+    await expect(page.getByTestId("machine-panel-result")).toContainText("機械「機械1」の側面図を表示にしました");
+    expect((await byBlock("コンベヤ_側面")).machineHidden).toBe(false);
+    expect((await byBlock("コンベヤ_側面")).bounds).not.toBeNull();
+    // 再び非表示 → Undo(パネルを開いたまま、Ctrl+Z)
+    await page.getByTestId("machine-view-機械1-side").uncheck();
+    expect((await byBlock("コンベヤ_側面")).machineHidden).toBe(true);
+    await press(page, "Control+z");
+    expect((await byBlock("コンベヤ_側面")).machineHidden).toBe(false);
+    // 投影基準線のチェック(表示専用。図面は変わらない)
+    await page.getByTestId("machine-guides").check();
+    await expect(page.getByTestId("machine-guides")).toBeChecked();
+    expect((await history(page)).nextUndoLabel).toBe("機械「機械1」の側面図を表示");
+    await page.getByTestId("machine-panel-close").click();
+
+    // 平面図だけを個別に動かす(グループ単位の選択を切って、平面図のフレームをクリック → MOVE)
+    const top = await byBlock("コンベヤ_標準");
+    await typeCommand(page, "fit");
+    const mapping = await calibrate(page);
+    await typeCommand(page, "pickstyle");
+    await click(page, mapping, 1500, top.position.y + 300);
+    await typeCommand(page, "move");
+    await typeCommand(page, "0,0");
+    await typeCommand(page, "@120,40");
+    await expect(log(page)).toContainText("図形を移動しました");
+    const moved = await byBlock("コンベヤ_標準");
+    expect(moved.position.x).toBeCloseTo(top.position.x + 120, 6);
+    expect(moved.position.y).toBeCloseTo(top.position.y + 40, 6);
+
+    // MALIGN(規則の位置へ): 平面図が戻り、正面・側面は動かない。Undo は 1 段階
+    const sideBefore = await byBlock("コンベヤ_側面");
+    await typeCommand(page, "malign");
+    await typeCommand(page, "");
+    await expect(log(page)).toContainText("規則の位置へ(R)/投影基準線だけ(P)");
+    await typeCommand(page, "r");
+    await expect(log(page)).toContainText("機械「機械1」を整列(平面図を規則の位置へ)しました");
+    const aligned = await byBlock("コンベヤ_標準");
+    expect(aligned.position.x).toBeCloseTo(top.position.x, 6);
+    expect(aligned.position.y).toBeCloseTo(top.position.y, 6);
+    expect((await byBlock("コンベヤ_側面")).position).toEqual(sideBefore.position);
+    await press(page, "Control+z");
+    expect((await byBlock("コンベヤ_標準")).position.x).toBeCloseTo(top.position.x + 120, 6);
   });
 });

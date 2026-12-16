@@ -58,6 +58,7 @@ import { expandSelectionChange } from "./core/group/groups";
 import type { SelectionChangeMode } from "./core/group/groups";
 import { setLayerLocked } from "./app/document/layering";
 import { GroupPanel } from "./components/GroupPanel";
+import { MachinePanel } from "./components/MachinePanel";
 import { ReferencePanel } from "./components/ReferencePanel";
 import { attachReference, bindReference, bindReferencePart, detachReference, referenceRows, reloadReference, setXrefState } from "./app/document/references";
 import type { ReferenceRow } from "./app/document/references";
@@ -85,7 +86,7 @@ import { insertLibraryBlock } from "./app/document/blockLibraryImport";
 import { copyToClipboard, pasteClipboard } from "./app/document/clipboard";
 import type { Clipboard } from "./app/document/clipboard";
 import { entryFromDocument, findEntry, parseLibraryFile, serializeLibraryFile } from "./core/block/blockLibrary";
-import { isHiddenXref, isLockedXref } from "./core/block/blockGeometry";
+import { isHiddenInsert, isLockedXref } from "./core/block/blockGeometry";
 import type { LibraryEntry } from "./core/block/blockLibrary";
 import { BlockLibraryPanel } from "./components/BlockLibraryPanel";
 import { useBlockLibrary } from "./hooks/useBlockLibrary";
@@ -164,6 +165,7 @@ import type { ManualTag, TitleBlockChoice } from "./components/TitleBlockSection
 import { moveTitleBlock, placeTitleBlock, removeTitleBlock, setLayoutFrame, setProjectInfo, setSheetInfo, setTitleBlockScale, setTitleBlockValue } from "./app/document/titleBlocks";
 import type { ProjectInfoPatch } from "./app/document/titleBlocks";
 import { placeMachine } from "./app/document/machine";
+import { alignMachine, findMachine, machineInfos, projectionGuides, setMachineViewsVisible } from "./app/document/machineViews";
 import { addBlockParameter, placeStandardConveyor, removeBlockParameter, setInsertParameters, setParameterRange } from "./app/document/parametric";
 import { RULE_LABELS, sameRules } from "./core/block/parametric";
 import { STANDARD_TITLE_BLOCK_NAME } from "./core/layout/paperContent";
@@ -182,6 +184,7 @@ import type { DxfExportVersion } from "./io/dxf/export/dxfTemplate";
 import { exportDxfInWorker } from "./utils/dxfExporter";
 import { xrefExportWarnings } from "./io/dxf/export/dxfXrefs";
 import { parametricExportWarnings } from "./io/dxf/export/dxfParametric";
+import { machineExportWarnings } from "./io/dxf/export/dxfMachines";
 import type { XrefExportChoices } from "./io/dxf/export/dxfXrefs";
 import type { DxfSource, SourceSummary } from "./io/dxf/source";
 import "./App.css";
@@ -281,6 +284,9 @@ export default function App() {
   const pickStyleRef = useRef(true);
   // グループの一覧のパネル(GROUPS)と、画面が読むグループ表(ドキュメントから写す)
   const [showGroups, setShowGroups] = useState(false);
+  // 機械(Phase 28b): 一覧のパネル・投影基準線(表示専用の補助線)の表示
+  const [showMachines, setShowMachines] = useState(false);
+  const [machineGuides, setMachineGuides] = useState(false);
   const [groups, setGroups] = useState<readonly CadGroup[]>([]);
   // レイアウト(Phase 24)。表示中のレイアウト(null = モデルのタブ)・選んでいるビューポート・レイアウトの一覧のパネル
   const [layouts, setLayouts] = useState<readonly CadLayout[]>([]);
@@ -976,7 +982,8 @@ export default function App() {
       const entity = document.entities[index];
       const layer = document.layers[document.layerIndexByName.get(entity.layer) ?? -1];
       // ロック・非表示の外部参照(Phase 23)も、選ばない
-      return layer !== undefined && layer.visible && layer.locked !== true && !isLockedXref(entity) && !isHiddenXref(entity);
+      // 非表示の外部参照は、選ばない。非表示にした機械の図(Phase 28)は、グループの仲間として選ぶ(セット移動で、置き去りにしないため。直接は選べない)
+      return layer !== undefined && layer.visible && layer.locked !== true && !isLockedXref(entity) && !(entity.type === "INSERT" && entity.xref?.hidden === true);
     };
     setSelectedEntityIds((previous) => expandSelectionChange(document.groups, previous, entityIds, selectable, mode));
   }, []);
@@ -1171,7 +1178,7 @@ export default function App() {
         }),
       references: content.document.references.map(({ name, fileName, fromDwg }) => ({ name, fileName, fromDwg })),
       // パラメトリックなブロック(Phase 27)の知らせも、同じ欄に出す
-      xrefWarnings: (choices) => [...xrefExportWarnings(content.document, choices), ...parametricExportWarnings(content.document)],
+      xrefWarnings: (choices) => [...xrefExportWarnings(content.document, choices), ...parametricExportWarnings(content.document), ...machineExportWarnings(content.document)],
       layoutCount: content.document.layouts.length,
     });
   }, [backupSnapshot]);
@@ -1559,7 +1566,50 @@ export default function App() {
       const entity = document.entities[index];
       const layer = document.layers[document.layerIndexByName.get(entity.layer) ?? -1];
       // ロック・非表示の外部参照(Phase 23)も、選ばない
-      return layer !== undefined && layer.visible && layer.locked !== true && !isLockedXref(entity) && !isHiddenXref(entity);
+      // 非表示の外部参照は、選ばない。非表示にした機械の図(Phase 28)は、グループの仲間として選ぶ(セット移動で、置き去りにしないため。直接は選べない)
+      return layer !== undefined && layer.visible && layer.locked !== true && !isLockedXref(entity) && !(entity.type === "INSERT" && entity.xref?.hidden === true);
+    });
+    setSelectedEntityIds(new Set(ids));
+  }, []);
+  // 機械の一覧のパネルと投影基準線(Phase 28b)。ブロック編集の最中は、元の図面の機械を触らない
+  const machineRows = useMemo(() => (showMachines && blockTableDocument !== null ? machineInfos(blockTableDocument) : []), [showMachines, blockTableDocument]);
+  const machineGuideLines = useMemo(() => (machineGuides && blockTableDocument !== null && blockEditName === null ? projectionGuides(blockTableDocument) : undefined), [machineGuides, blockTableDocument, blockEditName]);
+  /** 機械の図を表示・非表示にする。非表示にした図は、選択から外す(見えない図を、選んだまま編集しないため。外部参照の非表示と同じ) */
+  const applyMachineVisibility = useCallback(
+    (session: DocumentSession, editability: Editability, name: string, visibility: Readonly<Partial<Record<"top" | "front" | "side", boolean>>>): EditOutcome => {
+      const outcome = setMachineViewsVisible(session, editability, name, visibility);
+      if (!outcome.ok) return outcome;
+      const machine = findMachine(session.document, name);
+      const ids = (["top", "front", "side"] as const).flatMap((kind) => (visibility[kind] === false && machine?.views[kind] !== undefined ? [machine.views[kind]] : []));
+      if (ids.length > 0) {
+        setSelectedEntityIds((previous) => {
+          if (!ids.some((id) => previous.has(id))) return previous;
+          const next = new Set(previous);
+          for (const id of ids) next.delete(id);
+          return next;
+        });
+      }
+      return outcome;
+    },
+    [],
+  );
+  const handleSetMachineShown = useCallback(
+    (name: string, kind: "top" | "front" | "side", shown: boolean) => layerTableLocked() ?? runLayerEdit((session, editability) => applyMachineVisibility(session, editability, name, { [kind]: shown })),
+    [layerTableLocked, runLayerEdit, applyMachineVisibility],
+  );
+  const handleAlignMachine = useCallback(
+    (name: string, mode: "rule" | "projection") => layerTableLocked() ?? runLayerEdit((session, editability) => alignMachine(session, editability, name, mode)),
+    [layerTableLocked, runLayerEdit],
+  );
+  /** 一覧から、機械の表示している図を選ぶ(非表示の図・ロックのレイヤーの図は選ばない) */
+  const handleSelectMachine = useCallback((machine: { views: Readonly<Partial<Record<"top" | "front" | "side", { id: string; shown: boolean }>>> }) => {
+    const document = documentSessionRef.current?.document;
+    if (document === undefined) return;
+    const ids = Object.values(machine.views).flatMap((view) => {
+      if (view === undefined || !view.shown) return [];
+      const entity = getEntity(document, view.id);
+      const layer = entity === undefined ? undefined : document.layers[document.layerIndexByName.get(entity.layer) ?? -1];
+      return entity !== undefined && layer !== undefined && layer.visible && layer.locked !== true ? [view.id] : [];
     });
     setSelectedEntityIds(new Set(ids));
   }, []);
@@ -1740,7 +1790,7 @@ export default function App() {
       const entity = document === undefined ? undefined : getEntity(document, id);
       if (document === undefined || entity === undefined) return;
       const layer = document.layers[document.layerIndexByName.get(entity.layer) ?? -1];
-      if (layer === undefined || !layer.visible || layer.locked === true || isLockedXref(entity) || isHiddenXref(entity)) {
+      if (layer === undefined || !layer.visible || layer.locked === true || isLockedXref(entity) || isHiddenInsert(entity)) {
         appendCommandLog([`レイヤー「${entity.layer}」が非表示かロックされているため、選べません`]);
         return;
       }
@@ -1849,6 +1899,8 @@ export default function App() {
         request.type === "insertBlock" ||
         request.type === "placeConveyor" ||
         request.type === "placeMachine" ||
+        request.type === "setMachineViews" ||
+        request.type === "alignMachine" ||
         request.type === "addBlockParameter" ||
         request.type === "setParameterRange" ||
         request.type === "removeBlockParameter" ||
@@ -2107,6 +2159,18 @@ export default function App() {
           applyEdit((session) => placeMachine(session, { position: request.position, length: request.length, width: request.width, gap: request.gap }, style.style));
           break;
         }
+        case "setMachineViews":
+          applyEdit((session, editability) => applyMachineVisibility(session, editability, request.name, request.visibility));
+          break;
+        case "alignMachine":
+          applyEdit((session, editability) => alignMachine(session, editability, request.name, request.mode));
+          break;
+        case "openMachines":
+          setShowMachines(true);
+          break;
+        case "toggleMachineGuides":
+          setMachineGuides((previous) => !previous);
+          break;
         case "addBlockParameter":
           applyEdit((session, editability) => addBlockParameter(session, editability, request.id, request.spec));
           break;
@@ -2377,6 +2441,7 @@ export default function App() {
       }
     },
     [
+      applyMachineVisibility,
       handleOpenFileRequest,
       handleCloseDocument,
       createNewDrawing,
@@ -3221,6 +3286,7 @@ export default function App() {
             onPointPick={handlePointPick}
             getPreview={getPreview}
             previewRevision={commandRevision + dynamicTick}
+            overlayLines={machineGuideLines}
             snapSettings={snapSettings}
             snapFromPoint={activeCommand?.basePoint ?? null}
             trackingSettings={trackingSettings}
@@ -3300,6 +3366,17 @@ export default function App() {
               onUngroup={handleUngroupFromPanel}
               onTogglePickStyle={handleTogglePickStyle}
               onClose={() => setShowGroups(false)}
+            />
+          )}
+          {showMachines && (
+            <MachinePanel
+              machines={machineRows}
+              guides={machineGuides}
+              onSetShown={handleSetMachineShown}
+              onAlign={handleAlignMachine}
+              onSelect={handleSelectMachine}
+              onToggleGuides={() => setMachineGuides((previous) => !previous)}
+              onClose={() => setShowMachines(false)}
             />
           )}
           {showBlocks && (
