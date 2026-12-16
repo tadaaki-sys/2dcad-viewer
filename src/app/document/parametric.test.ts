@@ -162,12 +162,12 @@ describe("other block operations", () => {
     expect(boundsOf([insertAt(session)]).max.x).toBeCloseTo(5000, 9);
   });
 
-  it("saves to and reads back from the project file (version 6); broken values are refused", () => {
+  it("saves to and reads back from the project file (version 7); broken values are refused", () => {
     const { session } = setup();
     placeStandardConveyor(session, { position: { x: 10, y: 20 }, rotation: 0.5, length: 4200.5, width: 750 }, STYLE);
     const content = { document: session.document, styles: { text: normalizeTextStyleTable(undefined), dimension: normalizeDimensionStyleTable(undefined) }, source: null, savedAt: "" };
     const json = JSON.parse(JSON.stringify(projectToJson(content)));
-    expect(json.projectVersion).toBe(6);
+    expect(json.projectVersion).toBe(7);
     const back = parseProject(json).document;
     expect(back.blocks[0].parametric).toEqual(createStandardConveyor().parametric);
     expect((back.entities[0] as CadInsert).parameters).toEqual({ L: 4200.5, W: 750 });

@@ -5,6 +5,7 @@ import type { CadDocument, EntityId } from "../../core/model";
 import { applyChangeSet, DocumentHistory } from "../../core/history";
 import { planAssociation } from "./associativity";
 import { planGroupMaintenance } from "./grouping";
+import { planMachines } from "./machine";
 import type { ChangeSet, HistoryOutcome } from "../../core/history";
 
 /** 画面が、ボタンの有効・無効や、未保存の表示に使う状態 */
@@ -123,8 +124,11 @@ export class DocumentSession {
       // 追従を計算できないときは、中途半端に適用しない(寸法が、図形と食い違ったままにならないように)
       return { ok: false, error: `連動寸法の追従を計算できませんでした: ${error instanceof Error ? error.message : String(error)}` };
     }
+    // 機械(Phase 28)の連動と整合: 図の L・W を変えたら、ほかの図も同じ変更の中で変える。削除された図は、機械から外す
+    const machined = planMachines(this.current, planned.changeSet);
+    if (!machined.ok) return { ok: false, error: machined.error };
     // 図形の削除に伴う、グループの整理(Phase 19)。削除された図形を、グループから外す
-    const grouped = planGroupMaintenance(this.current, planned.changeSet);
+    const grouped = planGroupMaintenance(this.current, machined.changeSet);
     const notice = [planned.notice, grouped.notice].filter((n): n is string => n !== null).join("。") || null;
     const result = applyChangeSet(this.current, grouped.changeSet);
     if (!result.ok) return { ok: false, error: result.error };

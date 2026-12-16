@@ -34,13 +34,14 @@ import {
   MIN_VIEWPORT_SCALE,
   validateLayoutName,
 } from "../layout/layoutRules";
+import { MACHINE_VIEW_KINDS, machinesProblem, MAX_MACHINE_GAP, MAX_MACHINE_NAME_LENGTH, MAX_MACHINES } from "../machine/machineRules";
 import { findPrintStyle, MAX_PRINT_STYLES, printStyleProblem, validatePrintStyleName } from "../print/printStyle";
-import type { CadBlock, CadBlockPoint, CadEntity, CadGroup, CadLayer, CadLayout, CadLineType, CadModelStats, CadPointStyle, CadReference, CadTitleBlock, CadViewport, PrintLayerRule, PrintStyle, ProjectInfo, ProjectInfoField, SheetInfoField } from "../../types/cad";
+import type { CadBlock, CadBlockPoint, CadEntity, CadGroup, CadLayer, CadLayout, CadLineType, CadMachine, CadMachineViewKind, CadModelStats, CadPointStyle, CadReference, CadTitleBlock, CadViewport, PrintLayerRule, PrintStyle, ProjectInfo, ProjectInfoField, SheetInfoField } from "../../types/cad";
 
 /** プロジェクトファイルの印(project.json の format) */
 export const PROJECT_FORMAT = "2dcad-project";
 /** いまの形式の版(project.json の projectVersion)。形を変えるときは上げて、移行(projectMigration.ts)を足す */
-export const PROJECT_VERSION = 6;
+export const PROJECT_VERSION = 7;
 /** プロジェクトファイルの拡張子 */
 export const PROJECT_FILE_EXTENSION = ".cadproj";
 
@@ -163,6 +164,7 @@ export function projectToJson(content: ProjectContent): Record<string, unknown> 
     layouts: document.layouts.map(layoutToJson),
     printStyles: document.printStyles.map(printStyleToJson),
     projectInformation: projectInfoToJson(document.projectInfo),
+    machines: document.machines.map((machine) => ({ name: machine.name, gap: machine.gap, views: { ...machine.views } })),
     // 後の Phase で使う欄(いまは空)
     revisions: [],
     comments: [],
@@ -542,6 +544,33 @@ function readGroups(value: unknown, path: string, ids: ReadonlySet<string>): Cad
   });
 }
 
+/** 機械の表を読む(Phase 28)。図の ID は、図面にあるブロックの参照(外部参照ではない)を指すこと。決まりは、図面に適用するときと同じ(machinesProblem) */
+function readMachines(value: unknown, path: string, entities: readonly CadEntity[]): CadMachine[] {
+  const items = asArray(value ?? [], path, MAX_MACHINES);
+  const byId = new Map<string, CadEntity>();
+  for (const entity of entities) byId.set(entity.id, entity);
+  const machines = items.map((item, i): CadMachine => {
+    const at = `${path}[${i}]`;
+    const raw = asObject(item, at);
+    const name = asString(raw.name, `${at}.name`, MAX_MACHINE_NAME_LENGTH + 1);
+    const gap = asNumber(raw.gap, `${at}.gap`, 0, MAX_MACHINE_GAP);
+    const rawViews = asObject(raw.views, `${at}.views`);
+    const views: Partial<Record<CadMachineViewKind, string>> = {};
+    for (const [kind, id] of Object.entries(rawViews)) {
+      if (!MACHINE_VIEW_KINDS.includes(kind as CadMachineViewKind)) fail(`${at}.views`, `知らない図の種類です: ${kind}`);
+      const viewId = asString(id, `${at}.views.${kind}`);
+      const entity = byId.get(viewId);
+      if (entity === undefined) fail(`${at}.views.${kind}`, `図形 ${viewId} が、図面にありません`);
+      if (entity.type !== "INSERT" || entity.xref !== undefined) fail(`${at}.views.${kind}`, `図形 ${viewId} が、ブロックの参照ではありません`);
+      views[kind as CadMachineViewKind] = viewId;
+    }
+    return { name, gap, views };
+  });
+  const problem = machinesProblem(machines);
+  if (problem !== null) fail(path, problem);
+  return machines;
+}
+
 /** 外部参照の情報を読む(名前は、ほかの外部参照・ブロックと重ならない。項目名は重ならない) */
 function readReferenceInfos(value: unknown, path: string, blocks: readonly CadBlock[]): ProjectReferenceInfo[] {
   const items = asArray(value ?? [], path, MAX_REFERENCES);
@@ -627,10 +656,11 @@ export function parseProject(value: unknown, loadReference?: ReferenceLoader): P
   const printStyles = readPrintStyles(raw.printStyles, "project.printStyles", layerNames);
   const layouts = readLayouts(raw.layouts, "project.layouts", layerNames, printStyles, blockByKey);
   const projectInfo = readProjectInfo(raw.projectInformation, "project.projectInformation");
+  const machines = readMachines(raw.machines, "project.machines", entities);
   const styles = asObject(raw.styles ?? {}, "project.styles");
   let document: CadDocument;
   try {
-    document = createDocument({ layers, entities, lineTypes, ltScale, groups, blocks, references, layouts, printStyles, projectInfo, pointStyle, importStats });
+    document = createDocument({ layers, entities, lineTypes, ltScale, groups, blocks, references, layouts, printStyles, projectInfo, machines, pointStyle, importStats });
   } catch (error) {
     fail("project.model", error instanceof Error ? error.message : String(error));
   }

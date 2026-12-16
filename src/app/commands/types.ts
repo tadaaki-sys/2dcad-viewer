@@ -105,6 +105,8 @@ export type AppRequest =
   /** attributes = 属性の値(Phase 20d。タグ → 値。無いタグは既定値) */
   /** 標準コンベヤを置く(Phase 27。CONVEYOR)。rotation はラジアン */
   | { type: "placeConveyor"; position: Point2D; rotation: number; length: number; width: number }
+  /** コンベヤの機械(平面・正面・側面の 3 つの図)を置く(Phase 28。MACHINE)。position は、正面図の基点(尾端の床の位置) */
+  | { type: "placeMachine"; position: Point2D; length: number; width: number; gap: number }
   // ---- パラメトリックなブロックの定義(Phase 27b) ----
   /** ブロックに、パラメータを追加する(BPARAMETER。id = 置いた参照) */
   | { type: "addBlockParameter"; id: EntityId; spec: NewParameter }

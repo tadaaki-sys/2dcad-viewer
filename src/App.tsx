@@ -163,6 +163,7 @@ import { TitleBlockSection } from "./components/TitleBlockSection";
 import type { ManualTag, TitleBlockChoice } from "./components/TitleBlockSection";
 import { moveTitleBlock, placeTitleBlock, removeTitleBlock, setLayoutFrame, setProjectInfo, setSheetInfo, setTitleBlockScale, setTitleBlockValue } from "./app/document/titleBlocks";
 import type { ProjectInfoPatch } from "./app/document/titleBlocks";
+import { placeMachine } from "./app/document/machine";
 import { addBlockParameter, placeStandardConveyor, removeBlockParameter, setInsertParameters, setParameterRange } from "./app/document/parametric";
 import { RULE_LABELS, sameRules } from "./core/block/parametric";
 import { STANDARD_TITLE_BLOCK_NAME } from "./core/layout/paperContent";
@@ -1847,6 +1848,7 @@ export default function App() {
         request.type === "createBlock" ||
         request.type === "insertBlock" ||
         request.type === "placeConveyor" ||
+        request.type === "placeMachine" ||
         request.type === "addBlockParameter" ||
         request.type === "setParameterRange" ||
         request.type === "removeBlockParameter" ||
@@ -1887,6 +1889,7 @@ export default function App() {
         (request.type === "insertBlock" && request.library !== undefined) ||
         // 標準コンベヤ(Phase 27)は、図面に定義が無ければ、ブロック表に足す
         request.type === "placeConveyor" ||
+        request.type === "placeMachine" ||
         // ブロックのパラメータの定義(Phase 27b)は、ブロック表を変える
         request.type === "addBlockParameter" ||
         request.type === "setParameterRange" ||
@@ -2093,6 +2096,15 @@ export default function App() {
             break;
           }
           applyEdit((session) => placeStandardConveyor(session, { position: request.position, rotation: request.rotation, length: request.length, width: request.width }, style.style));
+          break;
+        }
+        case "placeMachine": {
+          const style = insertStyle();
+          if (!style.ok) {
+            appendCommandLog([style.reason]);
+            break;
+          }
+          applyEdit((session) => placeMachine(session, { position: request.position, length: request.length, width: request.width, gap: request.gap }, style.style));
           break;
         }
         case "addBlockParameter":

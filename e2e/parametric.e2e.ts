@@ -5,6 +5,7 @@
 //  - DXF の書き出しの画面に、パラメータは保たれない知らせが出る
 //  - (27b)自分のブロックに BPARAMETER でパラメータを付け、BEDIT の中の BRULE で部品のきまりを決め、ライブラリに登録して、別の図面に置いても同じに伸び縮みする
 //  - (27b)BPARAMETER で範囲を変える・削除する(Undo で戻る)
+//  - (28a)MACHINE で機械(平面・正面・側面の 3 つの図)を置き、どの図で L を変えても 3 つとも連動する(Undo は 1 段階)。3 つはグループで、1 つを消すと機械から外れる
 //  - (27c)選んだコンベヤの L のグリップ(形の端のひし形)をつかんで、値を打つ・位置をクリックして、L を変える(Undo は 1 段階。範囲の外の値は断られる)
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
@@ -325,5 +326,69 @@ test.describe("parameter grips (Phase 27c)", () => {
     [placed] = await inserts(page);
     expect(placed.parameters ?? {}).toEqual({});
     expect(placed.bounds![2]).toBeCloseTo(3000, 6);
+  });
+});
+
+test.describe("machine: three views (Phase 28a)", () => {
+  test("MACHINE places the top, front and side views; L changed in one view changes all three as ONE Undo step; deleting a view leaves the others", async ({ page }) => {
+    await page.goto("/");
+    await page.getByTestId("start-new").click();
+    await expect(page.locator(".status-bar")).toContainText("新規図面", { timeout: 30_000 });
+    await ready(page);
+
+    // 長さ 3000・幅 Enter(600)・隙間 Enter(600)・正面図の基点 (0,0)
+    await typeCommand(page, "machine");
+    await expect(log(page)).toContainText("長さ L を入力してください");
+    await typeCommand(page, "3000");
+    await typeCommand(page, "");
+    await typeCommand(page, "");
+    await expect(log(page)).toContainText("正面図の基点(尾端の床の位置)を指示してください");
+    await typeCommand(page, "0,0");
+    await expect(log(page)).toContainText("機械「機械1」(L=3000・W=600)を置きました");
+    const machines = await page.evaluate(() => window.__cadDev!.machines());
+    expect(machines).toHaveLength(1);
+    expect(machines[0]).toMatchObject({ name: "機械1", gap: 600 });
+    let all = await inserts(page);
+    expect(all.map((i) => i.block).sort()).toEqual(["コンベヤ_側面", "コンベヤ_標準", "コンベヤ_正面"].sort());
+    const byBlock = (name: string) => all.find((i) => i.block === name)!;
+    expect(byBlock("コンベヤ_正面").position).toEqual({ x: 0, y: 0 });
+    // 第三角法: 正面図の真上に平面図、右に側面図
+    expect(byBlock("コンベヤ_標準").position.x).toBe(0);
+    expect(byBlock("コンベヤ_標準").position.y).toBe(800 + 600 + 300);
+    expect(byBlock("コンベヤ_側面").position).toEqual({ x: 3000 + 600 + 300, y: 0 });
+    expect((await history(page)).nextUndoLabel).toBe("機械「機械1」(L=3000・W=600)を置く");
+
+    // 正面図を選んで、L を 5000 に: 平面図・側面図も連動(Undo は 1 段階)
+    await typeCommand(page, "fit");
+    const mapping = await calibrate(page);
+    const front = byBlock("コンベヤ_正面");
+    // 3 つの図はグループなので、1 つずつ選べるように、グループ単位の選択を切る
+    await typeCommand(page, "pickstyle");
+    await click(page, mapping, 1500, front.position.y + 800); // 正面図のフレームの上の縁
+    await expect(propertyPanel(page)).toContainText("Parameter L3000");
+    await page.getByTestId("property-parameter-L").fill("5000");
+    await page.getByTestId("property-parameter-L").press("Enter");
+    await expect(propertyPanel(page)).toContainText("Parameter L5000");
+    all = await inserts(page);
+    expect(byBlock("コンベヤ_標準").parameters).toEqual({ L: 5000 });
+    expect(byBlock("コンベヤ_正面").parameters).toEqual({ L: 5000 });
+    expect(byBlock("コンベヤ_側面").position.x).toBeCloseTo(3000 + 2000 + 600 + 300, 6);
+    expect(byBlock("コンベヤ_標準").attributes).toMatchObject({ L: "5000" });
+    expect(byBlock("コンベヤ_正面").attributes).toMatchObject({ L: "5000" });
+    expect((await history(page)).nextUndoLabel).toContain("寸法を変更");
+    await press(page, "Control+z");
+    all = await inserts(page);
+    expect(byBlock("コンベヤ_標準").parameters ?? {}).toEqual({});
+    expect(byBlock("コンベヤ_側面").position.x).toBeCloseTo(3900, 6);
+    expect((await history(page)).nextUndoLabel).toBe("機械「機械1」(L=3000・W=600)を置く");
+    await press(page, "Control+y");
+    all = await inserts(page);
+    expect(byBlock("コンベヤ_側面").position.x).toBeCloseTo(5900, 6);
+
+    // 側面図を削除すると、機械には、ほかの 2 つが残る(Undo で、3 つに戻る)
+    await page.evaluate((id) => window.__cadDev!.removeEntity(id), byBlock("コンベヤ_側面").id);
+    expect(Object.keys((await page.evaluate(() => window.__cadDev!.machines()))[0].views).sort()).toEqual(["front", "top"]);
+    await press(page, "Control+z");
+    expect(Object.keys((await page.evaluate(() => window.__cadDev!.machines()))[0].views).sort()).toEqual(["front", "side", "top"]);
   });
 });

@@ -22,6 +22,39 @@ function start(overrides: Partial<AppCommandContext> = {}) {
   return { s: createAppCommandSession(() => context), previews };
 }
 
+describe("MACHINE", () => {
+  it("asks for L, W, the gap (Enter = default) and the front view's base point, previews the three outlines, and requests the machine", () => {
+    const { s } = start();
+    expect(s.submitText("machine").active?.prompt).toContain("長さ L を入力してください(1000〜100000 mm。Enter = 3000)");
+    expect(s.submitText("4000").active?.prompt).toContain("幅 W を入力してください(200〜5000 mm。Enter = 600)");
+    expect(s.submitText("").active?.prompt).toContain("図の間の隙間を入力してください(0〜100000 mm。Enter = 600)");
+    expect(s.submitText("-5").messages[0]).toContain("0〜100000");
+    const at = s.submitText("300").active;
+    expect(at?.prompt).toContain("正面図の基点(尾端の床の位置)");
+    expect(at?.prompt).toContain("L=4000・W=600・隙間 300");
+    const shapes = s.previewAt({ x: 100, y: 50 });
+    expect(shapes).toHaveLength(3);
+    const done = s.submitPoint({ x: 100, y: 50 });
+    expect(done.requests).toEqual([{ type: "placeMachine", position: { x: 100, y: 50 }, length: 4000, width: 600, gap: 300 }]);
+    expect(done.active).toBeNull();
+  });
+
+  it("remembers the last values; Enter at the point ends without placing; refused in the block editor and without a drawing", () => {
+    const { s } = start();
+    s.submitText("MACH");
+    s.submitText("4500");
+    s.submitText("700");
+    s.submitText("250");
+    expect(s.submitText("").messages[0]).toContain("終了しました");
+    const again = s.submitText("machine");
+    expect(again.active?.prompt).toContain("Enter = 4500");
+    expect(s.submitText("").active?.prompt).toContain("Enter = 700");
+    expect(s.submitText("").active?.prompt).toContain("Enter = 250");
+    expect(start({ isDocumentOpen: false }).s.submitText("machine").messages).toEqual([NO_DOCUMENT_MESSAGE]);
+    expect(start({ blockEditing: "X" }).s.submitText("machine").messages).toEqual([IN_BLOCK_EDITOR_MESSAGE]);
+  });
+});
+
 describe("CONVEYOR", () => {
   it("asks for L, W (Enter = default), the tail point and the direction, then requests the conveyor", () => {
     const { s, previews } = start();

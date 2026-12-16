@@ -29,6 +29,22 @@ export type CadGroup = {
   ids: readonly string[];
 };
 
+/** 機械(コンベヤ)の図の種類(Phase 28): 平面図・正面図・側面図 */
+export type CadMachineViewKind = "top" | "front" | "side";
+
+/**
+ * 機械(Phase 28。要件 43・44): 1台のコンベヤを、平面・正面・側面の 3 つの図(ブロックの参照)として管理する。
+ * views は、各図の参照(INSERT)の ID。無い図は、キーが無い(削除した・表示しない)。1つの参照は、1つの機械の1つの図にだけなる。
+ * L・W の値は、各図の参照が持つ(同じ名前のパラメータは、どの図で変えても、ほかの図が連動する)。gap は、配置のときの図の間の隙間(mm)。
+ */
+export type CadMachine = {
+  /** 機械の名前(大文字小文字を区別せずに重ならない) */
+  name: string;
+  /** 図の間の隙間(mm。配置の規則に使う) */
+  gap: number;
+  views: Readonly<Partial<Record<CadMachineViewKind, string>>>;
+};
+
 /** 線種の定義。elements は DXF の LTYPE と同じ要素列(正=線、負=空き、0=点)。長さは図面の単位(mm)で、全体の線種尺度(ltScale)を掛ける前の値 */
 export type CadLineType = {
   name: string;

@@ -3,7 +3,8 @@
 import type { CadDocument } from "../model/document";
 import { parseNewEntityCounter } from "../model/ids";
 import type { EntityId } from "../model/ids";
-import type { CadBlock, CadEntity, CadGroup, CadLayer, CadLayout, CadReference, PrintStyle, ProjectInfo } from "../../types/cad";
+import type { CadBlock, CadEntity, CadGroup, CadLayer, CadLayout, CadMachine, CadReference, PrintStyle, ProjectInfo } from "../../types/cad";
+import { machinesProblem } from "../machine/machineRules";
 import type { Change, ChangeSet } from "./changeSet";
 import { MAX_LAYOUT_COORDINATE, MAX_VIEWPORTS, viewportProblem } from "../layout/layoutRules";
 import { titleBlockProblem } from "../layout/paperContent";
@@ -16,7 +17,7 @@ export type ApplyResult = { ok: true; document: CadDocument } | { ok: false; err
 
 /** layers・ltScale・groups・blocks・references・layouts・printStyles は、この変更でレイヤー表・線種尺度・グループ表・ブロック表・外部参照の表・レイアウトの表・印刷スタイルの表が変わったときだけ入る */
 type Applied =
-  | { ok: true; entities: CadEntity[]; nextNewId: number; layers?: CadLayer[]; ltScale?: number; groups?: CadGroup[]; blocks?: CadBlock[]; references?: CadReference[]; layouts?: CadLayout[]; printStyles?: PrintStyle[]; projectInfo?: ProjectInfo }
+  | { ok: true; entities: CadEntity[]; nextNewId: number; layers?: CadLayer[]; ltScale?: number; groups?: CadGroup[]; blocks?: CadBlock[]; references?: CadReference[]; layouts?: CadLayout[]; printStyles?: PrintStyle[]; projectInfo?: ProjectInfo; machines?: readonly CadMachine[] }
   | { ok: false; error: string };
 
 /** レイヤーの定義(名前・色・線種・線の太さ・ロック)が同じか。表示・非表示は履歴の対象外なので、比べない */
@@ -49,6 +50,25 @@ function checkGroups(original: CadDocument, result: ApplyResult, changes: readon
         if (seen.has(id)) return fail(`図形 ${id} が、2つのグループに入ることになります`);
         seen.add(id);
       }
+    }
+  }
+  return result;
+}
+
+/**
+ * 機械の表の整合を確かめる(Phase 28): どの機械の図の ID も、図面にあるブロックの参照(INSERT。外部参照ではない)を指すこと。
+ * 機械の表が空なら、何もしない(機械を使わない図面の適用を遅くしない)。
+ */
+function checkMachines(result: ApplyResult): ApplyResult {
+  if (!result.ok) return result;
+  const document = result.document;
+  if (document.machines.length === 0) return result;
+  for (const machine of document.machines) {
+    for (const id of Object.values(machine.views)) {
+      const at = id === undefined ? undefined : document.indexById.get(id);
+      const entity = at === undefined ? undefined : document.entities[at];
+      if (entity === undefined) return fail(`機械「${machine.name}」の図 ${id} が、図面に無くなります`);
+      if (entity.type !== "INSERT" || entity.xref !== undefined) return fail(`機械「${machine.name}」の図 ${id} が、ブロックの参照ではなくなります`);
     }
   }
   return result;
@@ -200,7 +220,7 @@ export function applyChangeSet(document: CadDocument, changeSet: ChangeSet): App
   if (changeSet.changes.length === 0) return fail("変更がありません");
   const bulk = applyBulk(document, changeSet.changes);
   const result = bulk !== null ? finish(document, bulk) : (applyStructured(document, changeSet.changes) ?? finish(document, applySequentially(document, changeSet.changes)));
-  return checkBlocks(document, checkGroups(document, result, changeSet.changes), changeSet.changes);
+  return checkMachines(checkBlocks(document, checkGroups(document, result, changeSet.changes), changeSet.changes));
 }
 
 /** 図形の並びの位置を変えない変更(置き換え・グループ表・ブロック表の変更)。高速経路の前後に、1件ずつ適用してよい */
@@ -221,7 +241,8 @@ const isSideChange = (change: Change): boolean =>
   change.kind === "printStyleAdd" ||
   change.kind === "printStyleRemove" ||
   change.kind === "printStyleReplace" ||
-  change.kind === "projectInfo";
+  change.kind === "projectInfo" ||
+  change.kind === "machines";
 
 /**
  * 「並びの位置を変えない変更 → 削除だけの並び → 追加だけの並び → 並びの位置を変えない変更」の形の変更を、
@@ -261,7 +282,7 @@ function applyStructured(document: CadDocument, changes: readonly Change[]): App
 /** 1件ずつ順に適用する方法だけで適用する(高速経路を通らない)。高速経路と結果が同じことを、テストで確かめるために使う */
 export function applyChangeSetSequentially(document: CadDocument, changeSet: ChangeSet): ApplyResult {
   if (changeSet.changes.length === 0) return fail("変更がありません");
-  return checkBlocks(document, checkGroups(document, finish(document, applySequentially(document, changeSet.changes)), changeSet.changes), changeSet.changes);
+  return checkMachines(checkBlocks(document, checkGroups(document, finish(document, applySequentially(document, changeSet.changes)), changeSet.changes), changeSet.changes));
 }
 
 function finish(document: CadDocument, applied: Applied): ApplyResult {
@@ -276,7 +297,7 @@ function finish(document: CadDocument, applied: Applied): ApplyResult {
     indexById = rebuilt;
   }
   const next: CadDocument = { ...document, entities, indexById, nextNewId };
-  if (applied.layers === undefined && applied.ltScale === undefined && applied.groups === undefined && applied.blocks === undefined && applied.references === undefined && applied.layouts === undefined && applied.printStyles === undefined && applied.projectInfo === undefined) return { ok: true, document: next };
+  if (applied.layers === undefined && applied.ltScale === undefined && applied.groups === undefined && applied.blocks === undefined && applied.references === undefined && applied.layouts === undefined && applied.printStyles === undefined && applied.projectInfo === undefined && applied.machines === undefined) return { ok: true, document: next };
   return {
     ok: true,
     document: {
@@ -289,6 +310,7 @@ function finish(document: CadDocument, applied: Applied): ApplyResult {
       ...(applied.layouts === undefined ? {} : { layouts: applied.layouts }),
       ...(applied.printStyles === undefined ? {} : { printStyles: applied.printStyles }),
       ...(applied.projectInfo === undefined ? {} : { projectInfo: applied.projectInfo }),
+      ...(applied.machines === undefined ? {} : { machines: applied.machines }),
     },
   };
 }
@@ -383,6 +405,7 @@ function applySequentially(document: CadDocument, changes: readonly Change[]): A
   let layouts: CadLayout[] | null = null;
   let printStyles: PrintStyle[] | null = null;
   let projectInfo: ProjectInfo | null = null;
+  let machines: readonly CadMachine[] | null = null;
   const structural = changes.some((c) => c.kind === "layerAdd" || c.kind === "layerRemove" || (c.kind === "layerReplace" && c.before.name !== c.after.name));
   const layerExists = (name: string) => document.layerIndexByName.has(name);
 
@@ -513,6 +536,13 @@ function applySequentially(document: CadDocument, changes: readonly Change[]): A
       projectInfo = change.after;
       continue;
     }
+    if (change.kind === "machines") {
+      if (change.before !== (machines ?? document.machines)) return fail(`${where}: 機械の表が、変更の前と一致しません`);
+      const bad = machinesProblem(change.after);
+      if (bad !== null) return fail(`${where}: ${bad}`);
+      machines = change.after;
+      continue;
+    }
     if (change.kind === "layoutAdd" || change.kind === "layoutRemove" || change.kind === "layoutReplace") {
       if (layouts === null) layouts = document.layouts.slice();
       const index = change.index;
@@ -635,6 +665,7 @@ function applySequentially(document: CadDocument, changes: readonly Change[]): A
     ...(layouts === null ? {} : { layouts }),
     ...(printStyles === null ? {} : { printStyles }),
     ...(projectInfo === null ? {} : { projectInfo }),
+    ...(machines === null ? {} : { machines }),
   };
 }
 

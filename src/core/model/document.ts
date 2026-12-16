@@ -1,6 +1,6 @@
 // ドキュメントモデル(編集の正本)。React・DOM・DXFパーサーに依存しない(src/core/boundary.test.ts で確認している)。
 // Phase 1a では、読み取りの関数だけを持つ。変更(追加・削除・移動)は、コマンドとUndoの Phase で足す。
-import type { CadBlock, CadEntity, CadGroup, CadLayer, CadLayout, PrintStyle, CadLineType, CadModelStats, CadPointStyle, CadReference, ProjectInfo } from "../../types/cad";
+import type { CadBlock, CadEntity, CadGroup, CadLayer, CadLayout, CadMachine, PrintStyle, CadLineType, CadModelStats, CadPointStyle, CadReference, ProjectInfo } from "../../types/cad";
 import { EMPTY_PROJECT_INFO } from "../project/projectInfo";
 import { buildLineTypeTable } from "../style/lineTypes";
 import { newEntityId } from "./ids";
@@ -47,6 +47,8 @@ export type CadDocument = {
   readonly printStyles: readonly PrintStyle[];
   /** 案件情報(Phase 26。要件 58)。表題欄・PDF のファイル名に使う */
   readonly projectInfo: ProjectInfo;
+  /** 機械の表(Phase 28)。どの機械の図の ID も、図面にあるブロックの参照を指す(適用のたびに確かめる) */
+  readonly machines: readonly CadMachine[];
   readonly pointStyle: CadPointStyle;
   /** 取り込み時の統計(未対応の図形の件数など)。新規に作ったドキュメントでは null */
   readonly importStats: CadModelStats | null;
@@ -73,6 +75,8 @@ export type CreateDocumentInput = {
   printStyles?: readonly PrintStyle[];
   /** 案件情報。省略すると、どの項目も空 */
   projectInfo?: ProjectInfo;
+  /** 機械の表。省略すると、機械なし */
+  machines?: readonly CadMachine[];
   pointStyle?: CadPointStyle;
   importStats?: CadModelStats | null;
 };
@@ -106,6 +110,7 @@ export function createDocument(input: CreateDocumentInput): CadDocument {
     layouts: input.layouts ?? [],
     printStyles: input.printStyles ?? [],
     projectInfo: input.projectInfo ?? EMPTY_PROJECT_INFO,
+    machines: input.machines ?? [],
     pointStyle: input.pointStyle ?? DEFAULT_POINT_STYLE,
     importStats: input.importStats ?? null,
     nextNewId: 0,

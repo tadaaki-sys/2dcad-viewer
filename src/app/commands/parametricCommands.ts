@@ -3,6 +3,8 @@
 // React にも画面にも依存しない。図面は直接変更せず、依頼を返す(app/document/parametric.ts が適用する)。
 // 前回の長さ・幅を覚えておき、Enter で同じ寸法にできる。寸法は、置いたあとにプロパティ欄でも変えられる。
 import { STANDARD_CONVEYOR_LENGTH, STANDARD_CONVEYOR_WIDTH } from "../../core/block/standardConveyor";
+import { DEFAULT_MACHINE_GAP, MAX_MACHINE_GAP } from "../../core/machine/machineRules";
+import { machineOutlinePreview } from "../../core/machine/machinePreview";
 import { formatParameter, MAX_PARAMETER_VALUE, MAX_PARAMETERS, parameterNameProblem, parameterValueProblem, roundParameter, RULE_LABELS } from "../../core/block/parametric";
 import type { CadBlockParameter, CadParametricRule, Point2D } from "../../types/cad";
 import { isSamePoint } from "../drawing/newEntities";
@@ -99,6 +101,55 @@ function createConveyorCommand(): AppCommandDefinition {
           last = { length, width };
           return pointStep(context, last);
         }),
+      );
+    },
+  };
+}
+
+// ---- MACHINE(Phase 28) ----
+
+function machinePointStep(size: Size, gap: number): Step {
+  const step: Step = {
+    type: "prompt",
+    prompt: `機械(L=${formatParameter(size.length)}・W=${formatParameter(size.width)}・隙間 ${formatParameter(gap)})の、正面図の基点(尾端の床の位置)を指示してください`,
+    expect: "point",
+    acceptsEnter: true,
+    preview: (cursor) => machineOutlinePreview(cursor, size, gap),
+    onInput: (input) => {
+      if (input.kind === "enter") return { type: "done", messages: [endedMessage("MACHINE", "機械は置かれませんでした")] };
+      if (input.kind !== "point") return step;
+      return { type: "done", requests: [{ type: "placeMachine", position: input.point, ...size, gap }] };
+    },
+  };
+  return step;
+}
+
+function createMachineCommand(): AppCommandDefinition {
+  let last: Size & { gap: number } = { length: STANDARD_CONVEYOR_LENGTH, width: STANDARD_CONVEYOR_WIDTH, gap: DEFAULT_MACHINE_GAP };
+  return {
+    name: "MACHINE",
+    aliases: ["MACH"],
+    description: "コンベヤの機械を置く(平面・正面・側面の 3 つの図。L・W は、どの図で変えても 3 つとも変わる)",
+    start: (context) => {
+      if (!context.isDocumentOpen) return { type: "done", messages: [NO_DOCUMENT_MESSAGE] };
+      if (!context.editing.ready) return { type: "done", messages: [NOT_READY_MESSAGE] };
+      // 図面に定義が無ければ、ブロック表に足すので、ブロック編集の最中は断る
+      if (context.blockEditing !== undefined && context.blockEditing !== null) return { type: "done", messages: [IN_BLOCK_EDITOR_MESSAGE] };
+      if (!context.drawTarget.ok) return { type: "done", messages: [context.drawTarget.reason] };
+      const { length: lengthParameter, width: widthParameter } = context.editing.conveyorParameters();
+      return sizeStep(lengthParameter, "長さ", last.length, (length) =>
+        sizeStep(widthParameter, "幅", last.width, (width) =>
+          numberStep(
+            `図の間の隙間を入力してください(0〜${formatParameter(MAX_MACHINE_GAP)} mm。Enter = ${formatParameter(last.gap)})`,
+            last.gap,
+            (value) => (value >= 0 && value <= MAX_MACHINE_GAP ? null : `隙間は、0〜${formatParameter(MAX_MACHINE_GAP)} mm にしてください`),
+            (gap) => {
+              last = { length, width, gap };
+              return machinePointStep({ length, width }, gap);
+            },
+            "機械は置かれませんでした",
+          ),
+        ),
       );
     },
   };
@@ -353,6 +404,7 @@ function bruleStart(context: AppCommandContext) {
 
 export const PARAMETRIC_COMMANDS: readonly AppCommandDefinition[] = [
   createConveyorCommand(),
+  createMachineCommand(),
   {
     name: "BPARAMETER",
     aliases: ["BPARAM"],

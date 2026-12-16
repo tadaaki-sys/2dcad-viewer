@@ -1,7 +1,8 @@
 // パラメトリックなブロック(Phase 27)の操作を、図面に適用する: 標準コンベヤを置く(CONVEYOR)・参照の L・W などを変える(プロパティ欄)。
 // React にも画面にも依存しない。どれも、DocumentSession.apply を通る1つの変更(Undo は1段階)。
 // パラメータと同じ名前のタグの属性(L・W)は、値を変えると、自動でその値になる。
-import { attributeDefinitionsOf, initialAttributes } from "../../core/block/blockAttributes";
+import { initialAttributes } from "../../core/block/blockAttributes";
+import { withParameters } from "../../core/block/insertParameters";
 import { definitionPoint, isXref } from "../../core/block/blockGeometry";
 import { findParameter, formatParameter, isStretched, MAX_PARAMETERS, parameterValueProblem, parameterValues, parametricProblem, roundParameter } from "../../core/block/parametric";
 import { createStandardConveyor, STANDARD_CONVEYOR_NAME } from "../../core/block/standardConveyor";
@@ -12,6 +13,7 @@ import type { EntityId } from "../../core/model";
 import type { CadBlock, CadBlockParameter, CadBlockParametric, CadEntity, CadInsert, Point2D } from "../../types/cad";
 import type { CadDocument } from "../../core/model";
 import { applyRedefinition } from "./blocks";
+import { machineSiblingProblem } from "./machine";
 import type { InsertStyle } from "./blocks";
 import type { DocumentSession } from "./documentSession";
 import type { Editability } from "./editability";
@@ -30,28 +32,6 @@ export function insertParametersOf(insert: CadInsert): InsertParameter[] {
 }
 
 /**
- * 値をそろえた参照: パラメータ(作図した長さと同じ値は書かない。全部が同じなら、parameters を持たない)と、
- * パラメータと同じ名前のタグの属性の値
- */
-function withParameters(insert: CadInsert, values: Readonly<Record<string, number>>): CadInsert {
-  const parametric = insert.block.parametric!;
-  const stored: Record<string, number> = {};
-  for (const parameter of parametric.parameters) {
-    const value = values[parameter.name];
-    if (value !== parameter.base) stored[parameter.name] = value;
-  }
-  const { parameters: _old, ...rest } = insert;
-  void _old;
-  const next: CadInsert = Object.keys(stored).length === 0 ? rest : { ...rest, parameters: stored };
-  const tags = new Set(attributeDefinitionsOf(insert.block).map((definition) => definition.tag));
-  const linked = parametric.parameters.filter((parameter) => tags.has(parameter.name.toUpperCase()));
-  if (linked.length === 0) return next;
-  const attributes: Record<string, string> = { ...(insert.attributes ?? initialAttributes(insert.block) ?? {}) };
-  for (const parameter of linked) attributes[parameter.name.toUpperCase()] = formatParameter(values[parameter.name]);
-  return { ...next, attributes };
-}
-
-/**
  * 参照 id のパラメータの値を変える(values: パラメータの名前[大文字小文字を区別しない] → 値)。
  * 定義に無い名前・範囲の外の値は断る。値が変わらなければ、断る(Undo の段階を作らない)
  */
@@ -63,6 +43,9 @@ export function setInsertParameters(session: DocumentSession, editability: Edita
   if (why !== null) return fail(`${NAME}できません: ${why}`);
   const parametric = insert.block.parametric;
   if (parametric === undefined) return fail(`${NAME}できません: ブロック「${insert.block.name}」はパラメトリックではありません`);
+  // 機械の図(Phase 28)は、ほかの図も連動して変わる。編集できない図があれば、断る
+  const siblings = machineSiblingProblem(session.document, editability, id);
+  if (siblings !== null) return fail(`${NAME}できません: ${siblings}`);
   const current = parameterValues(insert);
   const next = { ...current };
   const given = new Set<string>();
