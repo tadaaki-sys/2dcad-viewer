@@ -74,6 +74,8 @@ export type AppRequest =
   | { type: "moveToLayer"; ids: readonly EntityId[]; layer: string }
   /** グリップ(図形の中の番号 index)を、point へ動かす(GRIPEDIT)。1つの依頼が、Undoの1段階 */
   | { type: "moveGrip"; id: EntityId; index: number; point: Point2D }
+  /** パラメータのグリップ(ブロックの参照の寸法。番号 index)に、値そのものを入れる(GRIPEDIT の数値入力)。範囲の外は断る。1つの依頼が、Undoの1段階 */
+  | { type: "setGripParameter"; id: EntityId; index: number; value: number }
   /** 折れ線の、point に最も近い線分に、頂点を足す(VERTEXADD)。1つの依頼が、Undoの1段階 */
   | { type: "addVertex"; id: EntityId; point: Point2D }
   /** 折れ線の、point の近くの頂点を削除する(VERTEXDEL)。1つの依頼が、Undoの1段階 */
@@ -278,6 +280,8 @@ export type AppEditing = {
   takePendingGrip: () => GripTarget | null;
   /** グリップを動かしたあとの形の仮表示を作る関数を返す(カーソルの位置を渡すと、動かした形を返す。動かせない位置では空) */
   createGripPreview: (id: EntityId, index: number) => (cursor: Point2D) => readonly PreviewShape[];
+  /** パラメータのグリップ(ブロックの参照の寸法)なら、そのパラメータの名前・いまの値・範囲。ほかのグリップなら null */
+  parameterGripInfo: (id: EntityId, index: number) => { name: string; value: number; min: number; max: number } | null;
   /** OFFSET の仮表示を作る関数を返す(距離[null = 通過点]とカーソルの位置を渡すと、写した形を返す) */
   createOffsetPreview: (id: EntityId) => (distance: number | null, cursor: Point2D) => readonly PreviewShape[];
   /** BREAK の仮表示を作る関数を返す(第2点を渡すと、切断したあとに残る形を返す) */
@@ -338,6 +342,7 @@ export const NO_EDITING: AppEditing = {
   anchorsAt: (points) => points.map(() => null),
   takePendingGrip: () => null,
   createGripPreview: () => () => [],
+  parameterGripInfo: () => null,
   groupNameOf: () => null,
   blockNames: () => [],
   blockNameOf: () => null,

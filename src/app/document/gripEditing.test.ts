@@ -2,10 +2,14 @@
 import { describe, expect, it } from "vitest";
 import { createDocument } from "../../core/model";
 import { createDashFactory, buildLineTypeTable } from "../../core/style/lineTypes";
-import type { CadDimension, CadEntity, CadLayer, Point2D } from "../../types/cad";
+import type { CadDimension, CadEntity, CadInsert, CadLayer, Point2D } from "../../types/cad";
+import { createStandardConveyor } from "../../core/block/standardConveyor";
+import { parameterGripIndex, parameterGripOf } from "../../core/grip/parameterGrips";
+import { placeStandardConveyor } from "./parametric";
+import { withLockedLayers } from "./editability";
 import { createEditability } from "./editability";
 import { DocumentSession } from "./documentSession";
-import { addVertexAt, deleteVertexAt, moveGrip, setGeometryProperty, setPolylinesClosed } from "./gripEditing";
+import { addVertexAt, deleteVertexAt, moveGrip, setGeometryProperty, setParameterGrip, setPolylinesClosed } from "./gripEditing";
 import { setStyleProperty } from "./propertyEditing";
 
 const pt = (x: number, y: number): Point2D => ({ x, y });
@@ -21,6 +25,8 @@ function setup(entities: CadEntity[]) {
   return { session, editability: createEditability(null) };
 }
 const get = (session: DocumentSession, id: string) => session.document.entities.find((e) => e.id === id)!;
+
+const CONVEYOR_MAX_L = createStandardConveyor().parametric!.parameters[0].max;
 
 describe("moveGrip", () => {
   it("moves a line end as ONE undo step; Undo restores the very same object; no source record on a new figure", () => {
@@ -242,5 +248,53 @@ describe("setStyleProperty", () => {
     const result = setStyleProperty(imported, createEditability(null), ["e0"], { kind: "color", value: "#000000" });
     expect(result.ok).toBe(false);
     expect(session.canUndo).toBe(false);
+  });
+});
+
+describe("parameter grips of a parametric reference (Phase 27c)", () => {
+  function conveyor() {
+    const session = new DocumentSession(createDocument({ layers: LAYERS, entities: [] }));
+    const editability = createEditability(null);
+    placeStandardConveyor(session, { position: pt(0, 0), rotation: 0, length: 3000, width: 600 }, { layer: "0", color: "#ffffff" });
+    const insert = () => session.document.entities[0] as CadInsert;
+    return { session, editability, insert };
+  }
+
+  it("dragging L's grip changes L as ONE undo step (the attribute L follows); the same value is refused", () => {
+    const { session, editability, insert } = conveyor();
+    const grip = parameterGripOf(insert(), parameterGripIndex(0))!;
+    const result = moveGrip(session, editability, insert().id, grip.index, pt(grip.point.x + 1500, grip.point.y));
+    expect(result.ok, result.message).toBe(true);
+    expect(insert().parameters).toEqual({ L: 4500 });
+    expect(insert().attributes).toMatchObject({ L: "4500", W: "600" });
+    expect(session.nextUndoLabel).toContain("寸法を変更");
+    session.undo();
+    expect(insert().parameters).toBeUndefined();
+    expect(insert().attributes).toMatchObject({ L: "3000" });
+    expect(moveGrip(session, editability, insert().id, grip.index, grip.point).ok).toBe(false);
+  });
+
+  it("the drag stops at the range end; typing a value out of range is refused and changes nothing", () => {
+    const { session, editability, insert } = conveyor();
+    const grip = parameterGripOf(insert(), parameterGripIndex(0))!;
+    expect(moveGrip(session, editability, insert().id, grip.index, pt(grip.point.x + 9_999_999, grip.point.y)).ok).toBe(true);
+    expect(insert().parameters!.L).toBe(CONVEYOR_MAX_L);
+    const before = insert();
+    const refused = setParameterGrip(session, editability, insert().id, grip.index, CONVEYOR_MAX_L + 1);
+    expect(refused.ok).toBe(false);
+    expect(refused.message).toContain("にしてください");
+    expect(insert()).toBe(before);
+    expect(setParameterGrip(session, editability, insert().id, grip.index, 2000).ok).toBe(true);
+    expect(insert().parameters!.L).toBe(2000);
+  });
+
+  it("refuses an ordinary grip number, a missing reference and a layer that was locked after placing", () => {
+    const { session, insert } = conveyor();
+    const grip = parameterGripOf(insert(), parameterGripIndex(1))!;
+    const lockedDocument = createDocument({ layers: [{ ...LAYERS[0], locked: true }], entities: session.document.entities as CadEntity[] });
+    expect(setParameterGrip(session, withLockedLayers(createEditability(null), () => lockedDocument), insert().id, grip.index, 700).ok).toBe(false);
+    expect(setParameterGrip(session, createEditability(null), insert().id, grip.index, 700).ok).toBe(true);
+    expect(setParameterGrip(session, createEditability(null), insert().id, 5, 700).ok).toBe(false);
+    expect(setParameterGrip(session, createEditability(null), "n99", grip.index, 700).ok).toBe(false);
   });
 });

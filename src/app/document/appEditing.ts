@@ -9,11 +9,12 @@ import { composeAffine, rotationMatrix, scaleMatrix, translationMatrix } from ".
 import type { EntityId } from "../../core/model";
 import type { CadBlock, CadEntity, CadInsert, CadReference } from "../../types/cad";
 import { attributeDefinitionsOf } from "../../core/block/blockAttributes";
-import { insertParametersProblem, isStretched } from "../../core/block/parametric";
+import { insertParametersProblem, isStretched, parameterValues } from "../../core/block/parametric";
 import { createStandardConveyor, STANDARD_CONVEYOR_NAME } from "../../core/block/standardConveyor";
 import { entryTopBlock } from "../../core/block/blockLibrary";
 import type { LibraryEntry } from "../../core/block/blockLibrary";
 import { createGripPreview } from "../../core/grip/gripPreview";
+import { isParameterGripIndex, parameterGripOf } from "../../core/grip/parameterGrips";
 import { groupOf } from "../../core/group/groups";
 import { BUILTIN_CONVEYOR_PARAMETERS } from "../commands/types";
 import type { AppEditing, BlockSource, GripTarget, PartRulesInfo } from "../commands/types";
@@ -126,6 +127,13 @@ export function createAppEditing(sources: AppEditingSources): AppEditing {
     groupNameOf: (id) => {
       const session = sources.getSession();
       return session === null ? null : (groupOf(session.document.groups, id)?.name ?? null);
+    },
+    parameterGripInfo: (id, index) => {
+      const session = sources.getSession();
+      const entity = session === null ? undefined : getEntity(session.document, id);
+      if (entity === undefined || entity.type !== "INSERT" || !isParameterGripIndex(index)) return null;
+      const grip = parameterGripOf(entity, index);
+      return grip === null ? null : { name: grip.parameter.name, value: parameterValues(entity)[grip.parameter.name], min: grip.parameter.min, max: grip.parameter.max };
     },
     createGripPreview: (id, index) => {
       const session = sources.getSession();

@@ -5,6 +5,7 @@ import { replaceEntitiesChangeSet } from "../../core/history";
 import { getEntity } from "../../core/model";
 import type { EntityId } from "../../core/model";
 import { applyGrip } from "../../core/grip/grips";
+import { isParameterGripIndex, parameterGripOf, parameterGripValue } from "../../core/grip/parameterGrips";
 import { deleteVertexNear, insertVertexNear, setPolylineClosed } from "../../core/vertex/vertexOps";
 import type { VertexEdit } from "../../core/vertex/vertexOps";
 import { geometryValueOf, withGeometryValue } from "../../core/geometry/propertyGeometry";
@@ -13,6 +14,7 @@ import type { CadEntity, Point2D } from "../../types/cad";
 import type { Editability } from "./editability";
 import type { DocumentSession } from "./documentSession";
 import { movedEntity, reshapedSourceRecord } from "./editing";
+import { setInsertParameters } from "./parametric";
 import type { EditOutcome } from "./editing";
 
 function fail(message: string): EditOutcome {
@@ -51,6 +53,12 @@ function applyReplacement(session: DocumentSession, before: CadEntity, after: Ca
 export function moveGrip(session: DocumentSession, editability: Editability, id: EntityId, index: number, target: Point2D): EditOutcome {
   const found = editableEntity(session, editability, id, "グリップを動かす");
   if (!found.ok) return found;
+  // パラメトリックなブロックの、パラメータのグリップ(Phase 27c): 動かした位置から新しい値を決めて、寸法を変える(属性の値も合わせる)
+  if (found.entity.type === "INSERT" && isParameterGripIndex(index)) {
+    const value = parameterGripValue(found.entity, index, target);
+    if (!value.ok) return fail(`グリップを動かせませんでした: ${value.error}`);
+    return setInsertParameters(session, editability, id, { [value.grip.parameter.name]: value.value });
+  }
   const edit = applyGrip(found.entity, index, target);
   if (!edit.ok) return fail(`グリップを動かせませんでした: ${edit.error}`);
   let after: CadEntity;
@@ -61,6 +69,15 @@ export function moveGrip(session: DocumentSession, editability: Editability, id:
   }
   const failed = applyReplacement(session, found.entity, after, "グリップで編集", "グリップを動かす");
   return failed ?? { ok: true, message: "グリップを動かしました" };
+}
+
+/** パラメータのグリップに、値そのものを入れる(数値入力)。範囲の外は、収めずに断る */
+export function setParameterGrip(session: DocumentSession, editability: Editability, id: EntityId, index: number, value: number): EditOutcome {
+  const found = editableEntity(session, editability, id, "寸法を変更");
+  if (!found.ok) return found;
+  const grip = found.entity.type === "INSERT" && isParameterGripIndex(index) ? parameterGripOf(found.entity, index) : null;
+  if (grip === null) return fail("寸法を変更できませんでした: そのグリップは、この図形にありません");
+  return setInsertParameters(session, editability, id, { [grip.parameter.name]: value });
 }
 
 function applyVertexEdit(session: DocumentSession, before: CadEntity, edit: VertexEdit, label: string, noun: string): EditOutcome | null {

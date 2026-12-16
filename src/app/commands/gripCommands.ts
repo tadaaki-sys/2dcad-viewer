@@ -5,6 +5,7 @@
 // 吸着・ORTHO/POLAR・数値入力(長さ・角度)・Esc が、そのまま使える。
 import { endedMessage, NOT_READY_MESSAGE, startWithTargets } from "./editCommands";
 import type { Step } from "./editCommands";
+import { formatParameter } from "../../core/block/parametric";
 import { NO_DOCUMENT_MESSAGE } from "./types";
 import type { AppCommandDefinition } from "./types";
 
@@ -41,15 +42,23 @@ export const GRIP_COMMANDS: readonly AppCommandDefinition[] = [
       const grip = context.editing.takePendingGrip();
       if (grip === null) return { type: "done", messages: ["GRIPEDIT: 動かすグリップが指定されていません(図形を選んで、グリップをクリックしてください)"] };
       const preview = context.editing.createGripPreview(grip.id, grip.index);
+      // パラメータのグリップ(ブロックの参照の寸法。Phase 27c)は、数値入力が、新しい値そのもの
+      const parameter = context.editing.parameterGripInfo(grip.id, grip.index);
+      const range = parameter === null ? "" : `${formatParameter(parameter.min)}〜${formatParameter(parameter.max)}`;
       const step: Step = {
         type: "prompt",
-        prompt: "グリップの新しい位置を指示してください(Esc で取り消し)",
+        prompt:
+          parameter === null
+            ? "グリップの新しい位置を指示してください(Esc で取り消し)"
+            : `${parameter.name} の新しい位置を指示するか、値を入力してください(いま ${formatParameter(parameter.value)}、範囲 ${range}。Esc で取り消し)`,
         expect: "point",
         acceptsEnter: true,
+        ...(parameter === null ? {} : { acceptsDistance: true, numberMeaning: "plain" as const }),
         basePoint: grip.point,
         preview: (cursor) => preview(cursor),
         onInput: (input) => {
           if (input.kind === "enter") return { type: "done", messages: [endedMessage("GRIPEDIT")] };
+          if (input.kind === "distance" && parameter !== null) return { type: "done", requests: [{ type: "setGripParameter", id: grip.id, index: grip.index, value: input.value }] };
           if (input.kind !== "point") return step;
           return { type: "done", requests: [{ type: "moveGrip", id: grip.id, index: grip.index, point: input.point }] };
         },

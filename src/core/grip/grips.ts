@@ -11,13 +11,14 @@
 //  - DIMENSION: 直線の寸法(水平・垂直・平行)は、測る点(p1・p2)と寸法線の位置。半径・直径・角度は、寸法線の位置だけ
 //    (測る点は、円や角の意味が変わるので、動かさない。STRETCH と同じ規則)
 //  - SPLINE: グリップなし(点列に近似した形なので、制御点ではない)
-//  - INSERT(ブロックの参照): 0 挿入点(参照ごと動かす。Phase 20)
+//  - INSERT(ブロックの参照): 0 挿入点(参照ごと動かす。Phase 20)。パラメトリックなブロックは、さらに、パラメータごとに 1 つ(番号 1000〜。形の端。ドラッグで値を変える。Phase 27c)
 import type { Affine2D, CadEntity, Point2D } from "../../types/cad";
 import { arcSweep, arcThroughThreePoints, isUsableRadius, normalizeAngle } from "../geometry/construct";
 import { dimensionDefiningPoints, layoutDimension } from "../dimension/dimensionGeometry";
 import { transformEntityGeometry, translationMatrix } from "../geometry/transform";
+import { isParameterGripIndex, parameterGripValue, parameterGripsOf, withParameterValue } from "./parameterGrips";
 
-export type GripKind = "end" | "vertex" | "mid" | "center" | "quadrant" | "move" | "axis" | "dimension";
+export type GripKind = "end" | "vertex" | "mid" | "center" | "quadrant" | "move" | "axis" | "dimension" | "parameter";
 
 export type Grip = {
   /** 図形の中での番号(上の一覧) */
@@ -54,8 +55,9 @@ export function gripCountOf(entity: CadEntity): number {
       return 3;
     case "TEXT":
     case "POINT":
-    case "INSERT":
       return 1;
+    case "INSERT":
+      return 1 + (entity.block.parametric?.parameters.length ?? 0);
     case "DIMENSION":
       return gripsOf(entity).length;
     case "SPLINE":
@@ -120,8 +122,11 @@ export function gripsOf(entity: CadEntity): Grip[] {
     }
     case "TEXT":
     case "POINT":
+      add(0, "move", entity.position);
+      break;
     case "INSERT":
       add(0, "move", entity.position);
+      for (const grip of parameterGripsOf(entity)) add(grip.index, "parameter", grip.point);
       break;
     case "DIMENSION": {
       const points = dimensionDefiningPoints(entity);
@@ -221,8 +226,14 @@ export function applyGrip(entity: CadEntity, index: number, target: Point2D): Gr
     }
     case "TEXT":
     case "POINT":
-    case "INSERT":
       return translated(entity, grip.point, target);
+    case "INSERT": {
+      if (!isParameterGripIndex(index)) return translated(entity, grip.point, target);
+      // パラメータのグリップ: 動かした位置から、パラメータの新しい値を決める(参照は動かさない)
+      const found = parameterGripValue(entity, index, target);
+      if (!found.ok) return fail(found.error);
+      return { ok: true, entity: withParameterValue(entity, found.grip.parameter.name, found.value) };
+    }
     case "DIMENSION": {
       const linear = entity.kind === "linear" || entity.kind === "aligned";
       const next = !linear || index === 2 ? { ...entity, position: { ...target } } : index === 0 ? { ...entity, p1: { ...target } } : { ...entity, p2: { ...target } };

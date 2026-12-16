@@ -53,7 +53,17 @@ export function drawGrips(ctx: CanvasRenderingContext2D, camera: Camera, grips: 
     const at = camera.worldToScreen(grip.point);
     ctx.strokeStyle = color;
     ctx.fillStyle = color;
-    if (filled) ctx.fillRect(at.x - half, at.y - half, GRIP_SIZE_PX, GRIP_SIZE_PX);
+    if (grip.kind === "parameter") {
+      // パラメータのグリップ(寸法を変える): ひし形
+      const reach = half * 1.35;
+      ctx.beginPath();
+      ctx.moveTo(at.x, at.y - reach);
+      ctx.lineTo(at.x + reach, at.y);
+      ctx.lineTo(at.x, at.y + reach);
+      ctx.lineTo(at.x - reach, at.y);
+      ctx.closePath();
+      ctx.fill();
+    } else if (filled) ctx.fillRect(at.x - half, at.y - half, GRIP_SIZE_PX, GRIP_SIZE_PX);
     else ctx.strokeRect(at.x - half + 0.5, at.y - half + 0.5, GRIP_SIZE_PX - 1, GRIP_SIZE_PX - 1);
   };
   for (const grip of grips) {

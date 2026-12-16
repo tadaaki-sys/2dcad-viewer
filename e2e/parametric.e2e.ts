@@ -5,6 +5,7 @@
 //  - DXF の書き出しの画面に、パラメータは保たれない知らせが出る
 //  - (27b)自分のブロックに BPARAMETER でパラメータを付け、BEDIT の中の BRULE で部品のきまりを決め、ライブラリに登録して、別の図面に置いても同じに伸び縮みする
 //  - (27b)BPARAMETER で範囲を変える・削除する(Undo で戻る)
+//  - (27c)選んだコンベヤの L のグリップ(形の端のひし形)をつかんで、値を打つ・位置をクリックして、L を変える(Undo は 1 段階。範囲の外の値は断られる)
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
 import { factoryLayoutDxf } from "../src/regression/fixtures";
@@ -257,5 +258,72 @@ test.describe("parametric blocks of your own (Phase 27b)", () => {
     expect(conv.parametric).toBe(true);
     expect(conv.parameters).toEqual({ L: 300 });
     expect(conv.bounds![2]).toBeCloseTo(320, 6);
+  });
+});
+
+test.describe("parameter grips (Phase 27c)", () => {
+  test("the L grip at the end of the conveyor: a typed value sets L, a click moves the end, an out-of-range value is refused; each is one Undo step", async ({ page }) => {
+    await page.goto("/");
+    await page.getByTestId("start-new").click();
+    await expect(page.locator(".status-bar")).toContainText("新規図面", { timeout: 30_000 });
+    await ready(page);
+    await typeCommand(page, "conveyor");
+    await typeCommand(page, "3000");
+    await typeCommand(page, "");
+    await typeCommand(page, "0,0");
+    await typeCommand(page, "");
+    await expect(log(page)).toContainText("コンベヤ(L=3000・W=600)を置きました");
+    await typeCommand(page, "fit");
+    const mapping = await calibrate(page);
+    await click(page, mapping, 1000, 300); // 上のフレームの縁
+    await expect(propertyPanel(page)).toContainText("Parameter L3000");
+
+    // L のグリップは、形の右端(範囲の中央の高さ)にある
+    const gripAt = async () => {
+      const [insert] = await inserts(page);
+      return { x: insert.bounds![2], y: (insert.bounds![1] + insert.bounds![3]) / 2 };
+    };
+    // 位置のクリック: 形の端が、クリックした位置のあたりへ動く(ここでは、短くする)
+    let grip = await gripAt();
+    await click(page, mapping, grip.x, grip.y);
+    await expect(log(page)).toContainText("L の新しい位置を指示するか、値を入力してください(いま 3000、範囲 1000〜100000");
+    await click(page, mapping, 2000, grip.y);
+    await expect(log(page)).toContainText("の寸法を変更しました(L=");
+    let [placed] = await inserts(page);
+    expect(placed.parameters!.L).toBeGreaterThan(1800);
+    expect(placed.parameters!.L).toBeLessThan(2200);
+    await press(page, "Control+z");
+    [placed] = await inserts(page);
+    expect(placed.parameters ?? {}).toEqual({});
+    expect(placed.bounds![2]).toBeCloseTo(3000, 6);
+
+    // 値を打つ: 新しい値そのもの(属性 L も変わる)
+    grip = await gripAt();
+    await click(page, mapping, grip.x, grip.y);
+    await typeCommand(page, "5000");
+    await expect(log(page)).toContainText("コンベヤ_標準 の寸法を変更しました(L=5000)");
+    [placed] = await inserts(page);
+    expect(placed.parameters).toEqual({ L: 5000 });
+    expect(placed.attributes).toMatchObject({ L: "5000" });
+    expect(placed.bounds![2]).toBeCloseTo(5000, 6);
+    await expect(propertyPanel(page)).toContainText("Parameter L5000");
+
+    // 範囲の外の値は、断られる(値は変わらない)。図形が広がったので、全体表示し直す
+    await typeCommand(page, "fit");
+    const refit = await calibrate(page);
+    grip = await gripAt();
+    await click(page, refit, grip.x, grip.y);
+    await expect(log(page)).toContainText("いま 5000");
+    await typeCommand(page, "200000");
+    await expect(log(page)).toContainText("L は 1000〜100000 にしてください");
+    [placed] = await inserts(page);
+    expect(placed.parameters).toEqual({ L: 5000 });
+
+    // Undo は 1 段階
+    await press(page, "Escape");
+    await press(page, "Control+z");
+    [placed] = await inserts(page);
+    expect(placed.parameters ?? {}).toEqual({});
+    expect(placed.bounds![2]).toBeCloseTo(3000, 6);
   });
 });

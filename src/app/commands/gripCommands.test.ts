@@ -49,6 +49,35 @@ describe("GRIPEDIT", () => {
   });
 });
 
+describe("GRIPEDIT on a parameter grip (Phase 27c)", () => {
+  const parameterEditing = () => ({
+    ...ready,
+    takePendingGrip: () => ({ id: "n1", index: 1000, point: { x: 3000, y: 0 } }),
+    parameterGripInfo: (id: string, index: number) => (id === "n1" && index === 1000 ? { name: "L", value: 3000, min: 500, max: 20000 } : null),
+  });
+
+  it("shows the name, the current value and the range; a point moves the grip; a number is the new value itself", () => {
+    const { s } = start({ editing: parameterEditing() });
+    const started = s.submitText("gripedit");
+    expect(started.active).toMatchObject({ name: "GRIPEDIT", expect: "point", acceptsDistance: true, numberMeaning: "plain", basePoint: { x: 3000, y: 0 } });
+    expect(started.active?.prompt).toContain("L の新しい位置");
+    expect(started.active?.prompt).toContain("いま 3000");
+    expect(started.active?.prompt).toContain("500〜20000");
+    const done = s.submitText("5000");
+    expect(done.requests).toEqual([{ type: "setGripParameter", id: "n1", index: 1000, value: 5000 }]);
+    expect(done.active).toBeNull();
+    s.submitText("gripedit");
+    expect(s.submitPoint({ x: 4000, y: 5 }).requests).toEqual([{ type: "moveGrip", id: "n1", index: 1000, point: { x: 4000, y: 5 } }]);
+  });
+
+  it("an ordinary grip does not take a bare number (as before)", () => {
+    const { s } = start({ editing: { ...ready, takePendingGrip: () => ({ id: "n1", index: 0, point: { x: 0, y: 0 } }) } });
+    const started = s.submitText("gripedit");
+    expect(started.active?.acceptsDistance).toBeFalsy();
+    expect(started.active?.prompt).not.toContain("いま");
+  });
+});
+
 describe("VERTEXADD / VERTEXDEL", () => {
   const picking = (ids: Record<string, string>) => ({
     ...ready,

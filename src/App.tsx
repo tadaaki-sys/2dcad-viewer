@@ -44,7 +44,7 @@ import type { GripTarget, LayerPanelTab } from "./app/commands/types";
 import { gripCountOf, gripsOf, MAX_GRIP_ENTITIES, MAX_GRIPS } from "./core/grip/grips";
 import { gripKeyOf } from "./cad-view/renderer/gripRender";
 import type { GripMark } from "./cad-view/renderer/gripRender";
-import { addVertexAt, deleteVertexAt, moveGrip, setGeometryProperty, setPolylinesClosed } from "./app/document/gripEditing";
+import { addVertexAt, deleteVertexAt, moveGrip, setGeometryProperty, setParameterGrip, setPolylinesClosed } from "./app/document/gripEditing";
 import { setStyleProperty } from "./app/document/propertyEditing";
 import { setAttributeDefinition, setAttributeValues } from "./app/document/attributeEditing";
 import type { AttributeDefinitionChange } from "./app/document/attributeEditing";
@@ -1835,6 +1835,7 @@ export default function App() {
         request.type === "setLineTypeScale" ||
         request.type === "moveToLayer" ||
         request.type === "moveGrip" ||
+        request.type === "setGripParameter" ||
         request.type === "addVertex" ||
         request.type === "deleteVertex" ||
         request.type === "setPolylinesClosed" ||
@@ -2021,6 +2022,9 @@ export default function App() {
           break;
         case "moveGrip":
           applyEdit((session, editability) => moveGrip(session, editability, request.id, request.index, request.point));
+          break;
+        case "setGripParameter":
+          applyEdit((session, editability) => setParameterGrip(session, editability, request.id, request.index, request.value));
           break;
         case "addVertex":
           applyEdit((session, editability) => addVertexAt(session, editability, request.id, request.point));
