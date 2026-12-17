@@ -199,7 +199,8 @@ describe("indexed selection and snapping match a full scan", () => {
         expect(indexed).toEqual(full);
       }
     }
-  });
+    // 単独では約0.1秒。全体回帰の並列実行では5秒の既定を超えたことがあるので、時間切れは余裕を持たせる
+  }, 120_000);
 
   it("findSnapPoint returns the identical snap candidate", () => {
     const rand = mulberry32(17);
