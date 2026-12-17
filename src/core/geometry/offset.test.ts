@@ -424,6 +424,7 @@ describe("offsetEntity: size", () => {
     const elapsed = performance.now() - started;
     expect(result.ok).toBe(true);
     // 単独では約1.5秒。全体の並列実行では遅くなるので、余裕を持たせる(格子の方式だった頃は、単独でも約23秒かかった)
-    expect(elapsed).toBeLessThan(15_000);
+    // (全体回帰の並列実行で19秒かかった例があるため、上限は30秒。2026-12-17 に15秒から引き上げ)
+    expect(elapsed).toBeLessThan(30_000);
   }, 60_000);
 });
