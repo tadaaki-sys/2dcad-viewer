@@ -1,7 +1,7 @@
 # 第三者ライセンス一覧(THIRD_PARTY_NOTICES)
 
 2D CAD Viewer が配布物(ビルド後の `dist`)に含める、または開発に使う第三者ソフトウェアのライセンス一覧です。
-調査日: 2026-10-14(Playwright の追記: 2026-11-06) / 対象: `package.json` に記載の依存関係と、インストール済みの全パッケージ(55個)
+調査日: 2026-10-14(Playwright の追記: 2026-11-06、fflate の追記: 2026-12-17) / 対象: `package.json` に記載の依存関係と、インストール済みの全パッケージ(55個)
 
 > この文書は技術的な調査の記録で、法的な助言ではありません。社外への提供や商用化の前には、専門家(弁理士・弁護士)に確認してください。
 
@@ -11,6 +11,7 @@
 |---|---|---|---|---|
 | @mlightcad/libredwg-web(中身は GNU LibreDWG 0.13.3) | 0.7.14 | **GPL-3.0**(LibreDWG 本体は GPL-3.0 以降) | DWG を DXF へ変換する | `dist/assets/libredwg-web-*.wasm`(約9.5MB)と、JavaScript の接続部分(ワーカーに同梱) |
 | dxf-parser | 1.1.2 | MIT | DXF の解析 | ワーカーに同梱 |
+| fflate | 0.8.4 | MIT | プロジェクトファイル(ZIP)・テンプレートファイルの読み書き(Phase 21 で追加。追記: 2026-12-17) | ビルド後の JavaScript に同梱 |
 | loglevel | 1.9.2 | MIT | dxf-parser が使うログ出力 | ワーカーに同梱 |
 | react | 19.3.0 | MIT | 画面の描画 | メインの JavaScript に同梱 |
 | react-dom | 19.3.0 | MIT | 画面の描画 | メインの JavaScript に同梱 |
@@ -111,6 +112,32 @@ HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
 WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
 FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
 OTHER DEALINGS IN THE SOFTWARE.
+```
+
+### fflate
+
+```
+MIT License
+
+Copyright (c) 2026 Arjun Barrett
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 ```
 
 ### react / react-dom / scheduler

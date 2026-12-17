@@ -28,7 +28,9 @@ describe.skipIf(!REAL_ENABLED || manifest.length === 0)("real drawings: PDF expo
       );
       if (process.env.PDF_DUMP_DIR) writeFileSync(join(process.env.PDF_DUMP_DIR, `real-${index + 1}.pdf`), result.bytes);
       expect(result.counts.entities).toBe(expected);
+      // 検査するのは、PDF を作る時間(実測 約3秒)。図面の読み込み(DWG の変換。全体回帰では、ほかのテストと同時に同じ図面を変換するので遅い)は含めない。
+      // テスト全体の制限時間(下)は、同じ図面を読み込むほかの実図面テストと同じ 600 秒(Phase 29 で 120 秒から直した)
       expect(elapsedMs).toBeLessThan(30_000);
-    }, 120_000);
+    }, 600_000);
   });
 });
