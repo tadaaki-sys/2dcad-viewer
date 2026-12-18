@@ -1,7 +1,7 @@
 # 第三者ライセンス一覧(THIRD_PARTY_NOTICES)
 
 2D CAD Viewer が配布物(ビルド後の `dist`)に含める、または開発に使う第三者ソフトウェアのライセンス一覧です。
-調査日: 2026-10-14(Playwright の追記: 2026-11-06、fflate の追記: 2026-12-17) / 対象: `package.json` に記載の依存関係と、インストール済みの全パッケージ(55個)
+調査日: 2026-10-14(Playwright の追記: 2026-11-06、fflate の追記: 2026-12-17、Windows アプリ(Tauri)の追記: 2026-12-18) / 対象: `package.json` に記載の依存関係と、インストール済みの全パッケージ(55個)
 
 > この文書は技術的な調査の記録で、法的な助言ではありません。社外への提供や商用化の前には、専門家(弁理士・弁護士)に確認してください。
 
@@ -16,6 +16,20 @@
 | react | 19.3.0 | MIT | 画面の描画 | メインの JavaScript に同梱 |
 | react-dom | 19.3.0 | MIT | 画面の描画 | メインの JavaScript に同梱 |
 | scheduler | 0.28.0 | MIT | React の内部部品 | メインの JavaScript に同梱 |
+| @tauri-apps/api | 2.13.0 | Apache-2.0 OR MIT(MIT を選んで利用) | Windows アプリで、ウィンドウを閉じる前に確認する(Phase 30b で追加。追記: 2026-12-18) | 別の小さな JavaScript に分けて同梱。Windows アプリの中でだけ読み込む(Web 版では読み込まない) |
+
+### Windows アプリだけに含まれるもの(Phase 30b で追加、2026-12-18)
+
+Windows アプリ(`src-tauri/`。インストーラーで配る `cad2d.exe`)は、上の Web 版の配布物に加えて、次を含みます。Web 版(Netlify のサイト)には含まれません。
+
+| ソフトウェア | ライセンス | 利用目的 | 配布物での位置 |
+|---|---|---|---|
+| Tauri 2(`tauri`・`tauri-build` と、それらが使う Rust のクレート) | 主に MIT OR Apache-2.0(クレートごとの一覧は、ビルドのときに作る `THIRD_PARTY_RUST.md`) | Web 版の画面を、Windows のウィンドウの中で動かす | `cad2d.exe` に組み込み。一覧はインストール先の `THIRD_PARTY_RUST.md` |
+| NSIS(インストーラーの作成に使う) | zlib/libpng ライセンス(一部 bzip2 ライセンス) | インストーラーとアンインストーラー | `*-setup.exe` と、インストール先の `uninstall.exe` |
+| Microsoft Edge WebView2 ランタイム | Microsoft のソフトウェア ライセンス条項 | 画面の表示 | **同梱しない**(Windows に入っているものを使う。無い PC では、インストーラーが Microsoft から取得する) |
+
+- Rust のクレートの一覧は、GitHub Actions のビルドの前に `scripts/rust-licenses.mjs` で作ります。ライセンスが分からないもの、GPL・LGPL・AGPL のものがあると、ビルドを止めます。
+- インストール先には、この文書(`THIRD_PARTY_NOTICES.md`)も同梱します。
 
 ### フォント(Phase 25 で追加、2026-12-14)
 
@@ -140,6 +154,34 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+### @tauri-apps/api と Tauri(Windows アプリ)
+
+Tauri は MIT と Apache-2.0 の二重ライセンスです。この文書では MIT を選びます。
+
+```
+MIT License
+
+Copyright (c) 2017 - Present Tauri Apps Contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
 ### react / react-dom / scheduler
 
 3つとも同じ文面です。
@@ -170,7 +212,7 @@ SOFTWARE.
 
 ## 4. 開発時だけ使うもの(配布物には含まれません)
 
-Vite、TypeScript、Vitest、oxlint、`@vitejs/plugin-react`、`@types/*`、Playwright(`@playwright/test` 1.64.1、Apache-2.0。E2E テスト用)などと、それらが使う部品(合計49個)です。ライセンスの内訳は次のとおりです。
+Vite、TypeScript、Vitest、oxlint、`@vitejs/plugin-react`、`@types/*`、Playwright(`@playwright/test` 1.64.1、Apache-2.0。E2E テスト用)、`@tauri-apps/cli`(2.13.1、Apache-2.0 OR MIT。Windows アプリのビルド用。追記: 2026-12-18)などと、それらが使う部品(合計49個)です。ライセンスの内訳は次のとおりです。
 
 | ライセンス | 数(配布物の6個を除く、全体では55個) |
 |---|---|
@@ -189,6 +231,7 @@ Vite、TypeScript、Vitest、oxlint、`@vitejs/plugin-react`、`@types/*`、Play
 1. `npm ls --omit=dev --all` で、配布物に含まれるパッケージを確認する。
 2. 各パッケージの `node_modules/<名前>/package.json` の `license` と、LICENSE ファイルを確認する。
 3. GPL・LGPL・AGPL・ライセンス不明のものが増えていないか確認する。増えていたら、使い続けてよいか判断する。
+4. Windows アプリの Rust の部品(`src-tauri/Cargo.toml`)は、ビルドのたびに `scripts/rust-licenses.mjs` が確かめて一覧を作る。止まったら、表示された部品を確認する。
 
 ## 6. その他
 

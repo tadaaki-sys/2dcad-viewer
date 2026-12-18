@@ -37,6 +37,7 @@ playwright-report/
 # 境界テスト(src/architecture.test.ts)が一時的に作る検査用フォルダー
 src/**/.tmp-arch-*/
 
-# Tauri(Phase 30a の試作)のビルド出力・生成物
+# Windows アプリ(Tauri。Phase 30)のビルド出力・生成物
 src-tauri/target/
 src-tauri/gen/
+src-tauri/THIRD_PARTY_RUST.md

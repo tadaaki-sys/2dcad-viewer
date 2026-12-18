@@ -1,7 +1,7 @@
-# Phase 30a: Windows アプリ化の試作(Tauri 2)。win-spike ブランチだけで使う。
+# Windows アプリ(Tauri 2。Phase 30)。Web 版と同じソース(dist)を WebView2 で表示する。
 [package]
 name = "cad2d"
-version = "0.1.0"
+version = "1.0.0"
 edition = "2021"
 publish = false
 

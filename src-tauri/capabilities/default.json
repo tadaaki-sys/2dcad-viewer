@@ -1,7 +1,12 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Phase 30a の試作: 画面に許す操作は Tauri の最小限だけ(ファイルの部品は使わない)",
-  "windows": ["main"],
-  "permissions": ["core:default"]
+  "description": "画面に許す操作: Tauri の最小限と、閉じる前の確認のあとでウィンドウを閉じること(ファイルの部品は使わない。ファイルは File System Access API)",
+  "windows": [
+    "main"
+  ],
+  "permissions": [
+    "core:default",
+    "core:window:allow-destroy"
+  ]
 }

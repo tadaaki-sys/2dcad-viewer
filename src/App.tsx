@@ -1,4 +1,5 @@
 import { downloadTextFile } from "./utils/download";
+import { watchDesktopWindowClose } from "./utils/desktopApp";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Toolbar } from "./components/Toolbar";
 import { LayerPanel } from "./components/LayerPanel";
@@ -3259,6 +3260,22 @@ export default function App() {
     window.addEventListener("beforeunload", handleBeforeUnload);
     return () => window.removeEventListener("beforeunload", handleBeforeUnload);
   }, [hasUnsavedWork]);
+
+  // Windows アプリ(Phase 30b)では、ウィンドウを閉じるときに beforeunload の確認が出ない。
+  // 閉じる操作を受け取り、未保存の変更(または描きかけの図形)があれば、確かめてから閉じる。Web 版では何もしない
+  const hasUnsavedWorkRef = useRef(hasUnsavedWork);
+  useEffect(() => {
+    hasUnsavedWorkRef.current = hasUnsavedWork;
+  }, [hasUnsavedWork]);
+  useEffect(
+    () =>
+      watchDesktopWindowClose(() => {
+        // いまの状態を、ドキュメントから直接も読む(画面の状態は、同じ処理の中で変えた直後は、まだ古いことがある)
+        if (!hasUnsavedWorkRef.current && !(backupSnapshot()?.isDirty ?? false)) return true;
+        return window.confirm("未保存の変更があります。アプリを閉じると、変更は失われます(保存するには、キャンセルして Ctrl+S)。閉じますか?");
+      }),
+    [backupSnapshot],
+  );
 
   // 起動したとき、前回、未保存の変更を残したまま終わった作業があれば、復元するか尋ねる(Phase 21。要件 #95)
   useEffect(() => {
