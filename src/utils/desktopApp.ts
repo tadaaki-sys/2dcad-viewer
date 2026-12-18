@@ -12,8 +12,9 @@ export function isDesktopApp(): boolean {
  * アプリのウィンドウを閉じる操作を見張る。閉じてよいかを shouldClose に尋ね、false ならウィンドウを閉じない。
  * Web 版では何もしない。返す関数で、見張るのをやめる。
  * (見張りを始めるまでの、起動直後のわずかな間は、確認なしに閉じる。まだ作業が無いので、失うものは無い)
+ * 見張りを始められなかったときは onFailed を呼ぶ(閉じる前の確認が効かないことを、利用者に知らせるため)。
  */
-export function watchDesktopWindowClose(shouldClose: () => boolean): () => void {
+export function watchDesktopWindowClose(shouldClose: () => boolean, onFailed: () => void = () => {}): () => void {
   if (!isDesktopApp()) return () => {};
   let stopped = false;
   let unlisten: (() => void) | null = null;
@@ -28,7 +29,10 @@ export function watchDesktopWindowClose(shouldClose: () => boolean): () => void 
       if (stopped) stop();
       else unlisten = stop;
     })
-    .catch((error: unknown) => console.error("[desktopApp] failed to watch the window close", error));
+    .catch((error: unknown) => {
+      console.error("[desktopApp] failed to watch the window close", error);
+      if (!stopped) onFailed();
+    });
   return () => {
     stopped = true;
     unlisten?.();

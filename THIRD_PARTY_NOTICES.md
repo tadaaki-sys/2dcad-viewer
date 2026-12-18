@@ -28,7 +28,10 @@ Windows アプリ(`src-tauri/`。インストーラーで配る `cad2d.exe`)は�
 | NSIS(インストーラーの作成に使う) | zlib/libpng ライセンス(一部 bzip2 ライセンス) | インストーラーとアンインストーラー | `*-setup.exe` と、インストール先の `uninstall.exe` |
 | Microsoft Edge WebView2 ランタイム | Microsoft のソフトウェア ライセンス条項 | 画面の表示 | **同梱しない**(Windows に入っているものを使う。無い PC では、インストーラーが Microsoft から取得する) |
 
-- Rust のクレートの一覧は、GitHub Actions のビルドの前に `scripts/rust-licenses.mjs` で作ります。ライセンスが分からないもの、GPL・LGPL・AGPL のものがあると、ビルドを止めます。
+- Rust のクレートの一覧は、GitHub Actions のビルドの前に `scripts/rust-licenses.mjs` で作ります。ライセンスの式(SPDX)を読み、ライセンスが分からないもの、GPL・LGPL・AGPL を避けて選べないものがあると、ビルドを止めます。
+- 一覧には、実行ファイルに組み込まれるものに加えて、ビルドのときだけ使うクレートも含みます(多めに載せています)。
+- 2026-12-18 のビルド(1.0.0 の確かめ用)では 222 個。主に MIT・Apache-2.0 の二重ライセンスで、ほかに Unicode-3.0、BSD-3-Clause、Zlib、Unlicense など。**MPL-2.0 が 5 個**(`cssparser`・`cssparser-macros`・`selectors`・`dtoa-short`・`option-ext`。手を加えずに使っていて、ソースは crates.io で公開されています)。
+- **社外へ提供する前に確認すること:** 一覧は名前・版・ライセンスと配布元だけです。MIT・BSD などが求める各クレートの著作権表示・許諾文の全文は、まだ同梱していません(社内での利用の間は、一覧と配布元で足りるかを含めて、提供の前に確認します)。
 - インストール先には、この文書(`THIRD_PARTY_NOTICES.md`)も同梱します。
 
 ### フォント(Phase 25 で追加、2026-12-14)

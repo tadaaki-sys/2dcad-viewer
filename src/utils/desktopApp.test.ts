@@ -2,11 +2,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 type CloseHandler = (event: { preventDefault: () => void }) => void;
-const state = vi.hoisted(() => ({ handler: null as CloseHandler | null, unlistened: 0 }));
+const state = vi.hoisted(() => ({ handler: null as CloseHandler | null, unlistened: 0, fail: false }));
 
 vi.mock("@tauri-apps/api/window", () => ({
   getCurrentWindow: () => ({
     onCloseRequested: (handler: CloseHandler) => {
+      if (state.fail) return Promise.reject(new Error("no permission"));
       state.handler = handler;
       return Promise.resolve(() => {
         state.unlistened += 1;
@@ -29,6 +30,8 @@ afterEach(() => {
   delete (globalThis as { isTauri?: boolean }).isTauri;
   state.handler = null;
   state.unlistened = 0;
+  state.fail = false;
+  vi.restoreAllMocks();
 });
 
 describe("desktopApp", () => {
@@ -61,5 +64,26 @@ describe("desktopApp", () => {
     stop();
     await flush();
     expect(state.unlistened).toBe(1);
+  });
+
+  it("tells the caller when the close guard could not be set up", async () => {
+    (globalThis as { isTauri?: boolean }).isTauri = true;
+    state.fail = true;
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const onFailed = vi.fn();
+    watchDesktopWindowClose(() => true, onFailed);
+    await flush();
+    expect(onFailed).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not report a failure after it was stopped", async () => {
+    (globalThis as { isTauri?: boolean }).isTauri = true;
+    state.fail = true;
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const onFailed = vi.fn();
+    const stop = watchDesktopWindowClose(() => true, onFailed);
+    stop();
+    await flush();
+    expect(onFailed).not.toHaveBeenCalled();
   });
 });

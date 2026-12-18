@@ -3267,14 +3267,19 @@ export default function App() {
   useEffect(() => {
     hasUnsavedWorkRef.current = hasUnsavedWork;
   }, [hasUnsavedWork]);
+  // 見張りは、アプリの間ずっと 1 つ(backupSnapshot は変わらない関数なので、登録し直しの隙間は出ない)
   useEffect(
     () =>
-      watchDesktopWindowClose(() => {
-        // いまの状態を、ドキュメントから直接も読む(画面の状態は、同じ処理の中で変えた直後は、まだ古いことがある)
-        if (!hasUnsavedWorkRef.current && !(backupSnapshot()?.isDirty ?? false)) return true;
-        return window.confirm("未保存の変更があります。アプリを閉じると、変更は失われます(保存するには、キャンセルして Ctrl+S)。閉じますか?");
-      }),
-    [backupSnapshot],
+      watchDesktopWindowClose(
+        () => {
+          // いまの状態を、ドキュメントから直接も読む(画面の状態は、同じ処理の中で変えた直後は、まだ古いことがある)
+          if (!hasUnsavedWorkRef.current && !(backupSnapshot()?.isDirty ?? false)) return true;
+          return window.confirm("未保存の変更があります。アプリを閉じると、変更は失われます(保存するには、キャンセルして Ctrl+S)。閉じますか?");
+        },
+        // 確認を用意できなかったときは、確認なしに閉じてしまうことを知らせる(自動バックアップは働く)
+        () => appendCommandLog(["注意: ウィンドウを閉じる前の確認を用意できませんでした。閉じる前に、必ず保存してください(自動バックアップは働いています)"]),
+      ),
+    [backupSnapshot, appendCommandLog],
   );
 
   // 起動したとき、前回、未保存の変更を残したまま終わった作業があれば、復元するか尋ねる(Phase 21。要件 #95)
