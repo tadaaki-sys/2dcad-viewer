@@ -69,7 +69,7 @@ describe("writing and reading back", () => {
     // 版 5(Phase 26): 案件情報の欄に、案件情報を書く(空の図面では、どの項目も空・ファイル名の形は既定)
     expect(json.projectInformation).toEqual({ customer: "", projectName: "", drawingName: "", drawingNumber: "", designer: "", date: "", revision: "", note: "", pdfNamePattern: "{図番}_{図面名}" });
     // 版 2(Phase 23): 外部参照の欄に、外部参照の情報を書く。版 3(Phase 24): レイアウトの欄に、レイアウトを書く。版 4(Phase 25): 印刷スタイルの欄(無い図面では、どれも空)
-    expect(PROJECT_VERSION).toBe(7);
+    expect(PROJECT_VERSION).toBe(8);
   });
 
   it("a drawing that was not imported has no source; missing styles read as the default styles", () => {
@@ -118,7 +118,7 @@ describe("nested blocks have a depth limit", () => {
 describe("refusing a broken file (says where and why)", () => {
   const cases: Array<[string, (json: Record<string, any>) => void, string]> = [
     ["another kind of file", (json) => (json.format = "x"), "プロジェクトファイルではありません"],
-    ["another version", (json) => (json.projectVersion = 8), "版"],
+    ["another version", (json) => (json.projectVersion = 9), "版"],
     ["another unit", (json) => (json.model.units = "inch"), "mm"],
     ["no layers", (json) => (json.model.layers = []), "レイヤーがありません"],
     ["a duplicated layer", (json) => json.model.layers.push(json.model.layers[0]), "重なります"],
@@ -143,6 +143,40 @@ describe("refusing a broken file (says where and why)", () => {
   ];
   for (const [name, edit, message] of cases) {
     it(name, () => {
+      const parse = parseEdited(edit);
+      expect(parse).toThrow(JsonFormatError);
+      expect(parse).toThrow(message);
+    });
+  }
+});
+
+describe("equipment list settings (Phase 31. version 8)", () => {
+  const settings = {
+    columns: [{ key: "attribute:MODEL", visible: true, label: "型式" }, { key: "no", visible: true }, { key: "x", visible: false }, { key: "parameter:L", visible: true }],
+    grouped: true,
+    includeWithoutAttributes: false,
+    sort: { key: "quantity", descending: true },
+  };
+
+  it("an empty drawing writes the default settings; settings are read back as written", () => {
+    expect(projectToJson(richContent()).equipmentList).toEqual({ columns: [], grouped: false, includeWithoutAttributes: false, sort: null });
+    const back = parseEdited((json) => (json.equipmentList = settings))();
+    expect(back.document.equipmentList).toEqual(settings);
+    expect(projectToJson(back).equipmentList).toEqual(settings);
+  });
+
+  const cases: [string, (json: Record<string, any>) => void, string][] = [
+    ["no settings", (json) => delete json.equipmentList, "project.equipmentList"],
+    ["an unknown column", (json) => (json.equipmentList = { ...settings, columns: [{ key: "zzz", visible: true }] }), "識別子"],
+    ["a duplicated column", (json) => (json.equipmentList = { ...settings, columns: [{ key: "no", visible: true }, { key: "no", visible: false }] }), "重なっています"],
+    ["a label with a new line", (json) => (json.equipmentList = { ...settings, columns: [{ key: "no", visible: true, label: "a\nb" }] }), "見出し"],
+    ["a label with outer spaces", (json) => (json.equipmentList = { ...settings, columns: [{ key: "no", visible: true, label: " a" }] }), "見出し"],
+    ["a broken visible flag", (json) => (json.equipmentList = { ...settings, columns: [{ key: "no", visible: "yes" }] }), "visible"],
+    ["a broken grouped flag", (json) => (json.equipmentList = { ...settings, grouped: 1 }), "grouped"],
+    ["a sort by an unknown column", (json) => (json.equipmentList = { ...settings, sort: { key: "zzz", descending: false } }), "並べ替え"],
+  ];
+  for (const [name, edit, message] of cases) {
+    it(`refuses ${name}`, () => {
       const parse = parseEdited(edit);
       expect(parse).toThrow(JsonFormatError);
       expect(parse).toThrow(message);

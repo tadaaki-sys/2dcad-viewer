@@ -101,7 +101,7 @@ $env:CAD_UPDATE_DOCS = '1'; npx vitest run src/app/commands/commandsDoc.test.ts
 | PASTEBLOCK |  | クリップボードの図形を、新しいブロック(名前は自動)の参照として貼り付ける |
 | ATTDEF | ATT | ブロックの属性定義を描く(タグ・問い・既定値・表示。BLOCK で一緒に選ぶと、ブロックの属性になる) |
 | ATTEDIT | ATE | ブロックの参照の、属性の値を直す |
-| ATTEXT |  | ブロックの属性の一覧(設備一覧)を、CSV ファイルに書き出す |
+| EQUIPLIST | ATTEXT | 設備一覧(ブロックの属性・パラメータの表。図面が変わると作り直す)を表示し、CSV・Excel(.xlsx)のファイルに書き出す |
 | XATTACH | XA | 外部参照を置く(DXF・DWG のファイルを選び、挿入点・尺度・回転を指示する。中身は編集できない) |
 | XREFPLACE |  | 読み込んだ外部参照を置く(XATTACH でファイルを選んだあとに、自動で始まる) |
 | XREF | XR・EXTERNALREFERENCES | 外部参照の一覧を開く(表示・非表示、ロック、外す) |

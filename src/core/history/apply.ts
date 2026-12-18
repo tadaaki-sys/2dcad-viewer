@@ -3,7 +3,8 @@
 import type { CadDocument } from "../model/document";
 import { parseNewEntityCounter } from "../model/ids";
 import type { EntityId } from "../model/ids";
-import type { CadBlock, CadEntity, CadGroup, CadLayer, CadLayout, CadMachine, CadReference, PrintStyle, ProjectInfo } from "../../types/cad";
+import type { CadBlock, CadEntity, CadGroup, CadLayer, CadLayout, CadMachine, CadReference, EquipmentListSettings, PrintStyle, ProjectInfo } from "../../types/cad";
+import { equipmentListProblem } from "../equipment/equipmentList";
 import { machinesProblem } from "../machine/machineRules";
 import type { Change, ChangeSet } from "./changeSet";
 import { MAX_LAYOUT_COORDINATE, MAX_VIEWPORTS, viewportProblem } from "../layout/layoutRules";
@@ -17,7 +18,7 @@ export type ApplyResult = { ok: true; document: CadDocument } | { ok: false; err
 
 /** layers・ltScale・groups・blocks・references・layouts・printStyles は、この変更でレイヤー表・線種尺度・グループ表・ブロック表・外部参照の表・レイアウトの表・印刷スタイルの表が変わったときだけ入る */
 type Applied =
-  | { ok: true; entities: CadEntity[]; nextNewId: number; layers?: CadLayer[]; ltScale?: number; groups?: CadGroup[]; blocks?: CadBlock[]; references?: CadReference[]; layouts?: CadLayout[]; printStyles?: PrintStyle[]; projectInfo?: ProjectInfo; machines?: readonly CadMachine[] }
+  | { ok: true; entities: CadEntity[]; nextNewId: number; layers?: CadLayer[]; ltScale?: number; groups?: CadGroup[]; blocks?: CadBlock[]; references?: CadReference[]; layouts?: CadLayout[]; printStyles?: PrintStyle[]; projectInfo?: ProjectInfo; machines?: readonly CadMachine[]; equipmentList?: EquipmentListSettings }
   | { ok: false; error: string };
 
 /** レイヤーの定義(名前・色・線種・線の太さ・ロック)が同じか。表示・非表示は履歴の対象外なので、比べない */
@@ -279,7 +280,8 @@ const isSideChange = (change: Change): boolean =>
   change.kind === "printStyleRemove" ||
   change.kind === "printStyleReplace" ||
   change.kind === "projectInfo" ||
-  change.kind === "machines";
+  change.kind === "machines" ||
+  change.kind === "equipmentList";
 
 /**
  * 「並びの位置を変えない変更 → 削除だけの並び → 追加だけの並び → 並びの位置を変えない変更」の形の変更を、
@@ -334,7 +336,7 @@ function finish(document: CadDocument, applied: Applied): ApplyResult {
     indexById = rebuilt;
   }
   const next: CadDocument = { ...document, entities, indexById, nextNewId };
-  if (applied.layers === undefined && applied.ltScale === undefined && applied.groups === undefined && applied.blocks === undefined && applied.references === undefined && applied.layouts === undefined && applied.printStyles === undefined && applied.projectInfo === undefined && applied.machines === undefined) return { ok: true, document: next };
+  if (applied.layers === undefined && applied.ltScale === undefined && applied.groups === undefined && applied.blocks === undefined && applied.references === undefined && applied.layouts === undefined && applied.printStyles === undefined && applied.projectInfo === undefined && applied.machines === undefined && applied.equipmentList === undefined) return { ok: true, document: next };
   return {
     ok: true,
     document: {
@@ -348,6 +350,7 @@ function finish(document: CadDocument, applied: Applied): ApplyResult {
       ...(applied.printStyles === undefined ? {} : { printStyles: applied.printStyles }),
       ...(applied.projectInfo === undefined ? {} : { projectInfo: applied.projectInfo }),
       ...(applied.machines === undefined ? {} : { machines: applied.machines }),
+      ...(applied.equipmentList === undefined ? {} : { equipmentList: applied.equipmentList }),
     },
   };
 }
@@ -443,6 +446,7 @@ function applySequentially(document: CadDocument, changes: readonly Change[]): A
   let printStyles: PrintStyle[] | null = null;
   let projectInfo: ProjectInfo | null = null;
   let machines: readonly CadMachine[] | null = null;
+  let equipmentList: EquipmentListSettings | null = null;
   const structural = changes.some((c) => c.kind === "layerAdd" || c.kind === "layerRemove" || (c.kind === "layerReplace" && c.before.name !== c.after.name));
   const layerExists = (name: string) => document.layerIndexByName.has(name);
 
@@ -580,6 +584,13 @@ function applySequentially(document: CadDocument, changes: readonly Change[]): A
       machines = change.after;
       continue;
     }
+    if (change.kind === "equipmentList") {
+      if (change.before !== (equipmentList ?? document.equipmentList)) return fail(`${where}: 設備一覧の設定が、変更の前と一致しません`);
+      const bad = equipmentListProblem(change.after);
+      if (bad !== null) return fail(`${where}: ${bad}`);
+      equipmentList = change.after;
+      continue;
+    }
     if (change.kind === "layoutAdd" || change.kind === "layoutRemove" || change.kind === "layoutReplace") {
       if (layouts === null) layouts = document.layouts.slice();
       const index = change.index;
@@ -703,6 +714,7 @@ function applySequentially(document: CadDocument, changes: readonly Change[]): A
     ...(printStyles === null ? {} : { printStyles }),
     ...(projectInfo === null ? {} : { projectInfo }),
     ...(machines === null ? {} : { machines }),
+    ...(equipmentList === null ? {} : { equipmentList }),
   };
 }
 

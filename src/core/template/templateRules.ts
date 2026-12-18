@@ -111,6 +111,8 @@ export function templateContentOf(content: ProjectContent): ProjectContent {
     printStyles: source.printStyles,
     projectInfo: emptiedInfo(source.projectInfo),
     machines: [],
+    // 設備一覧の設定(Phase 31)は、テンプレートに残す(会社の一覧の列の形を、新しい図面でも使えるように)
+    equipmentList: source.equipmentList,
     pointStyle: source.pointStyle,
     importStats: null,
   });

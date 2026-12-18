@@ -135,10 +135,10 @@ test.describe("block attributes", () => {
     await expect(page.getByTestId("attribute-export-count")).toContainText("ブロックの参照 3 個");
     await page.getByTestId("attribute-export-grouped").check();
     const [download] = await Promise.all([page.waitForEvent("download"), page.getByTestId("attribute-export-run").click()]);
-    expect(download.suggestedFilename()).toBe("attributes.csv");
+    expect(download.suggestedFilename()).toBe("equipment-list.csv");
     const text = readFileSync(await download.path(), "utf8");
     expect(text.replace(/^﻿/, "").split("\r\n")).toEqual(["No,ブロック名,M,L,数量", "1,Conv,CV,1000,1", "2,Conv,BC-1,2000,2", ""]);
     await expect(page.getByTestId("attribute-export-result")).toContainText("2 行");
-    await expect(log(page)).toContainText("attributes.csv");
+    await expect(log(page)).toContainText("equipment-list.csv");
   });
 });

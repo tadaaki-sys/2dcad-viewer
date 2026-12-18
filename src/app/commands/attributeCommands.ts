@@ -237,8 +237,9 @@ export const ATTRIBUTE_COMMANDS: readonly AppCommandDefinition[] = [
     start: (context) => atteditStart(context),
   },
   {
-    name: "ATTEXT",
-    description: "ブロックの属性の一覧(設備一覧)を、CSV ファイルに書き出す",
+    name: "EQUIPLIST",
+    aliases: ["ATTEXT"],
+    description: "設備一覧(ブロックの属性・パラメータの表。図面が変わると作り直す)を表示し、CSV・Excel(.xlsx)のファイルに書き出す",
     start: (context) => (context.isDocumentOpen ? { type: "done", requests: [{ type: "openAttributeExport" }] } : { type: "done", messages: [NO_DOCUMENT_MESSAGE] }),
   },
 ];

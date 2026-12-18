@@ -1,6 +1,7 @@
 import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
-import type { CadLayer, CadModel, Measurement, Point2D } from "../types/cad";
+import type { CadBounds, CadLayer, CadModel, Measurement, Point2D } from "../types/cad";
 import { Camera } from "../core/view/Camera";
+import { freeRegion } from "../core/view/freeRegion";
 import { CanvasRenderer } from "./renderer/CanvasRenderer";
 import type { DragSelectionBox, OverlayLine, Renderer } from "./renderer/Renderer";
 import { findEntitiesInBox, findEntitiesNearPoint } from "../core/selection/Selection";
@@ -61,6 +62,11 @@ const EMPTY_DRAWING_VIEW = { min: { x: 0, y: 0 }, max: { x: 10_000, y: 7_000 } }
 
 export type CadCanvasHandle = {
   fitToDrawing: () => void;
+  /**
+   * 範囲が画面に入るように表示する(設備一覧の行のクリック。Phase 31)。
+   * covered = 画面の上に浮いたパネルの位置(ページの座標。getBoundingClientRect)。あれば、パネルで隠れない所に表示する
+   */
+  fitToBounds: (bounds: CadBounds, covered?: { left: number; top: number; right: number; bottom: number } | null) => void;
   getPerformanceStats: () => CadCanvasPerformanceStats;
 };
 
@@ -351,6 +357,19 @@ export const CadCanvas = forwardRef<CadCanvasHandle, CadCanvasProps>(function Ca
   useImperativeHandle(ref, () => ({
     fitToDrawing() {
       fitToModel();
+      draw();
+    },
+    fitToBounds(bounds: CadBounds, covered?: { left: number; top: number; right: number; bottom: number } | null) {
+      const container = containerRef.current;
+      if (!container) return;
+      const box = container.getBoundingClientRect();
+      const region = freeRegion(
+        container.clientWidth,
+        container.clientHeight,
+        covered == null ? null : { min: { x: covered.left - box.left, y: covered.top - box.top }, max: { x: covered.right - box.left, y: covered.bottom - box.top } },
+      );
+      cameraRef.current.fit(bounds, region.width, region.height);
+      cameraRef.current.pan(region.x, region.y);
       draw();
     },
     getPerformanceStats() {

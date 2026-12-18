@@ -57,6 +57,11 @@ import { setStyleProperty } from "./app/document/propertyEditing";
 import { setAttributeDefinition, setAttributeValues } from "./app/document/attributeEditing";
 import type { AttributeDefinitionChange } from "./app/document/attributeEditing";
 import { AttributeExportPanel } from "./components/AttributeExportPanel";
+import { toCsv, toSheetRows } from "./app/document/attributeExport";
+import type { EquipmentTable } from "./app/document/attributeExport";
+import { setEquipmentList } from "./app/document/equipmentList";
+import { buildXlsx } from "./io/xlsx/xlsxWriter";
+import type { EquipmentListSettings } from "./types/cad";
 import type { StyleProperty } from "./app/document/propertyEditing";
 import type { GeometryField } from "./core/geometry/propertyGeometry";
 import { withLockedLayers } from "./app/document/editability";
@@ -381,7 +386,7 @@ export default function App() {
     libraryEntriesRef.current = blockLibrary.entries;
   }, [blockLibrary.entries]);
   const [showLibrary, setShowLibrary] = useState(false);
-  // 属性の書き出し(ATTEXT。Phase 20d)のパネル
+  // 設備一覧(EQUIPLIST・ATTEXT。Phase 20d・31)のパネル
   const [showAttributeExport, setShowAttributeExport] = useState(false);
 
   const selectedEntities = useMemo(
@@ -2009,12 +2014,14 @@ export default function App() {
     [appendCommandLog],
   );
 
-  /** 属性の一覧(ATTEXT。Phase 20d)を、CSV ファイルに書き出す */
-  const handleExportAttributes = useCallback(
-    (csv: string, rowCount: number): EditOutcome => {
+  /** 設備一覧(EQUIPLIST・ATTEXT。Phase 20d・31)を、CSV・Excel(.xlsx)のファイルに書き出す */
+  const handleExportEquipmentList = useCallback(
+    (kind: "csv" | "xlsx", table: EquipmentTable): EditOutcome => {
       try {
-        downloadTextFile("attributes.csv", csv, "text/csv");
-        const outcome: EditOutcome = { ok: true, message: `属性の一覧(${rowCount} 行)を、ファイル(attributes.csv)に書き出しました` };
+        const name = kind === "csv" ? "equipment-list.csv" : "equipment-list.xlsx";
+        if (kind === "csv") downloadTextFile(name, toCsv({ header: table.header, rows: table.rows.map((row) => row.cells) }), "text/csv");
+        else downloadBytes(name, buildXlsx("設備一覧", table.header, toSheetRows(table)), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+        const outcome: EditOutcome = { ok: true, message: `設備一覧(${table.rows.length} 行)を、ファイル(${name})に書き出しました` };
         appendCommandLog([outcome.message]);
         return outcome;
       } catch (error) {
@@ -2936,6 +2943,53 @@ export default function App() {
   }, [activeLayout, blockTableDocument]);
   // レイアウトの用紙の上に描く表題欄(案件情報を入れた、ブロックの参照)
   const layoutPaperModel = useMemo(() => (activeLayout === null || blockTableDocument === null ? null : paperModelFor(blockTableDocument, activeLayout)), [activeLayout, blockTableDocument]);
+  // 設備一覧(Phase 31)の設定の変更(Undo できる)。ブロック編集中は断る(図面の設定のため)
+  const handleChangeEquipmentList = useCallback(
+    (next: EquipmentListSettings, label: string) => layerTableLocked() ?? runLayerEdit((session) => setEquipmentList(session, next, label)),
+    [layerTableLocked, runLayerEdit],
+  );
+  /** 設備一覧の行のクリック: その参照を選び(選べる参照だけ)、画面に入るように表示する(モデルのタブのとき) */
+  const handleShowEquipmentRow = useCallback(
+    (ids: readonly string[], panel: DOMRect | null) => {
+      const session = documentSessionRef.current;
+      const model = cadModel;
+      if (session === null || model === null || blockEditRef.current !== null) return;
+      const document = session.document;
+      const selectable = ids.filter((id) => {
+        const index = document.indexById.get(id);
+        if (index === undefined) return false;
+        const entity = document.entities[index];
+        const layer = document.layers[document.layerIndexByName.get(entity.layer) ?? -1];
+        return layer !== undefined && layer.visible && layer.locked !== true && !isLockedXref(entity) && !(entity.type === "INSERT" && (entity.xref?.hidden === true || entity.machineHidden === true));
+      });
+      handleSelectionChange(new Set(selectable));
+      if (selectable.length === 0) appendCommandLog(["設備一覧: 非表示・ロックのレイヤーにあるため、選べませんでした"]);
+      if (layoutCanvasRef.current !== null) {
+        appendCommandLog(["設備一覧: 表示を合わせるには、モデルのタブで行をクリックしてください"]);
+        return;
+      }
+      const wanted = new Set(ids);
+      let minX = Infinity;
+      let minY = Infinity;
+      let maxX = -Infinity;
+      let maxY = -Infinity;
+      for (let i = 0; i < model.entities.length; i++) {
+        if (!wanted.has(model.entities[i].id)) continue;
+        const o = i * 4;
+        const [x0, y0, x1, y1] = [model.entityBounds[o], model.entityBounds[o + 1], model.entityBounds[o + 2], model.entityBounds[o + 3]];
+        if (!(Number.isFinite(x0) && Number.isFinite(y0) && Number.isFinite(x1) && Number.isFinite(y1))) continue;
+        minX = Math.min(minX, x0);
+        minY = Math.min(minY, y0);
+        maxX = Math.max(maxX, x1);
+        maxY = Math.max(maxY, y1);
+      }
+      if (!(minX <= maxX && minY <= maxY)) return;
+      // まわりも少し見えるように、広げて表示する。パネルで隠れない所に表示する
+      const pad = Math.max(maxX - minX, maxY - minY) * 0.5 + 500;
+      cadCanvasRef.current?.fitToBounds({ min: { x: minX - pad, y: minY - pad }, max: { x: maxX + pad, y: maxY + pad } }, panel);
+    },
+    [cadModel, handleSelectionChange, appendCommandLog],
+  );
   const handleSaveProjectInfo = useCallback((patch: ProjectInfoPatch) => layerTableLocked() ?? runLayerEdit((session) => setProjectInfo(session, patch)), [layerTableLocked, runLayerEdit]);
   // 印刷スタイル(PRINTSTYLE。Phase 25)の編集。ブロック編集中は断る(図面の表ではないため)
   const printStyleEdit = useCallback(
@@ -3648,8 +3702,16 @@ export default function App() {
               onClose={() => setShowLibrary(false)}
             />
           )}
-          {showAttributeExport && cadModel !== null && (
-            <AttributeExportPanel entities={cadModel.entities} selectedIds={selectedEntityIds} onExport={handleExportAttributes} onClose={() => setShowAttributeExport(false)} />
+          {showAttributeExport && blockTableDocument !== null && (
+            <AttributeExportPanel
+              document={blockTableDocument}
+              selectedIds={selectedEntityIds}
+              editable={isDocumentEditable && loadingProgress === null && blockEditName === null}
+              onChangeSettings={handleChangeEquipmentList}
+              onExport={handleExportEquipmentList}
+              onShowRow={blockEditName === null && loadingProgress === null ? handleShowEquipmentRow : null}
+              onClose={() => setShowAttributeExport(false)}
+            />
           )}
           {blockEditName !== null && (
             <div className="block-editor-banner" role="status" data-testid="block-editor-banner">

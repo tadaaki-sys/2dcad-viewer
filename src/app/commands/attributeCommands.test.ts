@@ -120,6 +120,8 @@ describe("ATTEDIT", () => {
 describe("ATTEXT", () => {
   it("opens the export panel when a drawing is open", () => {
     expect(start(editing({})).submitText("attext").requests).toEqual([{ type: "openAttributeExport" }]);
+    // Phase 31: EQUIPLIST(設備一覧)が本来の名前。ATTEXT は別名
+    expect(start(editing({})).submitText("equiplist").requests).toEqual([{ type: "openAttributeExport" }]);
     expect(start({ isDocumentOpen: false }).submitText("attext").messages).toEqual(["図面が開かれていません"]);
   });
 });

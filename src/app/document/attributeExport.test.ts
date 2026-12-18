@@ -1,8 +1,9 @@
 // 属性の一覧(設備一覧。Phase 20d)の表と CSV
 import { describe, expect, it } from "vitest";
-import type { CadBlock, CadEntity, CadText, Point2D } from "../../types/cad";
-import { availableColumns, buildAttributeTable, columnKey, exportTargets, toCsv } from "./attributeExport";
-import type { ExportColumn } from "./attributeExport";
+import type { CadBlock, CadEntity, CadInsert, CadText, EquipmentListSettings, Point2D } from "../../types/cad";
+import { availableColumns, buildAttributeTable, buildEquipmentTable, columnFromKey, columnKey, columnsToSettings, compareCells, exportTargets, isPlainNumber, resolveColumns, tableColumnsOf, toCsv, toSheetRows } from "./attributeExport";
+import type { ExportColumn, TableColumn } from "./attributeExport";
+import { equipmentListProblem, MAX_EQUIPMENT_COLUMNS } from "../../core/equipment/equipmentList";
 
 const pt = (x: number, y: number): Point2D => ({ x, y });
 const attdef = (id: string, tag: string, defaultValue = ""): CadText => ({
@@ -75,5 +76,74 @@ describe("CSV", () => {
     // 前に空白のある式も、式として読ませない(空白を読み飛ばすソフトがあるため。Codex の指摘)。前に空白のある数値は、そのまま
     const padded = toCsv({ header: ["A"], rows: [[" =1+1"], ["\u3000@x"], [" -5"]] });
     expect(padded.slice(1).split("\r\n")).toEqual(["A", "' =1+1", "'\u3000@x", '" -5"', ""]);
+  });
+});
+
+describe("equipment list (Phase 31): sort, labels and spreadsheet cells", () => {
+  const SIZES: CadBlock = { name: "Size", basePoint: pt(0, 0), entities: [attdef("s", "MODEL"), attdef("t", "QTY")] };
+  const rows = [
+    insert("a", SIZES, { MODEL: "A10", QTY: "10" }),
+    insert("b", SIZES, { MODEL: "A2", QTY: "9" }),
+    insert("c", SIZES, { MODEL: "", QTY: "" }),
+    insert("d", SIZES, { MODEL: "B1", QTY: "007" }),
+  ] as CadInsert[];
+  const columns: TableColumn[] = [{ column: { kind: "no" } }, { column: { kind: "attribute", tag: "MODEL" }, label: "型式" }, { column: { kind: "attribute", tag: "QTY" } }];
+
+  it("sorts numbers by size and text with numbers inside by number (A2 < A10); blanks go last in both directions; No follows the new order", () => {
+    const up = buildEquipmentTable(rows, columns, { grouped: false, sort: { key: "attribute:MODEL", descending: false } });
+    expect(up.header).toEqual(["No", "型式", "QTY"]);
+    expect(up.rows.map((row) => row.cells)).toEqual([["1", "A2", "9"], ["2", "A10", "10"], ["3", "B1", "007"], ["4", "", ""]]);
+    expect(up.rows.map((row) => row.ids)).toEqual([["b"], ["a"], ["d"], ["c"]]);
+    const down = buildEquipmentTable(rows, columns, { grouped: false, sort: { key: "attribute:QTY", descending: true } });
+    expect(down.rows.map((row) => row.cells[2])).toEqual(["10", "9", "007", ""]);
+    // 並べ替えの列が表に無ければ、図面の順
+    expect(buildEquipmentTable(rows, columns, { grouped: false, sort: { key: "layer", descending: false } }).rows.map((row) => row.ids[0])).toEqual(["a", "b", "c", "d"]);
+  });
+
+  it("compares numbers before text, and equal values keep their order", () => {
+    expect(["b", "10", "", "2", "a"].sort((x, y) => compareCells(x, y))).toEqual(["2", "10", "a", "b", ""]);
+    expect(compareCells("1.50", "1.5")).toBe(0);
+  });
+
+  it("spreadsheet cells: number columns and plain-number attributes become numbers; leading zeros, long digit strings and formulas stay text; blanks are empty", () => {
+    const table = buildEquipmentTable(
+      [insert("x", SIZES, { MODEL: "=1+1", QTY: "007" }), insert("y", SIZES, { MODEL: "1234567890123456", QTY: "-2.5" })] as CadInsert[],
+      [{ column: { kind: "no" } }, { column: { kind: "attribute", tag: "MODEL" } }, { column: { kind: "attribute", tag: "QTY" } }, { column: { kind: "x" } }, { column: { kind: "layer" } }],
+      { grouped: true, sort: null },
+    );
+    expect(toSheetRows(table)).toEqual([
+      [1, "=1+1", "007", "P", 1],
+      [2, "1234567890123456", -2.5, "P", 1],
+    ]);
+    expect(isPlainNumber("0")).toBe(true);
+    expect(isPlainNumber("0.25")).toBe(true);
+    expect(isPlainNumber("1e3")).toBe(false);
+    expect(isPlainNumber(" 1")).toBe(false);
+    expect(isPlainNumber("123456789012345")).toBe(true);
+    // 数にすると表記が変わる値は、文字のまま(Codex の指摘)
+    for (const text of ["1.00", "1.50", "-0", "0.10"]) expect(isPlainNumber(text), text).toBe(false);
+  });
+
+  it("column keys turn back into columns; unknown keys do not", () => {
+    for (const column of [{ kind: "machine" }, { kind: "attribute", tag: "A:B" }, { kind: "parameter", name: "L" }, { kind: "scale" }] as ExportColumn[]) expect(columnFromKey(columnKey(column))).toEqual(column);
+    expect(columnFromKey("quantity")).toBeNull();
+    expect(columnFromKey("attribute:")).toBeNull();
+  });
+
+  it("saved settings decide order, visibility and labels; new columns are added at the end; hidden settings of missing columns are kept", () => {
+    const available = availableColumns(rows);
+    const settings: EquipmentListSettings = { columns: [{ key: "attribute:QTY", visible: true, label: "数" }, { key: "attribute:GONE", visible: true }, { key: "no", visible: false }], grouped: false, includeWithoutAttributes: false, sort: null };
+    const resolved = resolveColumns(available, settings);
+    expect(resolved.slice(0, 3).map((item) => [item.key, item.visible, item.label])).toEqual([["attribute:QTY", true, "数"], ["no", false, undefined], ["block", true, undefined]]);
+    expect(tableColumnsOf(resolved).map((item) => columnKey(item.column))).toEqual(["attribute:QTY", "block", "attribute:MODEL"]);
+    const moved = [resolved[1], resolved[0], ...resolved.slice(2)];
+    expect(columnsToSettings(moved, settings.columns).map((item) => item.key)).toEqual(["no", "attribute:QTY", "block", "layer", "x", "y", "rotation", "scale", "attribute:MODEL", "attribute:GONE"]);
+    // 上限を超えるなら、図面に無い列の設定の古いものを捨てる(列の設定を変えられなくならないように。Codex の指摘)
+    const many = Array.from({ length: MAX_EQUIPMENT_COLUMNS }, (_, i) => ({ key: `attribute:OLD${i}`, visible: true }));
+    const trimmed = columnsToSettings(moved, many);
+    expect(trimmed).toHaveLength(MAX_EQUIPMENT_COLUMNS);
+    expect(trimmed.slice(0, 9).map((item) => item.key)).toEqual(moved.map((item) => item.key));
+    expect(trimmed[9].key).toBe("attribute:OLD0");
+    expect(equipmentListProblem({ ...settings, columns: trimmed })).toBeNull();
   });
 });

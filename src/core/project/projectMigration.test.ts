@@ -8,32 +8,34 @@ import type { ProjectMigration } from "./projectMigration";
 const file = (version: number, extra: Record<string, unknown> = {}) => ({ format: PROJECT_FORMAT, projectVersion: version, ...extra });
 
 describe("version", () => {
-  it("the current version needs no migration; the migrations are 1 → 2 (Phase 23), 2 → 3 (Phase 24), 3 → 4 (Phase 25) 4 → 5 (Phase 26), 5 → 6 (Phase 27) and 6 → 7 (Phase 28)", () => {
+  it("the current version needs no migration; the migrations are 1 → 2 (Phase 23), 2 → 3 (Phase 24), 3 → 4 (Phase 25) 4 → 5 (Phase 26), 5 → 6 (Phase 27), 6 → 7 (Phase 28) and 7 → 8 (Phase 31)", () => {
     const raw = file(PROJECT_VERSION);
     expect(migrateProject(raw)).toEqual({ raw, from: PROJECT_VERSION, migrated: false });
-    expect(Object.keys(PROJECT_MIGRATIONS)).toEqual(["1", "2", "3", "4", "5", "6"]);
+    expect(Object.keys(PROJECT_MIGRATIONS)).toEqual(["1", "2", "3", "4", "5", "6", "7"]);
     // 版 6 → 7: 機械の表は、空(どの図も、ふつうの参照)
-    expect(migrateProject({ ...file(6), model: { units: "mm" } })).toEqual({ from: 6, migrated: true, raw: { ...file(6), projectVersion: 7, model: { units: "mm" }, machines: [] } });
+    expect(migrateProject({ ...file(6), model: { units: "mm" } })).toEqual({ from: 6, migrated: true, raw: { ...file(6), projectVersion: 8, model: { units: "mm" }, machines: [], equipmentList: { columns: [], grouped: false, includeWithoutAttributes: false, sort: null } } });
+    // 版 7 → 8: 設備一覧の設定は、既定(列は既定の並びと表示)。ほかは、そのまま
+    expect(migrateProject({ ...file(7), machines: [{ junk: true }] })).toEqual({ from: 7, migrated: true, raw: { ...file(7), projectVersion: 8, machines: [{ junk: true }], equipmentList: { columns: [], grouped: false, includeWithoutAttributes: false, sort: null } } });
   });
 
-  it("version 1 → … → 7: the references and layouts places (always empty before) become empty lists, printStyles is added; nothing else changes", () => {
+  it("version 1 → … → 8: the references and layouts places (always empty before) become empty lists, printStyles is added; nothing else changes", () => {
     const raw = { ...file(1), model: { units: "mm" }, references: [{ junk: true }], layouts: [{ junk: true }] };
     const migrated = migrateProject(raw);
     expect(migrated.from).toBe(1);
     expect(migrated.migrated).toBe(true);
-    expect(migrated.raw).toEqual({ ...raw, projectVersion: 7, references: [], layouts: [], printStyles: [], machines: [] });
+    expect(migrated.raw).toEqual({ ...raw, projectVersion: 8, references: [], layouts: [], printStyles: [], machines: [], equipmentList: { columns: [], grouped: false, includeWithoutAttributes: false, sort: null } });
     // 入力は変えない
     expect(raw.projectVersion).toBe(1);
     const fromTwo = migrateProject({ ...file(2), references: [], layouts: [{ junk: true }] });
-    expect(fromTwo).toMatchObject({ from: 2, migrated: true, raw: { projectVersion: 7, layouts: [] } });
+    expect(fromTwo).toMatchObject({ from: 2, migrated: true, raw: { projectVersion: 8, layouts: [] } });
     // 版 3 → 4: レイアウトは、そのまま(印刷スタイルの名前を持たない = 既定のスタイル)
     const layout = { name: "L", paper: "A4", orientation: "landscape", viewports: [] };
-    expect(migrateProject({ ...file(3), layouts: [layout] })).toEqual({ from: 3, migrated: true, raw: { ...file(3), projectVersion: 7, layouts: [layout], printStyles: [], machines: [] } });
+    expect(migrateProject({ ...file(3), layouts: [layout] })).toEqual({ from: 3, migrated: true, raw: { ...file(3), projectVersion: 8, layouts: [layout], printStyles: [], machines: [], equipmentList: { columns: [], grouped: false, includeWithoutAttributes: false, sort: null } } });
     // 版 4 → 5: 案件情報の欄(いつも空)は、そのまま(どの項目も空として読む)
-    expect(migrateProject({ ...file(4), projectInformation: {} })).toEqual({ from: 4, migrated: true, raw: { ...file(4), projectVersion: 7, projectInformation: {}, machines: [] } });
+    expect(migrateProject({ ...file(4), projectInformation: {} })).toEqual({ from: 4, migrated: true, raw: { ...file(4), projectVersion: 8, projectInformation: {}, machines: [], equipmentList: { columns: [], grouped: false, includeWithoutAttributes: false, sort: null } } });
     // 版 5 → 6: ブロックは、そのまま(パラメトリックの設定を持たない = ふつうのブロック)
     const blocks = [{ name: "B", basePoint: { x: 0, y: 0 }, entities: [] }];
-    expect(migrateProject({ ...file(5), model: { units: "mm", blocks } })).toEqual({ from: 5, migrated: true, raw: { ...file(5), projectVersion: 7, model: { units: "mm", blocks }, machines: [] } });
+    expect(migrateProject({ ...file(5), model: { units: "mm", blocks } })).toEqual({ from: 5, migrated: true, raw: { ...file(5), projectVersion: 8, model: { units: "mm", blocks }, machines: [], equipmentList: { columns: [], grouped: false, includeWithoutAttributes: false, sort: null } } });
   });
 
   it("refuses a file without the mark, and a broken version", () => {

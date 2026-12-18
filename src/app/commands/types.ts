@@ -151,7 +151,7 @@ export type AppRequest =
   // ---- ブロックの属性(Phase 20d) ----
   /** 参照の属性の値を変える(タグ → 新しい値)。1つの依頼が、Undoの1段階 */
   | { type: "setAttributes"; id: EntityId; values: Readonly<Record<string, string>> }
-  /** 属性の一覧(設備一覧)を CSV に書き出すパネルを開く(ATTEXT) */
+  /** 設備一覧のパネルを開く(EQUIPLIST・ATTEXT。Phase 20d・31) */
   | { type: "openAttributeExport" }
   // ---- 外部参照(Phase 23) ----
   /** 外部参照にするファイル(DXF・DWG)を選んで読み込み、置く(XATTACH)。読み込んだら、置く位置を聞くコマンド(XREFPLACE)を始める */

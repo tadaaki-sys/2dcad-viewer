@@ -28,7 +28,7 @@ describe("built-in commands", () => {
       "COPYCLIP", "COPYBASE", "CUTCLIP", "PASTECLIP", "PASTEORIG", "PASTEBLOCK",
       "ATTDEF",
       "ATTEDIT",
-      "ATTEXT",
+      "EQUIPLIST",
       "XATTACH", "XREFPLACE", "XREF", "XDETACH", "XRELOAD", "XBIND",
       "LAYOUT", "PAGESETUP", "MVIEW", "VPSCALE", "VPLOCK", "PROJINFO", "TITLEBLOCK",
       "TOFRONT", "TOBACK", "OSNAP", "SNAP", "GRID", "ORTHO", "POLAR", "OTRACK", "ID"]);

@@ -29,6 +29,8 @@ export const PROJECT_MIGRATIONS: Readonly<Record<number, ProjectMigration>> = {
   5: (raw) => ({ ...raw, projectVersion: 6 }),
   // 版 6 には、機械が無い(どの図も、ふつうの参照)
   6: (raw) => ({ ...raw, projectVersion: 7, machines: [] }),
+  // 版 7 には、設備一覧の設定が無い(既定の設定。列は既定の並びと表示)
+  7: (raw) => ({ ...raw, projectVersion: 8, equipmentList: { columns: [], grouped: false, includeWithoutAttributes: false, sort: null } }),
 };
 
 /** 移行の結果。from = ファイルの版(移行しなかったときは、いまの版) */

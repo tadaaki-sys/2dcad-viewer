@@ -34,14 +34,15 @@ import {
   MIN_VIEWPORT_SCALE,
   validateLayoutName,
 } from "../layout/layoutRules";
+import { equipmentListProblem } from "../equipment/equipmentList";
 import { MACHINE_VIEW_KINDS, machinesProblem, MAX_MACHINE_GAP, MAX_MACHINE_NAME_LENGTH, MAX_MACHINES } from "../machine/machineRules";
 import { findPrintStyle, MAX_PRINT_STYLES, printStyleProblem, validatePrintStyleName } from "../print/printStyle";
-import type { CadBlock, CadBlockPoint, CadEntity, CadGroup, CadLayer, CadLayout, CadLineType, CadMachine, CadMachineViewKind, CadModelStats, CadPointStyle, CadReference, CadTitleBlock, CadViewport, PrintLayerRule, PrintStyle, ProjectInfo, ProjectInfoField, SheetInfoField } from "../../types/cad";
+import type { CadBlock, CadBlockPoint, CadEntity, CadGroup, CadLayer, CadLayout, CadLineType, CadMachine, CadMachineViewKind, CadModelStats, CadPointStyle, CadReference, CadTitleBlock, CadViewport, EquipmentColumnSetting, EquipmentListSettings, PrintLayerRule, PrintStyle, ProjectInfo, ProjectInfoField, SheetInfoField } from "../../types/cad";
 
 /** プロジェクトファイルの印(project.json の format) */
 export const PROJECT_FORMAT = "2dcad-project";
 /** いまの形式の版(project.json の projectVersion)。形を変えるときは上げて、移行(projectMigration.ts)を足す */
-export const PROJECT_VERSION = 7;
+export const PROJECT_VERSION = 8;
 /** プロジェクトファイルの拡張子 */
 export const PROJECT_FILE_EXTENSION = ".cadproj";
 
@@ -165,6 +166,7 @@ export function projectToJson(content: ProjectContent): Record<string, unknown> 
     printStyles: document.printStyles.map(printStyleToJson),
     projectInformation: projectInfoToJson(document.projectInfo),
     machines: document.machines.map((machine) => ({ name: machine.name, gap: machine.gap, views: { ...machine.views } })),
+    equipmentList: equipmentListToJson(document.equipmentList),
     // 後の Phase で使う欄(いまは空)
     revisions: [],
     comments: [],
@@ -546,6 +548,44 @@ function readGroups(value: unknown, path: string, ids: ReadonlySet<string>): Cad
   });
 }
 
+/** 設備一覧の設定(Phase 31)を、書く形にする */
+function equipmentListToJson(settings: EquipmentListSettings): Record<string, unknown> {
+  return {
+    columns: settings.columns.map((column) => ({ key: column.key, visible: column.visible, ...(column.label === undefined ? {} : { label: column.label }) })),
+    grouped: settings.grouped,
+    includeWithoutAttributes: settings.includeWithoutAttributes,
+    sort: settings.sort === null ? null : { key: settings.sort.key, descending: settings.sort.descending },
+  };
+}
+
+/** 設備一覧の設定を読む(Phase 31)。決まりは、図面に適用するときと同じ(equipmentListProblem) */
+function readEquipmentList(value: unknown, path: string): EquipmentListSettings {
+  const raw = asObject(value, path);
+  const columns = asArray(raw.columns, `${path}.columns`, MAX_EQUIPMENT_COLUMNS_IN_FILE).map((item, i): EquipmentColumnSetting => {
+    const at = `${path}.columns[${i}]`;
+    const column = asObject(item, at);
+    const key = asString(column.key, `${at}.key`, 1000);
+    if (typeof column.visible !== "boolean") fail(`${at}.visible`, "true か false ではありません");
+    const label = column.label === undefined ? undefined : asString(column.label, `${at}.label`, 1000);
+    return { key, visible: column.visible, ...(label === undefined ? {} : { label }) };
+  });
+  if (typeof raw.grouped !== "boolean") fail(`${path}.grouped`, "true か false ではありません");
+  if (typeof raw.includeWithoutAttributes !== "boolean") fail(`${path}.includeWithoutAttributes`, "true か false ではありません");
+  let sort: EquipmentListSettings["sort"] = null;
+  if (raw.sort !== null) {
+    const rawSort = asObject(raw.sort, `${path}.sort`);
+    if (typeof rawSort.descending !== "boolean") fail(`${path}.sort.descending`, "true か false ではありません");
+    sort = { key: asString(rawSort.key, `${path}.sort.key`, 1000), descending: rawSort.descending };
+  }
+  const settings: EquipmentListSettings = { columns, grouped: raw.grouped, includeWithoutAttributes: raw.includeWithoutAttributes, sort };
+  const problem = equipmentListProblem(settings);
+  if (problem !== null) fail(path, problem);
+  return settings;
+}
+
+/** ファイルから読む列の数の上限(確かめは equipmentListProblem。ここでは、大きすぎる配列を読む前に断る) */
+const MAX_EQUIPMENT_COLUMNS_IN_FILE = 10_000;
+
 /** 機械の表を読む(Phase 28)。図の ID は、図面にあるブロックの参照(外部参照ではない)を指すこと。決まりは、図面に適用するときと同じ(machinesProblem) */
 function readMachines(value: unknown, path: string, entities: readonly CadEntity[]): CadMachine[] {
   const items = asArray(value ?? [], path, MAX_MACHINES);
@@ -659,6 +699,7 @@ export function parseProject(value: unknown, loadReference?: ReferenceLoader): P
   const layouts = readLayouts(raw.layouts, "project.layouts", layerNames, printStyles, blockByKey);
   const projectInfo = readProjectInfo(raw.projectInformation, "project.projectInformation");
   const machines = readMachines(raw.machines, "project.machines", entities);
+  const equipmentList = readEquipmentList(raw.equipmentList, "project.equipmentList");
   // 非表示にした機械の図(machineHidden)は、機械の表にある図だけ(見えないまま残る参照を、作らない)
   const machineViewIds = new Set(machines.flatMap((machine) => Object.values(machine.views)));
   entities.forEach((entity, i) => {
@@ -667,7 +708,7 @@ export function parseProject(value: unknown, loadReference?: ReferenceLoader): P
   const styles = asObject(raw.styles ?? {}, "project.styles");
   let document: CadDocument;
   try {
-    document = createDocument({ layers, entities, lineTypes, ltScale, groups, blocks, references, layouts, printStyles, projectInfo, machines, pointStyle, importStats });
+    document = createDocument({ layers, entities, lineTypes, ltScale, groups, blocks, references, layouts, printStyles, projectInfo, machines, equipmentList, pointStyle, importStats });
   } catch (error) {
     fail("project.model", error instanceof Error ? error.message : String(error));
   }

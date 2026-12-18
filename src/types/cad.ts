@@ -45,6 +45,24 @@ export type CadMachine = {
   views: Readonly<Partial<Record<CadMachineViewKind, string>>>;
 };
 
+/** 設備一覧(Phase 31)の 1 つの列の設定。key は列の識別子(core/equipment/equipmentList.ts)。label が無ければ既定の見出し */
+export type EquipmentColumnSetting = {
+  readonly key: string;
+  readonly visible: boolean;
+  readonly label?: string;
+};
+
+/**
+ * 設備一覧(Phase 31。要件 47・86)の設定。図面に保存する(一覧そのものは、図面からそのたびに作る)。
+ * columns の並びが列の順。grouped = 同じ内容の参照を 1 行にまとめて数量を出す。sort = 並べ替えの列と向き(null は図面の順)
+ */
+export type EquipmentListSettings = {
+  readonly columns: readonly EquipmentColumnSetting[];
+  readonly grouped: boolean;
+  readonly includeWithoutAttributes: boolean;
+  readonly sort: { readonly key: string; readonly descending: boolean } | null;
+};
+
 /** 線種の定義。elements は DXF の LTYPE と同じ要素列(正=線、負=空き、0=点)。長さは図面の単位(mm)で、全体の線種尺度(ltScale)を掛ける前の値 */
 export type CadLineType = {
   name: string;

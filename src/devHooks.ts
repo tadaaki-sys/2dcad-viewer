@@ -7,7 +7,7 @@ import type { DocumentSession } from "./app/document/documentSession";
 import { addEntitiesChangeSet, removeEntitiesChangeSet, replaceEntitiesChangeSet } from "./core/history";
 import { flattenEntities } from "./core/block/blockGeometry";
 import { computeAllEntityBounds, unionOfEntityBounds } from "./core/spatial/entityBounds";
-import type { CadLine, PrintStyle } from "./types/cad";
+import type { CadLine, EquipmentListSettings, PrintStyle } from "./types/cad";
 
 export type CadDevHooks = {
   /** 図面の準備(元データの読み込み)が終わっていて、編集できるか */
@@ -45,6 +45,8 @@ export type CadDevHooks = {
   projectInfo: () => Record<string, string>;
   /** ブロックの参照(外部参照を除く。Phase 27): パラメータの値・属性の値と、描いた形の範囲 [minX, minY, maxX, maxY] */
   inserts: () => Array<{ id: string; block: string; position: { x: number; y: number }; machineHidden: boolean; parametric: boolean; parameters: Record<string, number>; attributes: Record<string, string>; bounds: [number, number, number, number] | null }>;
+  /** 設備一覧の設定(Phase 31) */
+  equipmentList: () => EquipmentListSettings;
   /** 機械の表(Phase 28): 名前・図の間の隙間・各図の参照の ID */
   machines: () => Array<{ name: string; gap: number; views: Record<string, string> }>;
   /** 図面の印刷スタイル(Phase 25。内蔵のものは含まない) */
@@ -139,6 +141,7 @@ export function installDevHooks(options: { getSession: () => DocumentSession | n
         })(),
       })),
     projectInfo: () => ({ ...session().document.projectInfo }),
+    equipmentList: () => structuredClone(session().document.equipmentList),
     inserts: () =>
       session().document.entities.flatMap((e) => {
         if (e.type !== "INSERT" || e.xref !== undefined) return [];

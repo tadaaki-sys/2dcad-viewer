@@ -6,7 +6,7 @@
 import type { CadDocument } from "../model/document";
 import { getEntity, indexOfEntity } from "../model/document";
 import type { EntityId } from "../model/ids";
-import type { CadBlock, CadEntity, CadGroup, CadLayer, CadLayout, CadMachine, CadReference, PrintStyle, ProjectInfo } from "../../types/cad";
+import type { CadBlock, CadEntity, CadGroup, CadLayer, CadLayout, CadMachine, CadReference, EquipmentListSettings, PrintStyle, ProjectInfo } from "../../types/cad";
 
 /**
  * 図形の変更1つ。位置(index)は、「その変更を適用する直前の、描画順の配列」での位置。
@@ -73,7 +73,9 @@ export type LayerChange =
   /** 案件情報の置き換え(Phase 26)。before は、いまの案件情報(同じオブジェクト) */
   | { kind: "projectInfo"; before: ProjectInfo; after: ProjectInfo }
   /** 機械の表の置き換え(Phase 28)。before は、いまの機械の表(同じオブジェクト) */
-  | { kind: "machines"; before: readonly CadMachine[]; after: readonly CadMachine[] };
+  | { kind: "machines"; before: readonly CadMachine[]; after: readonly CadMachine[] }
+  /** 設備一覧の設定の置き換え(Phase 31)。before は、いまの設定(同じオブジェクト) */
+  | { kind: "equipmentList"; before: EquipmentListSettings; after: EquipmentListSettings };
 
 export type Change = EntityChange | LayerChange;
 
@@ -163,6 +165,9 @@ export function invertChangeSet(changeSet: ChangeSet): ChangeSet {
         break;
       case "machines":
         inverted.push({ kind: "machines", before: change.after, after: change.before });
+        break;
+      case "equipmentList":
+        inverted.push({ kind: "equipmentList", before: change.after, after: change.before });
         break;
     }
   }

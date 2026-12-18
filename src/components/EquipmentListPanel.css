@@ -1,0 +1,64 @@
+/* 設備一覧のパネル(Phase 31)。枠・ボタンは LayerManagerPanel.css を使い、ここでは表だけ */
+.equipment-list {
+  width: 760px;
+}
+
+.equipment-list__columns {
+  max-height: 180px;
+  overflow-y: auto;
+  border: 1px solid var(--color-border);
+  border-radius: 3px;
+  padding: 2px 4px;
+}
+
+.equipment-list__label {
+  width: 120px;
+  font-size: 12px;
+}
+
+.equipment-list__table-wrap {
+  max-height: 320px;
+  overflow: auto;
+  margin: 6px 0;
+  border: 1px solid var(--color-border);
+  border-radius: 3px;
+}
+
+.equipment-list__table {
+  border-collapse: collapse;
+  width: max-content;
+  min-width: 100%;
+  font-size: 12px;
+}
+
+.equipment-list__table th,
+.equipment-list__table td {
+  padding: 2px 6px;
+  border-bottom: 1px solid var(--color-border);
+  text-align: left;
+  white-space: nowrap;
+}
+
+.equipment-list__table th {
+  position: sticky;
+  top: 0;
+  background: var(--color-bg-panel);
+  cursor: pointer;
+  user-select: none;
+}
+
+.equipment-list__table td.equipment-list__number {
+  text-align: right;
+}
+
+.equipment-list__table tbody tr {
+  cursor: pointer;
+}
+
+.equipment-list__table tbody tr:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.equipment-list__table--readonly tbody tr {
+  cursor: default;
+}
