@@ -1,6 +1,18 @@
-# リリースの手順と注意(Phase 29)
+# リリースの手順と注意(Phase 29。2026-12-18 に公開先を変更)
 
-`cad-dev` の 2D CAD を、`main`(Netlify の本番)へ出すための手順書です。**`main` へ統合してよいか(本番の公開)は、その都度、ユーザーの承認を取ります。**
+`cad-dev` の 2D CAD を、Netlify の本番へ出すための手順書です。**本番に出してよいかは、その都度、ユーザーの承認を取ります。**
+
+**公開先(2026-12-18 に決定)**
+
+| | 2D CAD(この文書の対象) | 今までのビューワー |
+|---|---|---|
+| Netlify のプロジェクト | `2dcad-work`(https://2dcad-work.netlify.app) | `lively-maamoul-ee1408` |
+| 公開するブランチ | **`cad-release`** | `main` |
+| 公開範囲 | 公開(URL を知っていれば開ける) | 公開 |
+
+- 今までのビューワーは、そのまま残す。**`main` は触らない**(CAD は `main` に統合しない)。
+- 開発は `cad-dev` で行う。`cad-dev` に push しても、公開されない。
+- 公開するのは、テスト済みの `cad-dev` のコミットまで、`cad-release` を進めて push したときだけ。
 この文書は、リリースの準備(Phase 29)で作りました。内容は、リリースのたびに見直します。
 
 関連: `docs/test-matrix.md`(要件とテスト)、`docs/performance.md`(性能の基準値)、`docs/commands.md`(コマンド一覧。登録簿から自動で作る)、`docs/regression-checklist.md`(回帰テストの手順)、`THIRD_PARTY_NOTICES.md`(第三者ライセンス)。
@@ -23,15 +35,16 @@ npm run regression
 
 ## 2. 出す(ユーザーの承認が必要)
 
-1. ユーザーに、「`main` へ統合して、Netlify の本番に出してよいか」を聞く。**承認なしに、`main` を触らない。**
-2. 承認があったら、ロールバック用の印を付ける: `git tag rollback-before-release-YYYYMMDD main`(今の `main` の位置)。
-3. `main` へ統合する(早送りか、マージ。方法は、承認のときに決める)。`git push origin main` で、Netlify が自動でビルドして公開する。
-4. Netlify の画面(lively-maamoul-ee1408)で、ビルドが成功したか見る。公開の URL で、図面を開く・保存・PDF を試す(下の「5.」の短い版)。
+1. ユーザーに、「`cad-release` を進めて、本番(2dcad-work)に出してよいか」を聞く。**承認なしに、`cad-release` を動かさない。**
+2. 承認があったら、ロールバック用の印を付ける: `git tag rollback-before-release-YYYYMMDD cad-release`(今の `cad-release` の位置)。
+3. `cad-release` を、テスト済みの `cad-dev` のコミットまで早送りする(`git push origin <コミット>:cad-release`。早送りにならないときは止めて、原因を調べる)。push すると、Netlify が自動でビルドして公開する。
+4. Netlify の画面(2dcad-work)で、ビルドが成功したか見る。公開の URL で、図面を開く・保存・PDF を試す(下の「5.」の短い版)。
+5. ビルドに失敗したときは、公開されない(前の公開が残る)。記録(Deploy log)を見て直す。
 
 ## 3. 戻す(ロールバック)
 
 - **公開が壊れたとき**: Netlify の「Deploys」で、1 つ前の成功した公開を選び、「Publish deploy」(すぐ戻せる。コードは触らない)。
-- **コードを戻すとき**: `git revert`(履歴を残して戻す)で `main` を戻して push する。`git reset --hard` と強制 push は、使わない(ユーザーの図面のバックアップや、ほかの人の作業を失わないため)。
+- **コードを戻すとき**: `git revert`(履歴を残して戻す)で `cad-release` を戻して push する。`git reset --hard` と強制 push は、使わない(ユーザーの図面のバックアップや、ほかの人の作業を失わないため)。
 - 保存したプロジェクトファイル(`.cadproj`)は、版つきで、古い版は読み込み時に移行される(元のファイルは、移行前の写しがバックアップに残る)。**新しい版のファイルは、古い版のプログラムで開けない**。戻すと、新しい版で保存したファイルが開けなくなるので、戻す前に、困る人がいないか確かめる。
 
 ## 4. LibreDWG(GPL)の確認
@@ -39,7 +52,7 @@ npm run regression
 詳しくは `THIRD_PARTY_NOTICES.md`。要点:
 
 - DWG の読み込みは、`@mlightcad/libredwg-web`(GNU LibreDWG 0.13.3 の WASM。**GPL-3.0**)を使う。配布物(`dist`)に、WASM(約 9.5MB)と接続部が入る。使い方は、`src/io/dxf/dwgToDxf.ts` の 1 か所に集約している。
-- **社内で使う範囲**: 配布の義務は発生しないと一般に考えられている。ただし、Netlify の公開 URL は、URL を知る人なら誰でも WASM をダウンロードできる。**URL を社外に出さない、またはアクセスを制限する**。
+- **社内で使う範囲**: 配布の義務は発生しないと一般に考えられている。ただし、Netlify の公開 URL は、URL を知る人なら誰でも WASM をダウンロードできる(2dcad-work は 2026-12-18 に「公開」にした)。**URL を社外に出さない**。絞りたいときは、Netlify の「Private」(Netlify のチームのメンバーだけが開ける)に戻せる。
 - **社外へ提供する・商用にする場合**: WASM と一緒に配布すると、対応するソースの提供義務が生じ、自社のコードに GPL が及ぶ可能性がある。その前に、専門家(弁理士・弁護士)に確認する。DWG の部分を、ライセンス上の問題のないものに差し替えるか、DWG を扱わない版にする(`dwgToDxf.ts`・`dwgFormat.ts`・WASM・`@mlightcad/libredwg-web` を外す)。
 - リポジトリは、GitHub で Public(ユーザーが了承済み)。**LICENSE ファイルは、まだ無い**(自社コードのライセンスは、未決)。社外に出す前に決める。
 - Phase 29 での確認(2026-12-17): 配布物に入る依存は、`@mlightcad/libredwg-web`(GPL-3.0)・`dxf-parser`(MIT)・`fflate`(MIT)・`react`・`react-dom`(MIT)と、フォント BIZ UDゴシック(OFL 1.1)。`fflate` は、Phase 21 で足したが、`THIRD_PARTY_NOTICES.md` に載っていなかったので、**追記した**。LGPL・AGPL・不明のライセンスはない。
@@ -99,3 +112,10 @@ npm run regression
 ## 7. コマンド一覧
 
 `docs/commands.md`(113 個)。登録簿(`BUILTIN_COMMANDS`)から自動で作り、食い違うと単体テストが失敗する。
+
+## 8. 公開の記録
+
+| 日付 | 公開先 | ブランチ@コミット | 内容 | 確認 |
+|---|---|---|---|---|
+| 2026-12-18 | 2dcad-work(新規) | cad-release@a5d4bd2 | 第 1 完成ライン(Phase 1〜29) | 手元の本番用ビルドの確認(Claude)、公開後の表示・部品の配信(Claude)、元の CAD との見比べ・印刷(ユーザー、良好) |
+| 2026-12-18 | 2dcad-work | cad-release(この行を足したコミット) | ページの言語を日本語に(`index.html` の `lang="ja"`。Chrome の自動翻訳でボタン名が崩れたのを直す) | ビルド・E2E(最初の画面・テンプレート 22 件)、公開後のページの言語(Claude) |
