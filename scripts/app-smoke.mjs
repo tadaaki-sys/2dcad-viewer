@@ -6,7 +6,7 @@
 //   node scripts/app-smoke.mjs --exe "<cad2d.exe のパス>"   インストール先が既定と違うとき
 //
 // 確かめること:
-//   1. 起動して最初の画面が出る。画面のセキュリティ設定(CSP)が効いている(eval が止められる)。File System Access API が使える
+//   1. 起動して最初の画面が出る。画面のセキュリティ設定(CSP)を受け取り、効いている(後から足したスクリプトが止められる)。File System Access API が使える
 //   2. 未保存の変更があるとき、ウィンドウを閉じる操作で確認が出て、「キャンセル」で閉じない
 //   3. 図面を開く → プロジェクトに保存 → 閉じる → 開き直す(図形数が一致する)。PDF と DXF の書き出し(工場の見本の図面)
 //   4. 未保存の変更がないとき、ウィンドウを閉じる操作で、確認なしにアプリが終わる
@@ -225,6 +225,29 @@ async function main() {
     await page.getByTestId("start-new").waitFor({ timeout: 60_000 });
     pass(`起動して最初の画面が出た(${((Date.now() - started) / 1000).toFixed(1)} 秒)`);
 
+    // CSP の確かめ: (1) アプリが受け取った CSP に、スクリプトの「文字列からのコード」「書き込みのスクリプト」の許可が無い
+    // (2) 後から足したスクリプトが、実際に止められる。
+    // (Playwright から流したコードの中の eval・new Function は、開発者ツールからの実行として扱われ、CSP で止まらないことがあるので、判定に使わない)
+    const env = await page.evaluate(async () => {
+      const policy = (await fetch(location.href)).headers.get("content-security-policy") ?? "";
+      const script = document.createElement("script");
+      script.textContent = "window.__smokeInlineRan = true";
+      document.head.appendChild(script);
+      script.remove();
+      return {
+        origin: location.origin,
+        fsAccess: "showSaveFilePicker" in window && "showOpenFilePicker" in window,
+        policy,
+        inlineBlocked: window.__smokeInlineRan !== true,
+      };
+    });
+    const scriptSrc = env.policy.split(";").map((part) => part.trim()).find((part) => part.startsWith("script-src ")) ?? "";
+    check(env.origin === "http://tauri.localhost", `アプリの中で動いている(${env.origin})`);
+    check(env.fsAccess, "File System Access API が使える");
+    check(scriptSrc !== "" && !scriptSrc.includes("'unsafe-eval'") && !scriptSrc.includes("'unsafe-inline'") && /default-src 'self'/.test(env.policy), "画面のセキュリティ設定(CSP)を受け取っている(文字列からのコード・書き込みのスクリプトを許さない)");
+    check(env.inlineBlocked, "CSP が効いている(後から足したスクリプトが止められる)");
+
+    // ここから先の、画面のエラーと CSP の違反を数える(上の確かめで、わざと出したものは数えない)
     const errors = [];
     page.on("pageerror", (error) => errors.push(String(error).slice(0, 200)));
     page.on("console", (message) => {
@@ -233,24 +256,6 @@ async function main() {
     await page.evaluate(() => {
       window.__cspViolations = [];
       document.addEventListener("securitypolicyviolation", (event) => window.__cspViolations.push(`${event.violatedDirective} ${event.blockedURI}`));
-    });
-
-    const env = await page.evaluate(() => {
-      let evalBlocked = false;
-      try {
-        // eslint-disable-next-line no-eval
-        (0, eval)("1");
-      } catch {
-        evalBlocked = true;
-      }
-      return { origin: location.origin, fsAccess: "showSaveFilePicker" in window && "showOpenFilePicker" in window, evalBlocked };
-    });
-    check(env.origin === "http://tauri.localhost", `アプリの中で動いている(${env.origin})`);
-    check(env.fsAccess, "File System Access API が使える");
-    check(env.evalBlocked, "画面のセキュリティ設定(CSP)が効いている(eval が止められる)");
-    // eval の確かめで出た違反は、数えない
-    await page.evaluate(() => {
-      window.__cspViolations = [];
     });
     await installFakeFileSystem(page);
 
