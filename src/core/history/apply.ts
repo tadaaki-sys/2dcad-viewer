@@ -3,12 +3,14 @@
 import type { CadDocument } from "../model/document";
 import { parseNewEntityCounter } from "../model/ids";
 import type { EntityId } from "../model/ids";
-import type { CadBlock, CadEntity, CadGroup, CadLayer, CadLayout, CadMachine, CadReference, EquipmentListSettings, PrintStyle, ProjectInfo } from "../../types/cad";
+import type { CadBlock, CadEntity, CadGroup, CadLayer, CadLayout, CadMachine, CadReference, CadRevision, EquipmentListSettings, PrintStyle, ProjectInfo } from "../../types/cad";
 import { equipmentListProblem } from "../equipment/equipmentList";
 import { machinesProblem } from "../machine/machineRules";
 import type { Change, ChangeSet } from "./changeSet";
 import { MAX_LAYOUT_COORDINATE, MAX_VIEWPORTS, viewportProblem } from "../layout/layoutRules";
 import { titleBlockProblem } from "../layout/paperContent";
+import { revisionTableProblem } from "../layout/revisionTable";
+import { revisionsProblem } from "../revision/revisions";
 import { attributeValuesError } from "../block/blockAttributes";
 import { insertParametersProblem, parametricProblem } from "../block/parametric";
 import { projectInfoProblem, sheetInfoProblem } from "../project/projectInfo";
@@ -18,7 +20,7 @@ export type ApplyResult = { ok: true; document: CadDocument } | { ok: false; err
 
 /** layers・ltScale・groups・blocks・references・layouts・printStyles は、この変更でレイヤー表・線種尺度・グループ表・ブロック表・外部参照の表・レイアウトの表・印刷スタイルの表が変わったときだけ入る */
 type Applied =
-  | { ok: true; entities: CadEntity[]; nextNewId: number; layers?: CadLayer[]; ltScale?: number; groups?: CadGroup[]; blocks?: CadBlock[]; references?: CadReference[]; layouts?: CadLayout[]; printStyles?: PrintStyle[]; projectInfo?: ProjectInfo; machines?: readonly CadMachine[]; equipmentList?: EquipmentListSettings }
+  | { ok: true; entities: CadEntity[]; nextNewId: number; layers?: CadLayer[]; ltScale?: number; groups?: CadGroup[]; blocks?: CadBlock[]; references?: CadReference[]; layouts?: CadLayout[]; printStyles?: PrintStyle[]; projectInfo?: ProjectInfo; machines?: readonly CadMachine[]; equipmentList?: EquipmentListSettings; revisions?: readonly CadRevision[] }
   | { ok: false; error: string };
 
 /** レイヤーの定義(名前・色・線種・線の太さ・ロック)が同じか。表示・非表示は履歴の対象外なので、比べない */
@@ -281,7 +283,8 @@ const isSideChange = (change: Change): boolean =>
   change.kind === "printStyleReplace" ||
   change.kind === "projectInfo" ||
   change.kind === "machines" ||
-  change.kind === "equipmentList";
+  change.kind === "equipmentList" ||
+  change.kind === "revisions";
 
 /**
  * 「並びの位置を変えない変更 → 削除だけの並び → 追加だけの並び → 並びの位置を変えない変更」の形の変更を、
@@ -336,7 +339,7 @@ function finish(document: CadDocument, applied: Applied): ApplyResult {
     indexById = rebuilt;
   }
   const next: CadDocument = { ...document, entities, indexById, nextNewId };
-  if (applied.layers === undefined && applied.ltScale === undefined && applied.groups === undefined && applied.blocks === undefined && applied.references === undefined && applied.layouts === undefined && applied.printStyles === undefined && applied.projectInfo === undefined && applied.machines === undefined && applied.equipmentList === undefined) return { ok: true, document: next };
+  if (applied.layers === undefined && applied.ltScale === undefined && applied.groups === undefined && applied.blocks === undefined && applied.references === undefined && applied.layouts === undefined && applied.printStyles === undefined && applied.projectInfo === undefined && applied.machines === undefined && applied.equipmentList === undefined && applied.revisions === undefined) return { ok: true, document: next };
   return {
     ok: true,
     document: {
@@ -351,6 +354,7 @@ function finish(document: CadDocument, applied: Applied): ApplyResult {
       ...(applied.projectInfo === undefined ? {} : { projectInfo: applied.projectInfo }),
       ...(applied.machines === undefined ? {} : { machines: applied.machines }),
       ...(applied.equipmentList === undefined ? {} : { equipmentList: applied.equipmentList }),
+      ...(applied.revisions === undefined ? {} : { revisions: applied.revisions }),
     },
   };
 }
@@ -447,6 +451,7 @@ function applySequentially(document: CadDocument, changes: readonly Change[]): A
   let projectInfo: ProjectInfo | null = null;
   let machines: readonly CadMachine[] | null = null;
   let equipmentList: EquipmentListSettings | null = null;
+  let revisions: readonly CadRevision[] | null = null;
   const structural = changes.some((c) => c.kind === "layerAdd" || c.kind === "layerRemove" || (c.kind === "layerReplace" && c.before.name !== c.after.name));
   const layerExists = (name: string) => document.layerIndexByName.has(name);
 
@@ -591,6 +596,13 @@ function applySequentially(document: CadDocument, changes: readonly Change[]): A
       equipmentList = change.after;
       continue;
     }
+    if (change.kind === "revisions") {
+      if (change.before !== (revisions ?? document.revisions)) return fail(`${where}: 改訂の表が、変更の前と一致しません`);
+      const bad = revisionsProblem(change.after);
+      if (bad !== null) return fail(`${where}: ${bad}`);
+      revisions = change.after;
+      continue;
+    }
     if (change.kind === "layoutAdd" || change.kind === "layoutRemove" || change.kind === "layoutReplace") {
       if (layouts === null) layouts = document.layouts.slice();
       const index = change.index;
@@ -715,6 +727,7 @@ function applySequentially(document: CadDocument, changes: readonly Change[]): A
     ...(projectInfo === null ? {} : { projectInfo }),
     ...(machines === null ? {} : { machines }),
     ...(equipmentList === null ? {} : { equipmentList }),
+    ...(revisions === null ? {} : { revisions }),
   };
 }
 
@@ -734,6 +747,8 @@ function layoutProblem(layout: CadLayout): string | null {
   if (titleBlock !== null) return `レイアウト「${layout.name}」: ${titleBlock}`;
   const values = attributeValuesError(layout.titleBlock?.attributes);
   if (values !== null) return `レイアウト「${layout.name}」の表題欄: ${values}`;
+  const revisionTable = revisionTableProblem(layout.revisionTable, MAX_LAYOUT_COORDINATE);
+  if (revisionTable !== null) return `レイアウト「${layout.name}」: ${revisionTable}`;
   if (layout.sheetInfo !== undefined) {
     const sheet = sheetInfoProblem(layout.sheetInfo);
     if (sheet !== null) return `レイアウト「${layout.name}」: ${sheet}`;

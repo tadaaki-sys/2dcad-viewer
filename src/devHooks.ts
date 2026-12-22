@@ -3,11 +3,12 @@
 // App.tsx が `import.meta.env.DEV` のときだけ、動的に読み込む。本番ビルドには含まれない
 // (含まれないことは、ビルドの成果物を検索して確認する: docs/regression-checklist.md)。
 import { titleBlockInsert } from "./core/layout/paperContent";
+import { revisionTableEntities } from "./core/layout/revisionTable";
 import type { DocumentSession } from "./app/document/documentSession";
 import { addEntitiesChangeSet, removeEntitiesChangeSet, replaceEntitiesChangeSet } from "./core/history";
 import { flattenEntities } from "./core/block/blockGeometry";
 import { computeAllEntityBounds, unionOfEntityBounds } from "./core/spatial/entityBounds";
-import type { CadLine, EquipmentListSettings, PrintStyle } from "./types/cad";
+import type { CadLine, CadRevision, EquipmentListSettings, PrintStyle } from "./types/cad";
 
 export type CadDevHooks = {
   /** 図面の準備(元データの読み込み)が終わっていて、編集できるか */
@@ -40,7 +41,11 @@ export type CadDevHooks = {
     sheetInfo: Record<string, string>;
     /** 表題欄に入る値(案件情報・自動の値を入れたあと)。表題欄が無ければ null */
     titleBlockValues: Record<string, string> | null;
+    /** 改訂表(Phase 32。無ければ null)と、用紙に描く文字(見出し・値。描く順) */
+    revisionTable: { x: number; y: number; scale: number; texts: string[] } | null;
   }>;
+  /** 改訂の表(Phase 32。古い順) */
+  revisions: () => CadRevision[];
   /** 案件情報(Phase 26) */
   projectInfo: () => Record<string, string>;
   /** ブロックの参照(外部参照を除く。Phase 27): パラメータの値・属性の値と、描いた形の範囲 [minX, minY, maxX, maxY] */
@@ -139,9 +144,19 @@ export function installDevHooks(options: { getSession: () => DocumentSession | n
           const insert = titleBlockInsert(session().document, layout);
           return insert === null ? null : { ...(insert.attributes ?? {}) };
         })(),
+        revisionTable:
+          layout.revisionTable === undefined
+            ? null
+            : {
+                x: layout.revisionTable.position.x,
+                y: layout.revisionTable.position.y,
+                scale: layout.revisionTable.scale,
+                texts: revisionTableEntities(layout.revisionTable, session().document.revisions).flatMap((entity) => (entity.type === "TEXT" ? [entity.text] : [])),
+              },
       })),
     projectInfo: () => ({ ...session().document.projectInfo }),
     equipmentList: () => structuredClone(session().document.equipmentList),
+    revisions: () => structuredClone(session().document.revisions) as CadRevision[],
     inserts: () =>
       session().document.entities.flatMap((e) => {
         if (e.type !== "INSERT" || e.xref !== undefined) return [];

@@ -9,6 +9,8 @@
 // 版 4 → 5(Phase 26): 案件情報・図枠・表題欄を足した(版 4 までは無い)。
 // 版 5 → 6(Phase 27): ブロックが、パラメトリックの設定(parametric)を、参照が、その値(parameters)を持てる(版 5 までは無い)。
 // 版 6 → 7(Phase 28): 機械の表(machines。平面・正面・側面の 3 つの図をまとめる)を足した(版 6 までは無い)。
+// 版 7 → 8(Phase 31): 設備一覧の設定(equipmentList)を足した(版 7 までは無い)。
+// 版 8 → 9(Phase 32): 改訂の欄(revisions)を、改訂の表にした(版 8 までは、いつも空の欄)。レイアウトは、改訂表を持てる。
 import { asObject, JsonFormatError } from "../model/entityJson";
 import { PROJECT_FORMAT, PROJECT_VERSION } from "./projectFormat";
 
@@ -31,6 +33,8 @@ export const PROJECT_MIGRATIONS: Readonly<Record<number, ProjectMigration>> = {
   6: (raw) => ({ ...raw, projectVersion: 7, machines: [] }),
   // 版 7 には、設備一覧の設定が無い(既定の設定。列は既定の並びと表示)
   7: (raw) => ({ ...raw, projectVersion: 8, equipmentList: { columns: [], grouped: false, includeWithoutAttributes: false, sort: null } }),
+  // 版 8 の revisions は、場所だけの空の欄だった(中身は読まない)。改訂表は無い
+  8: (raw) => ({ ...raw, projectVersion: 9, revisions: [] }),
 };
 
 /** 移行の結果。from = ファイルの版(移行しなかったときは、いまの版) */

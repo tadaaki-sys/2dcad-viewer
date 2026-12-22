@@ -63,6 +63,23 @@ export type EquipmentListSettings = {
   readonly sort: { readonly key: string; readonly descending: boolean } | null;
 };
 
+/**
+ * 改訂(Phase 32。要件 83): 改訂の記号(A・B・1・2 など。図面の中で重ならない)・日付・内容・設計者。
+ * 図面に 1 つの表を持ち、並びは古い順(最後が最新)。最新の記号は、案件情報の「改訂」に入る(改訂を足したとき)
+ */
+export type CadRevision = {
+  readonly number: string;
+  readonly date: string;
+  readonly description: string;
+  readonly designer: string;
+};
+
+/** 用紙の上の改訂表(Phase 32)。position = 表の右下の点(用紙の mm)。行は、図面の改訂の表から、そのたびに作る */
+export type CadRevisionTable = {
+  position: Point2D;
+  scale: number;
+};
+
 /** 線種の定義。elements は DXF の LTYPE と同じ要素列(正=線、負=空き、0=点)。長さは図面の単位(mm)で、全体の線種尺度(ltScale)を掛ける前の値 */
 export type CadLineType = {
   name: string;
@@ -468,6 +485,8 @@ export type CadLayout = {
   frame?: CadLayoutFrame;
   /** 表題欄(Phase 26。要件 57)。無ければ、置かない */
   titleBlock?: CadTitleBlock;
+  /** 改訂表(Phase 32。要件 83)。無ければ、置かない */
+  revisionTable?: CadRevisionTable;
   /** このレイアウト(図面 1 枚)だけの案件情報(Phase 26。要件 58)。無い項目は、図面の案件情報を使う */
   sheetInfo?: Readonly<Partial<Record<SheetInfoField, string>>>;
 };

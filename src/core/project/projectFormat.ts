@@ -14,6 +14,8 @@ import { asArray, asColor, asNumber, asObject, asPoint, asString, entityFromProj
 import { MAX_BLOCK_DEPTH } from "../block/blockGeometry";
 import { attributeRulesError, attributeValuesError, MAX_ATTRIBUTE_TEXT_LENGTH, MAX_ATTRIBUTES } from "../block/blockAttributes";
 import { MAX_TITLE_BLOCK_SCALE, MIN_TITLE_BLOCK_SCALE, titleBlockProblem } from "../layout/paperContent";
+import { MAX_REVISION_TABLE_SCALE, MIN_REVISION_TABLE_SCALE, revisionTableProblem } from "../layout/revisionTable";
+import { MAX_REVISIONS, revisionsProblem } from "../revision/revisions";
 import { fieldLabel, isSheetInfoField, PROJECT_INFO_FIELDS, validateInfoValue, validatePdfNamePattern } from "./projectInfo";
 import { MAX_BASE_POINTS, validateBasePointName, validateBlockCategory, validateBlockName } from "../block/blockRules";
 import { normalizeTextStyleTable } from "../text/textStyle";
@@ -37,12 +39,12 @@ import {
 import { equipmentListProblem } from "../equipment/equipmentList";
 import { MACHINE_VIEW_KINDS, machinesProblem, MAX_MACHINE_GAP, MAX_MACHINE_NAME_LENGTH, MAX_MACHINES } from "../machine/machineRules";
 import { findPrintStyle, MAX_PRINT_STYLES, printStyleProblem, validatePrintStyleName } from "../print/printStyle";
-import type { CadBlock, CadBlockPoint, CadEntity, CadGroup, CadLayer, CadLayout, CadLineType, CadMachine, CadMachineViewKind, CadModelStats, CadPointStyle, CadReference, CadTitleBlock, CadViewport, EquipmentColumnSetting, EquipmentListSettings, PrintLayerRule, PrintStyle, ProjectInfo, ProjectInfoField, SheetInfoField } from "../../types/cad";
+import type { CadBlock, CadBlockPoint, CadEntity, CadGroup, CadLayer, CadLayout, CadLineType, CadMachine, CadMachineViewKind, CadModelStats, CadPointStyle, CadReference, CadRevision, CadRevisionTable, CadTitleBlock, CadViewport, EquipmentColumnSetting, EquipmentListSettings, PrintLayerRule, PrintStyle, ProjectInfo, ProjectInfoField, SheetInfoField } from "../../types/cad";
 
 /** プロジェクトファイルの印(project.json の format) */
 export const PROJECT_FORMAT = "2dcad-project";
 /** いまの形式の版(project.json の projectVersion)。形を変えるときは上げて、移行(projectMigration.ts)を足す */
-export const PROJECT_VERSION = 8;
+export const PROJECT_VERSION = 9;
 /** プロジェクトファイルの拡張子 */
 export const PROJECT_FILE_EXTENSION = ".cadproj";
 
@@ -167,8 +169,8 @@ export function projectToJson(content: ProjectContent): Record<string, unknown> 
     projectInformation: projectInfoToJson(document.projectInfo),
     machines: document.machines.map((machine) => ({ name: machine.name, gap: machine.gap, views: { ...machine.views } })),
     equipmentList: equipmentListToJson(document.equipmentList),
+    revisions: document.revisions.map((revision) => ({ number: revision.number, date: revision.date, description: revision.description, designer: revision.designer })),
     // 後の Phase で使う欄(いまは空)
-    revisions: [],
     comments: [],
     parametric: {},
   };
@@ -401,8 +403,35 @@ function layoutToJson(layout: CadLayout): Record<string, unknown> {
             ...(layout.titleBlock.attributes === undefined ? {} : { attributes: { ...layout.titleBlock.attributes } }),
           },
         }),
+    ...(layout.revisionTable === undefined ? {} : { revisionTable: { position: { x: layout.revisionTable.position.x, y: layout.revisionTable.position.y }, scale: layout.revisionTable.scale } }),
     ...(layout.sheetInfo === undefined ? {} : { sheetInfo: { ...layout.sheetInfo } }),
   };
+}
+
+/** 改訂表を読む(Phase 32) */
+function readRevisionTable(value: unknown, path: string): CadRevisionTable {
+  const raw = asObject(value, path);
+  const table: CadRevisionTable = { position: asPoint(raw.position, `${path}.position`), scale: asNumber(raw.scale, `${path}.scale`, MIN_REVISION_TABLE_SCALE, MAX_REVISION_TABLE_SCALE) };
+  const problem = revisionTableProblem(table, MAX_LAYOUT_COORDINATE);
+  if (problem !== null) fail(path, problem);
+  return table;
+}
+
+/** 改訂の表を読む(Phase 32)。決まりは、図面に適用するときと同じ(revisionsProblem) */
+function readRevisions(value: unknown, path: string): CadRevision[] {
+  const revisions = asArray(value ?? [], path, MAX_REVISIONS).map((item, i): CadRevision => {
+    const at = `${path}[${i}]`;
+    const raw = asObject(item, at);
+    return {
+      number: asString(raw.number, `${at}.number`, 1000),
+      date: asString(raw.date, `${at}.date`, 1000),
+      description: asString(raw.description, `${at}.description`, 1000),
+      designer: asString(raw.designer, `${at}.designer`, 1000),
+    };
+  });
+  const problem = revisionsProblem(revisions);
+  if (problem !== null) fail(path, problem);
+  return revisions;
 }
 
 function printStyleToJson(style: PrintStyle): Record<string, unknown> {
@@ -512,6 +541,7 @@ function readLayouts(value: unknown, path: string, layerNames: ReadonlySet<strin
     }
     const titleBlock = raw.titleBlock === undefined ? undefined : readTitleBlock(raw.titleBlock, `${at}.titleBlock`, blockByKey);
     const sheetInfo = raw.sheetInfo === undefined ? undefined : readSheetInfo(raw.sheetInfo, `${at}.sheetInfo`);
+    const revisionTable = raw.revisionTable === undefined ? undefined : readRevisionTable(raw.revisionTable, `${at}.revisionTable`);
     const layout: CadLayout = {
       name: checkedName.value,
       paper: raw.paper,
@@ -520,6 +550,7 @@ function readLayouts(value: unknown, path: string, layerNames: ReadonlySet<strin
       ...(printStyle === undefined ? {} : { printStyle }),
       ...(frame === undefined ? {} : { frame }),
       ...(titleBlock === undefined ? {} : { titleBlock }),
+      ...(revisionTable === undefined ? {} : { revisionTable }),
       ...(sheetInfo === undefined ? {} : { sheetInfo }),
     };
     names.push(layout);
@@ -700,6 +731,7 @@ export function parseProject(value: unknown, loadReference?: ReferenceLoader): P
   const projectInfo = readProjectInfo(raw.projectInformation, "project.projectInformation");
   const machines = readMachines(raw.machines, "project.machines", entities);
   const equipmentList = readEquipmentList(raw.equipmentList, "project.equipmentList");
+  const revisions = readRevisions(raw.revisions, "project.revisions");
   // 非表示にした機械の図(machineHidden)は、機械の表にある図だけ(見えないまま残る参照を、作らない)
   const machineViewIds = new Set(machines.flatMap((machine) => Object.values(machine.views)));
   entities.forEach((entity, i) => {
@@ -708,7 +740,7 @@ export function parseProject(value: unknown, loadReference?: ReferenceLoader): P
   const styles = asObject(raw.styles ?? {}, "project.styles");
   let document: CadDocument;
   try {
-    document = createDocument({ layers, entities, lineTypes, ltScale, groups, blocks, references, layouts, printStyles, projectInfo, machines, equipmentList, pointStyle, importStats });
+    document = createDocument({ layers, entities, lineTypes, ltScale, groups, blocks, references, layouts, printStyles, projectInfo, machines, equipmentList, revisions, pointStyle, importStats });
   } catch (error) {
     fail("project.model", error instanceof Error ? error.message : String(error));
   }

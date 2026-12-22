@@ -46,6 +46,7 @@ export const LAYOUT_TAB_COMMANDS: ReadonlySet<string> = new Set([
   "VPLOCK",
   "PROJINFO",
   "TITLEBLOCK",
+  "REVISION",
 ]);
 
 /** レイアウトのタブで、モデルの作図・編集のコマンドを断るときの文 */
@@ -392,6 +393,12 @@ export const LAYOUT_COMMANDS: readonly AppCommandDefinition[] = [
     aliases: [],
     description: "案件情報(顧客・案件名・図面名・図番・設計者・日付・改訂・備考、PDF のファイル名の形)を入力する。表題欄に入る",
     start: (context) => blocked(context) ?? { type: "done", messages: [], requests: [{ type: "openProjectInfo" }] },
+  },
+  {
+    name: "REVISION",
+    aliases: ["REV"],
+    description: "改訂(記号・日付・内容・設計者)を足す・直す・消す。最新の記号は案件情報の改訂に入り、レイアウトの改訂表に出る",
+    start: (context) => blocked(context) ?? { type: "done", messages: [], requests: [{ type: "openRevisions" }] },
   },
   {
     name: "TITLEBLOCK",

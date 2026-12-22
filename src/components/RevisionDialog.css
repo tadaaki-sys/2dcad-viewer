@@ -1,0 +1,59 @@
+/* 改訂の画面(REVISION。Phase 32) */
+.revision-dialog__table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.revision-dialog__table th {
+  padding: 2px 4px;
+  text-align: left;
+  font-weight: normal;
+  color: var(--color-text-muted, inherit);
+}
+
+.revision-dialog__table td {
+  padding: 1px 2px;
+}
+
+.revision-dialog__table input {
+  width: 100%;
+  box-sizing: border-box;
+  text-align: left;
+}
+
+.revision-dialog__number {
+  width: 64px;
+}
+
+.revision-dialog__date {
+  width: 96px;
+}
+
+.revision-dialog__designer {
+  width: 96px;
+}
+
+.revision-dialog__actions {
+  white-space: nowrap;
+}
+
+.revision-dialog__add {
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+}
+
+.revision-dialog__add label {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.revision-dialog__add label.revision-dialog__description {
+  flex: 1;
+}
+
+.revision-dialog__add input {
+  width: 100%;
+  box-sizing: border-box;
+}

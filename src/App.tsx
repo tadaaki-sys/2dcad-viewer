@@ -173,6 +173,10 @@ import { PdfExportDialog } from "./components/PdfExportDialog";
 import type { PdfExportLayoutItem, PdfExportSelection } from "./components/PdfExportDialog";
 import { PrintStylePanel } from "./components/PrintStylePanel";
 import { ProjectInfoDialog } from "./components/ProjectInfoDialog";
+import { RevisionDialog } from "./components/RevisionDialog";
+import { RevisionTableSection } from "./components/RevisionTableSection";
+import { addRevision, deleteRevision, moveRevision, moveRevisionTable, placeRevisionTable, removeRevisionTable, revisionDefaults, setRevisionTableScale, updateRevision } from "./app/document/revisions";
+import type { RevisionPatch } from "./app/document/revisions";
 import { TitleBlockSection } from "./components/TitleBlockSection";
 import type { ManualTag, TitleBlockChoice } from "./components/TitleBlockSection";
 import { moveTitleBlock, placeTitleBlock, removeTitleBlock, setLayoutFrame, setProjectInfo, setSheetInfo, setTitleBlockScale, setTitleBlockValue } from "./app/document/titleBlocks";
@@ -182,7 +186,7 @@ import { alignMachine, findMachine, machineInfos, projectionGuides, setMachineVi
 import { addBlockParameter, placeStandardConveyor, removeBlockParameter, setInsertParameters, setParameterRange } from "./app/document/parametric";
 import { RULE_LABELS, sameRules } from "./core/block/parametric";
 import { STANDARD_TITLE_BLOCK_NAME } from "./core/layout/paperContent";
-import { isLinkedTag } from "./core/project/projectInfo";
+import { isLinkedTag, todayText } from "./core/project/projectInfo";
 import { attributeDefinitionsOf } from "./core/block/blockAttributes";
 import { createPrintStyle, deletePrintStyle, importPrintStyles, renamePrintStyle, setLayoutPrintStyle, setPrintStyleLayerRule, updatePrintStyle } from "./app/document/printStyles";
 import type { PrintStylePatch } from "./app/document/printStyles";
@@ -308,6 +312,8 @@ export default function App() {
   const [showPrintStyles, setShowPrintStyles] = useState(false);
   // 案件情報の画面(PROJINFO。Phase 26)
   const [showProjectInfo, setShowProjectInfo] = useState(false);
+  // 改訂の画面(REVISION。Phase 32)
+  const [showRevisions, setShowRevisions] = useState(false);
   const [printStyleNotice, setPrintStyleNotice] = useState<string | null>(null);
   const [pdfExport, setPdfExport] = useState<{ layouts: PdfExportLayoutItem[]; activeLayout: string | null; printStyleNames: string[] } | null>(null);
   // モデルのタブの印刷の設定・ビューポートの枠(前回の値。図面には保存しない)
@@ -2578,6 +2584,10 @@ export default function App() {
           if (blockEditRef.current !== null) appendCommandLog([IN_BLOCK_EDITOR_MESSAGE]);
           else setShowProjectInfo(true);
           break;
+        case "openRevisions":
+          if (blockEditRef.current !== null) appendCommandLog([IN_BLOCK_EDITOR_MESSAGE]);
+          else setShowRevisions(true);
+          break;
         case "setLayoutFrame":
           applyEdit((session) => setLayoutFrame(session, request.layout, request.frame));
           break;
@@ -2991,6 +3001,11 @@ export default function App() {
     [cadModel, handleSelectionChange, appendCommandLog],
   );
   const handleSaveProjectInfo = useCallback((patch: ProjectInfoPatch) => layerTableLocked() ?? runLayerEdit((session) => setProjectInfo(session, patch)), [layerTableLocked, runLayerEdit]);
+  // 改訂(REVISION。Phase 32)の編集。ブロック編集中は断る(図面の表ではないため)
+  const handleAddRevision = useCallback((patch: RevisionPatch) => layerTableLocked() ?? runLayerEdit((session) => addRevision(session, todayText(new Date()), patch)), [layerTableLocked, runLayerEdit]);
+  const handleUpdateRevision = useCallback((index: number, patch: RevisionPatch) => layerTableLocked() ?? runLayerEdit((session) => updateRevision(session, index, patch)), [layerTableLocked, runLayerEdit]);
+  const handleDeleteRevision = useCallback((index: number) => layerTableLocked() ?? runLayerEdit((session) => deleteRevision(session, index)), [layerTableLocked, runLayerEdit]);
+  const handleMoveRevision = useCallback((index: number, delta: -1 | 1) => layerTableLocked() ?? runLayerEdit((session) => moveRevision(session, index, delta)), [layerTableLocked, runLayerEdit]);
   // 印刷スタイル(PRINTSTYLE。Phase 25)の編集。ブロック編集中は断る(図面の表ではないため)
   const printStyleEdit = useCallback(
     <T extends EditOutcome>(run: (session: DocumentSession) => T): T | EditOutcome => {
@@ -3415,6 +3430,20 @@ export default function App() {
     />
   );
 
+  const revisionDialog = showRevisions && blockTableDocument !== null && (
+    <RevisionDialog
+      revisions={blockTableDocument.revisions}
+      infoRevision={blockTableDocument.projectInfo.revision}
+      editable={isDocumentEditable && loadingProgress === null && blockEditName === null}
+      defaults={revisionDefaults(blockTableDocument, todayText(new Date()))}
+      onAdd={handleAddRevision}
+      onUpdate={handleUpdateRevision}
+      onDelete={handleDeleteRevision}
+      onMove={handleMoveRevision}
+      onClose={() => setShowRevisions(false)}
+    />
+  );
+
   const recoveryDialog = recovery && (
     <RecoveryDialog mode={recovery.mode} sessions={recovery.sessions} onRestore={restoreBackup} onDiscard={discardBackupSession} onClose={() => setRecovery(null)} />
   );
@@ -3495,6 +3524,7 @@ export default function App() {
       {pdfExportDialog}
       {printStylePanel}
       {projectInfoDialog}
+      {revisionDialog}
       <Toolbar
         isDocumentOpen={isDocumentOpen}
         isMeasurementMode={isMeasurementMode}
@@ -3769,6 +3799,7 @@ export default function App() {
                 onOpenPrintStyles={() => runCommand("PRINTSTYLE")}
                 paperSection={(onResult) =>
                   blockTableDocument === null ? null : (
+                    <>
                     <TitleBlockSection
                       layout={activeLayout}
                       info={blockTableDocument.projectInfo}
@@ -3786,6 +3817,18 @@ export default function App() {
                       onOpenProjectInfo={() => runCommand("PROJINFO")}
                       onResult={onResult}
                     />
+                    <RevisionTableSection
+                      layout={activeLayout}
+                      revisions={blockTableDocument.revisions}
+                      editable={isDocumentEditable && loadingProgress === null && blockEditName === null}
+                      onPlace={() => layoutEdit((session, layout) => placeRevisionTable(session, layout))}
+                      onRemove={() => layoutEdit((session, layout) => removeRevisionTable(session, layout))}
+                      onMove={(position) => layoutEdit((session, layout) => moveRevisionTable(session, layout, position))}
+                      onSetScale={(scale) => layoutEdit((session, layout) => setRevisionTableScale(session, layout, scale))}
+                      onOpenRevisions={() => runCommand("REVISION")}
+                      onResult={onResult}
+                    />
+                    </>
                   )
                 }
               />

@@ -39,7 +39,7 @@ function parseChoice(value: string): TitleBlockChoice | null {
 }
 
 /** 入力欄(Enter・フォーカスを外したときに確定する。外部の値が変わったら合わせる) */
-function CommitInput({ value, placeholder, disabled, testId, label, onCommit }: { value: string; placeholder?: string; disabled: boolean; testId: string; label: string; onCommit: (text: string) => boolean }) {
+export function CommitInput({ value, placeholder, disabled, testId, label, onCommit }: { value: string; placeholder?: string; disabled: boolean; testId: string; label: string; onCommit: (text: string) => boolean }) {
   const [text, setText] = useState(value);
   const [shown, setShown] = useState(value);
   if (shown !== value) {

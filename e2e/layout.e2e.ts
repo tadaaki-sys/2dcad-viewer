@@ -79,11 +79,12 @@ test.describe("layouts (Phase 24)", () => {
     expect(await layouts(page)).toEqual([
       { name: "レイアウト1", paper: "A3", orientation: "landscape", viewports: [{ id: "1", cx: 210, cy: 148.5, width: 400, height: 277, vx: 2500, vy: 1500, scale: 20, locked: false, hiddenLayers: [] }],
         printStyle: null,
-        // 図枠・表題欄は無い(Phase 26)
+        // 図枠・表題欄(Phase 26)・改訂表(Phase 32)は無い
         frame: null,
         titleBlock: null,
         sheetInfo: {},
         titleBlockValues: null,
+        revisionTable: null,
       },
     ]);
     const shown = await coloredPixels(page);

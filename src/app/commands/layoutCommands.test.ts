@@ -184,6 +184,13 @@ describe("PROJINFO and TITLEBLOCK (Phase 26)", () => {
     expect(LAYOUT_TAB_COMMANDS.has("TITLEBLOCK")).toBe(true);
   });
 
+  it("REVISION (alias REV. Phase 32) opens the revision dialog in model and layout tabs; refused without a document", () => {
+    expect(start().submitText("revision").requests).toEqual([{ type: "openRevisions" }]);
+    expect(start(inLayout()).submitText("rev").requests).toEqual([{ type: "openRevisions" }]);
+    expect(start({ isDocumentOpen: false }).submitText("revision").messages).toEqual([NO_DOCUMENT_MESSAGE]);
+    expect(LAYOUT_TAB_COMMANDS.has("REVISION")).toBe(true);
+  });
+
   it("TITLEBLOCK: Enter or S places the standard title block; B and L pick a name; F sets the frame", () => {
     expect(start().submitText("titleblock").messages).toEqual([NOT_IN_LAYOUT_MESSAGE]);
     const standard = start(inLayout());

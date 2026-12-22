@@ -187,6 +187,8 @@ export type AppRequest =
   // ---- 案件情報・図枠・表題欄(Phase 26) ----
   /** 案件情報の画面を開く(PROJINFO) */
   | { type: "openProjectInfo" }
+  /** 改訂の画面を開く(REVISION。Phase 32) */
+  | { type: "openRevisions" }
   /** 図枠を描く(binding = 左のとじしろ 20mm)・描かない(null) */
   | { type: "setLayoutFrame"; layout: string; frame: { binding: boolean } | null }
   /** 表題欄を置く・差し替える(標準・図面のブロック・ライブラリの件) */
