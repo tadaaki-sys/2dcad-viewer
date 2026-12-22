@@ -1,4 +1,4 @@
-import type { CadDimension, CadEntity, CadInsert, CadPoint, CadPointStyle, CadText, LineDash, Measurement, Point2D } from "../../types/cad";
+import type { CadDimension, CadEntity, CadInsert, CadLayer, CadPoint, CadPointStyle, CadText, LineDash, Measurement, Point2D } from "../../types/cad";
 import { dimensionTextEntity, layoutDimension } from "../../core/dimension/dimensionGeometry";
 import type { DimensionLayout } from "../../core/dimension/dimensionGeometry";
 import { computeMeasurementDistances } from "../../core/measurement/Measurement";
@@ -15,6 +15,7 @@ import { layoutTextLines, TEXT_LINE_HEIGHT_FACTOR } from "../../core/text/textLa
 import { cssFontFamily } from "../../core/text/textStyle";
 import { BOUNDS_STRIDE } from "../../core/spatial/entityBounds";
 import { isLockedXref, visibleLeaves } from "../../core/block/blockGeometry";
+import type { DiffGhost } from "../../core/diff/diffMarks";
 
 const LINE_WIDTH_PX = 1;
 const HIGHLIGHT_LINE_WIDTH_PX = 2.5;
@@ -506,6 +507,95 @@ function fadedCopy(entity: CadEntity): CadEntity {
   return copy;
 }
 
+/**
+ * 図形を、強調の色で描き直す(選択のハイライト。図面差分の印。Phase 33 で、選択の描き方を関数にした)。
+ * 線は、元より少し太く。文字・寸法は、その色で。点は、記号と、見つけやすい四角
+ */
+function drawHighlightedEntities(ctx: CanvasRenderingContext2D, camera: Camera, entities: readonly DrawnEntity[], color: string, pointStyle: CadPointStyle, k: number): void {
+  ctx.strokeStyle = color;
+  ctx.lineWidth = HIGHLIGHT_LINE_WIDTH_PX;
+  for (const entity of entities) {
+    if (entity.type === "TEXT") {
+      drawTextEntity(ctx, camera, entity, color);
+      continue;
+    }
+    if (entity.type === "DIMENSION") {
+      drawDimensions(ctx, camera, [entity], color);
+      ctx.lineWidth = HIGHLIGHT_LINE_WIDTH_PX;
+      continue;
+    }
+    if (entity.type === "POINT") {
+      // 選択した点は、本来の記号を強調色で描き直し、表示設定に関わらず見つけやすい大きさの四角で囲む
+      const screen = camera.worldToScreen(entity.position);
+      ctx.lineWidth = HIGHLIGHT_LINE_WIDTH_PX;
+      if (!isPointHidden(pointStyle)) {
+        const strokePath = new Path2D();
+        const fillPath = new Path2D();
+        appendPointMarker(strokePath, fillPath, screen.x, screen.y, pointStyle.mode, pointHalfSizePx(pointStyle, k));
+        ctx.fillStyle = color;
+        ctx.stroke(strokePath);
+        ctx.fill(fillPath);
+      }
+      ctx.strokeRect(
+        screen.x - POINT_HIGHLIGHT_HALF_SIZE_PX,
+        screen.y - POINT_HIGHLIGHT_HALF_SIZE_PX,
+        POINT_HIGHLIGHT_HALF_SIZE_PX * 2,
+        POINT_HIGHLIGHT_HALF_SIZE_PX * 2,
+      );
+      continue;
+    }
+    // 元の線が太いときも、ハイライトが細くならないよう元より少し太く描く
+    ctx.lineWidth = Math.max(HIGHLIGHT_LINE_WIDTH_PX, strokeWidthOf(entity) + 1);
+    traceEntityPath(ctx, camera, entity);
+    ctx.stroke();
+  }
+  ctx.lineWidth = LINE_WIDTH_PX;
+}
+
+/** 図面差分の印を描く(Phase 33)。今の図面の図形は、その色で描き直す。相手の図形(削除・変更する前)は、薄い破線で描く(画面の外は省く) */
+function drawDiffMarks(
+  ctx: CanvasRenderingContext2D,
+  camera: Camera,
+  marked: readonly { entity: CadEntity; color: string }[],
+  ghosts: readonly DiffGhost[],
+  view: { minX: number; minY: number; maxX: number; maxY: number },
+  visibleLayerNames: ReadonlySet<string>,
+  layers: readonly CadLayer[],
+  pointStyle: CadPointStyle,
+  k: number,
+): void {
+  const byColor = new Map<string, DrawnEntity[]>();
+  // 参照は中身にして、図面と同じく、非表示のレイヤーの図形を除く
+  const push = (color: string, entity: CadEntity, shown: Pick<ReadonlySet<string>, "has">) => {
+    if (!shown.has(entity.layer)) return;
+    let list = byColor.get(color);
+    if (list === undefined) {
+      list = [];
+      byColor.set(color, list);
+    }
+    if (entity.type !== "INSERT") list.push(entity);
+    else for (const leaf of visibleLeaves(entity, shown)) if (leaf.type !== "INSERT" && shown.has(leaf.layer)) list.push(leaf);
+  };
+  for (const { entity, color } of marked) push(color, entity, visibleLayerNames);
+  for (const [color, entities] of byColor) drawHighlightedEntities(ctx, camera, entities, color, pointStyle, k);
+  if (ghosts.length === 0) return;
+  // 相手の図形は、今の図面で非表示にしているレイヤーなら描かない(今の図面に無いレイヤーは描く)
+  const knownLayers = new Set(layers.map((layer) => layer.name));
+  const ghostShown = { has: (name: string) => visibleLayerNames.has(name) || !knownLayers.has(name) };
+  ctx.save();
+  ctx.globalAlpha = 0.6;
+  ctx.setLineDash([6, 4]);
+  byColor.clear();
+  for (const ghost of ghosts) {
+    const [x0, y0, x1, y1] = ghost.bounds;
+    // 範囲が無い(求められない)ものは、省かずに描く
+    if (Number.isFinite(x0) && (x1 < view.minX || x0 > view.maxX || y1 < view.minY || y0 > view.maxY)) continue;
+    push(ghost.color, ghost.entity, ghostShown);
+  }
+  for (const [color, entities] of byColor) drawHighlightedEntities(ctx, camera, entities, color, pointStyle, k);
+  ctx.restore();
+}
+
 export class CanvasRenderer implements Renderer {
   render({
     ctx,
@@ -532,6 +622,7 @@ export class CanvasRenderer implements Renderer {
     hotGrip,
     lockedLayerNames,
     keepBackground,
+    diffMarks,
   }: RenderParams): void {
     if (keepBackground !== true) {
       ctx.fillStyle = "#000000";
@@ -575,6 +666,9 @@ export class CanvasRenderer implements Renderer {
     const points: CadPoint[] = [];
     const selectedEntities: DrawnEntity[] = [];
     const pointStyle = model.pointStyle ?? DEFAULT_POINT_STYLE;
+    // 図面差分の印(Phase 33)を付ける図形(画面に映るものだけ)
+    const diffColorById = diffMarks !== undefined && diffMarks !== null && diffMarks.colorById.size > 0 ? diffMarks.colorById : null;
+    const diffMarked: { entity: CadEntity; color: string }[] = [];
 
     const isLocked = (layer: string): boolean => lockedLayerNames !== undefined && lockedLayerNames.size > 0 && lockedLayerNames.has(layer);
     /**
@@ -638,6 +732,10 @@ export class CanvasRenderer implements Renderer {
       const i = candidateIndices ? candidateIndices[n] : n;
       const original = entities[i];
       place(original, i, hasSelection && selectedEntityIds.has(original.id), false);
+      if (diffColorById !== null) {
+        const color = diffColorById.get(original.id);
+        if (color !== undefined && visibleLayerNames.has(original.layer)) diffMarked.push({ entity: original, color });
+      }
     }
 
     // 重なったときの上下関係が、拡大縮小や索引の使用有無で入れ替わらないよう、キーの順に固定して描く
@@ -660,46 +758,12 @@ export class CanvasRenderer implements Renderer {
       drawPoints(ctx, camera, points, pointStyle);
     }
 
-    if (selectedEntities.length > 0) {
-      ctx.strokeStyle = HIGHLIGHT_COLOR;
-      ctx.lineWidth = HIGHLIGHT_LINE_WIDTH_PX;
-      for (const entity of selectedEntities) {
-        if (entity.type === "TEXT") {
-          drawTextEntity(ctx, camera, entity, HIGHLIGHT_COLOR);
-          continue;
-        }
-        if (entity.type === "DIMENSION") {
-          drawDimensions(ctx, camera, [entity], HIGHLIGHT_COLOR);
-          ctx.lineWidth = HIGHLIGHT_LINE_WIDTH_PX;
-          continue;
-        }
-        if (entity.type === "POINT") {
-          // 選択した点は、本来の記号を強調色で描き直し、表示設定に関わらず見つけやすい大きさの四角で囲む
-          const screen = camera.worldToScreen(entity.position);
-          ctx.lineWidth = HIGHLIGHT_LINE_WIDTH_PX;
-          if (!isPointHidden(pointStyle)) {
-            const strokePath = new Path2D();
-            const fillPath = new Path2D();
-            appendPointMarker(strokePath, fillPath, screen.x, screen.y, pointStyle.mode, pointHalfSizePx(pointStyle, k));
-            ctx.fillStyle = HIGHLIGHT_COLOR;
-            ctx.stroke(strokePath);
-            ctx.fill(fillPath);
-          }
-          ctx.strokeRect(
-            screen.x - POINT_HIGHLIGHT_HALF_SIZE_PX,
-            screen.y - POINT_HIGHLIGHT_HALF_SIZE_PX,
-            POINT_HIGHLIGHT_HALF_SIZE_PX * 2,
-            POINT_HIGHLIGHT_HALF_SIZE_PX * 2,
-          );
-          continue;
-        }
-        // 元の線が太いときも、ハイライトが細くならないよう元より少し太く描く
-        ctx.lineWidth = Math.max(HIGHLIGHT_LINE_WIDTH_PX, strokeWidthOf(entity) + 1);
-        traceEntityPath(ctx, camera, entity);
-        ctx.stroke();
-      }
-      ctx.lineWidth = LINE_WIDTH_PX;
+    // 図面差分の印(選択のハイライトより下)
+    if (diffMarks !== undefined && diffMarks !== null) {
+      drawDiffMarks(ctx, camera, diffMarked, diffMarks.ghosts, { minX: viewMinX, minY: viewMinY, maxX: viewMaxX, maxY: viewMaxY }, visibleLayerNames, model.layers, pointStyle, k);
     }
+
+    if (selectedEntities.length > 0) drawHighlightedEntities(ctx, camera, selectedEntities, HIGHLIGHT_COLOR, pointStyle, k);
 
     if (dragSelectionBox) {
       drawDragSelectionBox(ctx, dragSelectionBox);

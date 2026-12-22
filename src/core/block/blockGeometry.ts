@@ -162,7 +162,7 @@ function hasNestedInsert(block: CadBlock): boolean {
  * 参照の中身のうち、表示する図形(描画・スナップが使う)。非表示のレイヤーにある参照は、入れ子も含めて、その中身ごと除く
  * (参照のレイヤーを非表示にすると、中身が別のレイヤーでも、まとめて消える)。中身の図形自身のレイヤーは、ここでは見ない(呼び出し側が見る)。
  */
-export function visibleLeaves(insert: CadInsert, visibleLayerNames: ReadonlySet<string>): readonly CadEntity[] {
+export function visibleLeaves(insert: CadInsert, visibleLayerNames: Pick<ReadonlySet<string>, "has">): readonly CadEntity[] {
   if (!visibleLayerNames.has(insert.layer)) return [];
   // 入れ子が無ければ、覚えておいた展開をそのまま使う
   if (!hasNestedInsert(insert.block)) return flattenInsert(insert);

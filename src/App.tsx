@@ -204,6 +204,13 @@ import { parametricExportWarnings } from "./io/dxf/export/dxfParametric";
 import { machineExportWarnings } from "./io/dxf/export/dxfMachines";
 import type { XrefExportChoices } from "./io/dxf/export/dxfXrefs";
 import type { DxfSource, SourceSummary } from "./io/dxf/source";
+import { DiffPanel } from "./components/DiffPanel";
+import { DIFF_KINDS } from "./core/diff/drawingDiff";
+import type { DiffItem, DiffKind, DrawingDiff } from "./core/diff/drawingDiff";
+import { diffMarksOf } from "./core/diff/diffMarks";
+import { diffItemBounds, diffSummary } from "./app/document/drawingDiff";
+import { clearCompareWorker, compareInWorker } from "./utils/compareLoader";
+import type { DevDiffSnapshot } from "./devHooks";
 import "./App.css";
 
 const DXF_ERROR_MESSAGE =
@@ -314,6 +321,15 @@ export default function App() {
   const [showProjectInfo, setShowProjectInfo] = useState(false);
   // 改訂の画面(REVISION。Phase 32)
   const [showRevisions, setShowRevisions] = useState(false);
+  // 図面差分(DIFF。Phase 33)。base = 比べた時点の図面(図面が変わると、印を消して、比べ直しを促す)
+  const [diffView, setDiffView] = useState<{ fileName: string; fileKind: string; diff: DrawingDiff; base: CadDocument } | null>(null);
+  const [diffKinds, setDiffKinds] = useState<ReadonlySet<DiffKind>>(() => new Set(DIFF_KINDS));
+  const [diffBusy, setDiffBusy] = useState(false);
+  const diffBusyRef = useRef(false);
+  /** 図面差分を閉じた(または図面を替えた)回数。比べている間に閉じたら、届いた結果は出さない */
+  const diffGenerationRef = useRef(0);
+  const runDiffRef = useRef<((file: File | null) => void) | null>(null);
+  const devDiffRef = useRef<DevDiffSnapshot | null>(null);
   const [printStyleNotice, setPrintStyleNotice] = useState<string | null>(null);
   const [pdfExport, setPdfExport] = useState<{ layouts: PdfExportLayoutItem[]; activeLayout: string | null; printStyleNames: string[] } | null>(null);
   // モデルのタブの印刷の設定・ビューポートの枠(前回の値。図面には保存しない)
@@ -914,6 +930,9 @@ export default function App() {
     setShowReferences(false);
     pendingReferenceRef.current = null;
     setShowAttributeExport(false);
+    setDiffView(null);
+    diffGenerationRef.current++;
+    clearCompareWorker();
     setBlockTableDocument(null);
     blockEditRef.current?.unsubscribe();
     blockEditRef.current = null;
@@ -1744,6 +1763,25 @@ export default function App() {
   }, []);
   // 機械の一覧のパネルと投影基準線(Phase 28b)。ブロック編集の最中は、元の図面の機械を触らない
   const machineRows = useMemo(() => (showMachines && blockTableDocument !== null ? machineInfos(blockTableDocument) : []), [showMachines, blockTableDocument]);
+  // 図面差分の印(比べたあとに図面が変わったら、消す。ブロック編集の間も、消す)
+  const diffStale = diffView !== null && diffView.base !== blockTableDocument;
+  const diffMarks = useMemo(() => (diffView !== null && !diffStale && blockEditName === null ? diffMarksOf(diffView.diff, diffKinds) : null), [diffView, diffStale, diffKinds, blockEditName]);
+  useEffect(() => {
+    devDiffRef.current =
+      diffView === null
+        ? null
+        : {
+          fileName: diffView.fileName,
+          fileKind: diffView.fileKind,
+          counts: { ...diffView.diff.counts },
+          unchanged: diffView.diff.unchanged,
+          matchedById: diffView.diff.matchedById,
+          stale: diffStale,
+          busy: diffBusy,
+          items: diffView.diff.items.map((item) => ({ kinds: [...item.kinds], currentId: item.currentId, otherId: item.other?.id ?? null, details: [...item.details] })),
+          marks: diffMarks === null ? null : { colored: diffMarks.colorById.size, ghosts: diffMarks.ghosts.length },
+        };
+  }, [diffView, diffStale, diffBusy, diffMarks]);
   const machineGuideLines = useMemo(() => (machineGuides && blockTableDocument !== null && blockEditName === null ? projectionGuides(blockTableDocument) : undefined), [machineGuides, blockTableDocument, blockEditName]);
   /** 機械の図を表示・非表示にする。非表示にした図は、選択から外す(見えない図を、選んだまま編集しないため。外部参照の非表示と同じ) */
   const applyMachineVisibility = useCallback(
@@ -2588,6 +2626,28 @@ export default function App() {
           if (blockEditRef.current !== null) appendCommandLog([IN_BLOCK_EDITOR_MESSAGE]);
           else setShowRevisions(true);
           break;
+        // ---- 図面差分(Phase 33) ----
+        case "openDiff": {
+          if (blockEditRef.current !== null) {
+            appendCommandLog([IN_BLOCK_EDITOR_MESSAGE]);
+            break;
+          }
+          if (diffBusyRef.current) {
+            appendCommandLog(["図面差分を比べている最中です。終わってから、お試しください"]);
+            break;
+          }
+          appendCommandLog(["図面差分: 比べる相手のファイル(プロジェクト・DXF・DWG)を選んでください"]);
+          // ファイルを選ぶ入力欄は、その場で作る(画面に置くと、図面を開く入力欄と見分けにくくなるため)
+          const input = window.document.createElement("input");
+          input.type = "file";
+          input.accept = ".cadproj,.dxf,.dwg";
+          input.addEventListener("change", () => {
+            const file = input.files?.[0];
+            if (file !== undefined) runDiffRef.current?.(file);
+          });
+          input.click();
+          break;
+        }
         case "setLayoutFrame":
           applyEdit((session) => setLayoutFrame(session, request.layout, request.frame));
           break;
@@ -2730,6 +2790,56 @@ export default function App() {
   useEffect(() => {
     loadReferenceFileRef.current = loadReferenceFile;
   }, [loadReferenceFile]);
+
+  /** 図面差分(Phase 33): 比べる相手のファイルを読み、今の図面と比べる(ワーカー)。file = null なら、前に読んだ相手と比べ直す */
+  const runDiff = useCallback(
+    (file: File | null) => {
+      const session = documentSessionRef.current;
+      if (session === null) return;
+      if (blockEditRef.current !== null) {
+        appendCommandLog([IN_BLOCK_EDITOR_MESSAGE]);
+        return;
+      }
+      if (diffBusyRef.current) return;
+      const fileName = file?.name ?? diffView?.fileName ?? "";
+      const document = session.document;
+      const generation = diffGenerationRef.current;
+      diffBusyRef.current = true;
+      setDiffBusy(true);
+      appendCommandLog([file === null ? "図面差分: 比べ直しています…" : `図面差分: 「${file.name}」を読み込み、比べています…`]);
+      compareInWorker(file, document.entities)
+        .then(({ diff, kind, loadMs, compareMs }) => {
+          if (documentSessionRef.current !== session || blockEditRef.current !== null) {
+            appendCommandLog(["比べている間に、別の図面になった(またはブロック編集を始めた)ため、結果は出しません"]);
+            return;
+          }
+          if (diffGenerationRef.current !== generation) {
+            // 比べている間に、差分を閉じた(ワーカーは依頼を順に処理するので、閉じたときの依頼で、読んだ相手も捨てる)
+            appendCommandLog(["比べている間に、図面差分を閉じたため、結果は出しません"]);
+            return;
+          }
+          if (file !== null) setDiffKinds(new Set(DIFF_KINDS));
+          setDiffView({ fileName, fileKind: kind === "project" ? "プロジェクト" : kind === "dwg" ? "DWG" : "DXF", diff, base: document });
+          appendCommandLog([`${diffSummary(diff, fileName)}・${((loadMs + compareMs) / 1000).toFixed(1)} 秒`]);
+        })
+        .catch((error: unknown) => {
+          appendCommandLog([`図面差分: 比べられませんでした: ${error instanceof Error ? error.message : String(error)}`]);
+        })
+        .finally(() => {
+          diffBusyRef.current = false;
+          setDiffBusy(false);
+        });
+    },
+    [appendCommandLog, diffView],
+  );
+  useEffect(() => {
+    runDiffRef.current = runDiff;
+  }, [runDiff]);
+  const closeDiff = useCallback(() => {
+    setDiffView(null);
+    diffGenerationRef.current++;
+    clearCompareWorker();
+  }, []);
 
   /** グリップをクリックした: そのグリップを動かすコマンド(GRIPEDIT)を始める */
   const handleGripClick = useCallback(
@@ -2997,6 +3107,36 @@ export default function App() {
       // まわりも少し見えるように、広げて表示する。パネルで隠れない所に表示する
       const pad = Math.max(maxX - minX, maxY - minY) * 0.5 + 500;
       cadCanvasRef.current?.fitToBounds({ min: { x: minX - pad, y: minY - pad }, max: { x: maxX + pad, y: maxY + pad } }, panel);
+    },
+    [cadModel, handleSelectionChange, appendCommandLog],
+  );
+  /** 図面差分の行をクリックした: 今の図面の図形なら選び、その場所(相手の図形も含む)へ寄せる。パネルで隠れない所に表示する */
+  const handleShowDiffItem = useCallback(
+    (item: DiffItem, panel: DOMRect | null) => {
+      const session = documentSessionRef.current;
+      const model = cadModel;
+      if (session === null || model === null || blockEditRef.current !== null) return;
+      let selected: string[] = [];
+      if (item.currentId !== null) {
+        const document = session.document;
+        const index = document.indexById.get(item.currentId);
+        const entity = index === undefined ? undefined : document.entities[index];
+        const layer = entity === undefined ? undefined : document.layers[document.layerIndexByName.get(entity.layer) ?? -1];
+        const selectable =
+          entity !== undefined && layer !== undefined && layer.visible && layer.locked !== true && !isLockedXref(entity) && !(entity.type === "INSERT" && (entity.xref?.hidden === true || entity.machineHidden === true));
+        if (selectable) selected = [item.currentId];
+        else appendCommandLog(["図面差分: 非表示・ロックのレイヤーにある図形のため、選べませんでした"]);
+      }
+      handleSelectionChange(new Set(selected));
+      if (layoutCanvasRef.current !== null) {
+        appendCommandLog(["図面差分: 表示を合わせるには、モデルのタブで行をクリックしてください"]);
+        return;
+      }
+      const bounds = diffItemBounds(item, model);
+      if (bounds === null) return;
+      // まわりも少し見えるように、広げて表示する
+      const pad = Math.max(bounds.max.x - bounds.min.x, bounds.max.y - bounds.min.y) * 0.5 + 500;
+      cadCanvasRef.current?.fitToBounds({ min: { x: bounds.min.x - pad, y: bounds.min.y - pad }, max: { x: bounds.max.x + pad, y: bounds.max.y + pad } }, panel);
     },
     [cadModel, handleSelectionChange, appendCommandLog],
   );
@@ -3455,7 +3595,7 @@ export default function App() {
     let dispose: (() => void) | null = null;
     import("./devHooks").then((module) => {
       if (cancelled) return;
-      dispose = module.installDevHooks({ getSession: () => documentSessionRef.current, backupNow: () => backup.backup("interval") });
+      dispose = module.installDevHooks({ getSession: () => documentSessionRef.current, backupNow: () => backup.backup("interval"), getDiff: () => devDiffRef.current });
     });
     return () => {
       cancelled = true;
@@ -3579,6 +3719,7 @@ export default function App() {
             getPreview={getPreview}
             previewRevision={commandRevision + dynamicTick}
             overlayLines={machineGuideLines}
+            diffMarks={diffMarks}
             snapSettings={snapSettings}
             snapFromPoint={activeCommand?.basePoint ?? null}
             trackingSettings={trackingSettings}
@@ -3741,6 +3882,20 @@ export default function App() {
               onExport={handleExportEquipmentList}
               onShowRow={blockEditName === null && loadingProgress === null ? handleShowEquipmentRow : null}
               onClose={() => setShowAttributeExport(false)}
+            />
+          )}
+          {diffView !== null && (
+            <DiffPanel
+              fileName={diffView.fileName}
+              fileKind={diffView.fileKind}
+              diff={diffView.diff}
+              kinds={diffKinds}
+              onChangeKinds={setDiffKinds}
+              stale={diffStale}
+              busy={diffBusy}
+              onRecompare={() => runDiff(null)}
+              onShowItem={blockEditName === null && loadingProgress === null ? handleShowDiffItem : null}
+              onClose={closeDiff}
             />
           )}
           {blockEditName !== null && (

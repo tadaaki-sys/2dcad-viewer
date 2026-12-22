@@ -9,6 +9,20 @@ import { addEntitiesChangeSet, removeEntitiesChangeSet, replaceEntitiesChangeSet
 import { flattenEntities } from "./core/block/blockGeometry";
 import { computeAllEntityBounds, unionOfEntityBounds } from "./core/spatial/entityBounds";
 import type { CadLine, CadRevision, EquipmentListSettings, PrintStyle } from "./types/cad";
+import type { DiffKind } from "./core/diff/drawingDiff";
+
+/** 図面差分(Phase 33)の様子。stale = 比べたあとに図面が変わった。marks = 図面の上の印の数(今の図面の図形・相手の図形) */
+export type DevDiffSnapshot = {
+  fileName: string;
+  fileKind: string;
+  counts: Record<DiffKind, number>;
+  unchanged: number;
+  matchedById: boolean;
+  stale: boolean;
+  busy: boolean;
+  items: Array<{ kinds: DiffKind[]; currentId: string | null; otherId: string | null; details: string[] }>;
+  marks: { colored: number; ghosts: number } | null;
+};
 
 export type CadDevHooks = {
   /** 図面の準備(元データの読み込み)が終わっていて、編集できるか */
@@ -58,6 +72,8 @@ export type CadDevHooks = {
   printStyles: () => PrintStyle[];
   /** いまの図面を、すぐに自動バックアップする(5 分待たずに、復元を確かめるため。Phase 21) */
   backupNow: () => Promise<void>;
+  /** 図面差分(Phase 33)。差分のパネルを開いていなければ null */
+  diff: () => DevDiffSnapshot | null;
 };
 
 declare global {
@@ -66,7 +82,7 @@ declare global {
   }
 }
 
-export function installDevHooks(options: { getSession: () => DocumentSession | null; backupNow: () => Promise<void> }): () => void {
+export function installDevHooks(options: { getSession: () => DocumentSession | null; backupNow: () => Promise<void>; getDiff: () => DevDiffSnapshot | null }): () => void {
   const session = (): DocumentSession => {
     const current = options.getSession();
     if (current === null) throw new Error("図面の準備ができていません");
@@ -157,6 +173,7 @@ export function installDevHooks(options: { getSession: () => DocumentSession | n
     projectInfo: () => ({ ...session().document.projectInfo }),
     equipmentList: () => structuredClone(session().document.equipmentList),
     revisions: () => structuredClone(session().document.revisions) as CadRevision[],
+    diff: () => options.getDiff(),
     inserts: () =>
       session().document.entities.flatMap((e) => {
         if (e.type !== "INSERT" || e.xref !== undefined) return [];

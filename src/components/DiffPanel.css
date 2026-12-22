@@ -1,0 +1,25 @@
+/* 図面差分のパネル(Phase 33)。枠・表は LayerManagerPanel.css と EquipmentListPanel.css を使い、ここでは種類の並びと色の印だけ */
+.diff-panel__kinds {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin: 4px 0;
+  font-size: 12px;
+}
+
+.diff-panel__kind {
+  white-space: nowrap;
+}
+
+.diff-panel__swatch {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 4px;
+  border-radius: 2px;
+}
+
+.diff-panel__more {
+  margin-left: 8px;
+  font-size: 12px;
+}

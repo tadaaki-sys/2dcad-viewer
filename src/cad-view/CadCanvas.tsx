@@ -4,6 +4,7 @@ import { Camera } from "../core/view/Camera";
 import { freeRegion } from "../core/view/freeRegion";
 import { CanvasRenderer } from "./renderer/CanvasRenderer";
 import type { DragSelectionBox, OverlayLine, Renderer } from "./renderer/Renderer";
+import type { DiffMarks } from "../core/diff/diffMarks";
 import { findEntitiesInBox, findEntitiesNearPoint } from "../core/selection/Selection";
 import { isLockedXref } from "../core/block/blockGeometry";
 import type { SnapCandidate } from "../core/snap/SnapEngine";
@@ -98,6 +99,8 @@ type CadCanvasProps = {
   previewRevision?: number;
   /** 表示専用の補助線(機械の投影基準線。Phase 28b)。図面のデータではない */
   overlayLines?: readonly OverlayLine[];
+  /** 図面差分の印(Phase 33)。比べている間だけ。図面のデータではない */
+  diffMarks?: DiffMarks | null;
   /** Snap の設定(OSNAP・種類ごとのオン・オフ・グリッド) */
   snapSettings: SnapSettings;
   /** 垂線・接線・ORTHO・極トラッキングの基準の点(作図中の直前の点など)。無ければ null */
@@ -154,6 +157,7 @@ export const CadCanvas = forwardRef<CadCanvasHandle, CadCanvasProps>(function Ca
     getPreview,
     previewRevision,
     overlayLines,
+    diffMarks = null,
     snapSettings,
     snapFromPoint = null,
     trackingSettings,
@@ -243,6 +247,7 @@ export const CadCanvas = forwardRef<CadCanvasHandle, CadCanvasProps>(function Ca
     hotGrip,
     onGripClick,
     overlayLines,
+    diffMarks,
   });
   stateRef.current = {
     snapEnabledTypes,
@@ -271,6 +276,7 @@ export const CadCanvas = forwardRef<CadCanvasHandle, CadCanvasProps>(function Ca
     hotGrip,
     onGripClick,
     overlayLines,
+    diffMarks,
   };
 
   function draw() {
@@ -313,6 +319,7 @@ export const CadCanvas = forwardRef<CadCanvasHandle, CadCanvasProps>(function Ca
       trackingLabel: trackingLabelRef.current,
       previewShapes: previewRef.current,
       overlayLines: stateRef.current.overlayLines,
+      diffMarks: stateRef.current.diffMarks,
       spatialIndex: currentSpatialIndex,
       grips: stateRef.current.grips,
       hoverGripKey: hoverGripKeyRef.current,
@@ -494,7 +501,7 @@ export const CadCanvas = forwardRef<CadCanvasHandle, CadCanvasProps>(function Ca
   useEffect(() => {
     draw();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [overlayLines]);
+  }, [overlayLines, diffMarks]);
 
   useEffect(() => {
     const container = containerRef.current;

@@ -189,6 +189,9 @@ export type AppRequest =
   | { type: "openProjectInfo" }
   /** 改訂の画面を開く(REVISION。Phase 32) */
   | { type: "openRevisions" }
+  // ---- 図面差分(Phase 33) ----
+  /** 比べる相手のファイルを選び、今の図面と比べて、差分のパネルを開く(DIFF) */
+  | { type: "openDiff" }
   /** 図枠を描く(binding = 左のとじしろ 20mm)・描かない(null) */
   | { type: "setLayoutFrame"; layout: string; frame: { binding: boolean } | null }
   /** 表題欄を置く・差し替える(標準・図面のブロック・ライブラリの件) */
