@@ -65,7 +65,7 @@ describe("拘束を付ける", () => {
     const refused = (kind: Parameters<typeof addConstraint>[2], ids: string[]) => addConstraint(session, ALL, kind, ids);
     expect(refused("vertical", ["n1"])).toMatchObject({ ok: false, message: expect.stringContaining("矛盾") });
     expect(refused("horizontal", ["n1"])).toMatchObject({ ok: false, message: expect.stringContaining("すでに") });
-    expect(refused("parallel", ["n1", "n1"])).toMatchObject({ ok: false, message: expect.stringContaining("同じ線") });
+    expect(refused("parallel", ["n1", "n1"])).toMatchObject({ ok: false, message: expect.stringContaining("同じ図形") });
     expect(refused("horizontal", ["n9"])).toMatchObject({ ok: false, message: expect.stringContaining("線(LINE)にだけ") });
     expect(refused("horizontal", ["n3"])).toMatchObject({ ok: false, message: expect.stringContaining("長さが 0") });
     expect(refused("horizontal", ["x"])).toMatchObject({ ok: false, message: expect.stringContaining("見つかりません") });
@@ -138,7 +138,7 @@ describe("編集しても拘束を保つ", () => {
     const session = parallelPair();
     expect(addConstraint(session, ALL, "horizontal", ["n2"]).ok).toBe(true);
     expect(deleteEntities(session, ALL, ["n1"], "削除").ok).toBe(true);
-    expect(session.takeNotice()).toBe("線が無くなったため、拘束 1 個を外しました");
+    expect(session.takeNotice()).toBe("図形が無くなったため、拘束 1 個を外しました");
     expect(session.document.constraints).toEqual([{ id: "K2", kind: "horizontal", entities: ["n2"] }]);
     session.undo();
     expect(session.document.constraints).toHaveLength(2);
@@ -203,7 +203,7 @@ describe("Codex review の指摘", () => {
     expect(addConstraint(session, ALL, "horizontal", ["n2"]).ok).toBe(true);
     const before = session.document;
     const refused = addConstraint(session, ALL, "parallel", ["n1", "n2"]);
-    expect(refused).toMatchObject({ ok: false, message: expect.stringContaining("基準の線") });
+    expect(refused).toMatchObject({ ok: false, message: expect.stringContaining("基準の図形") });
     expect(session.document).toBe(before);
     expect(get(session, "n1")).toEqual(line("n1", pt(0, 0), pt(10, 10)));
     expect(addConstraint(session, ALL, "parallel", ["n2", "n1"]).ok).toBe(true);
@@ -247,6 +247,6 @@ describe("planConstraints・適用の確かめ", () => {
     expect(addConstraint(session, ALL, "horizontal", ["n1"]).ok).toBe(true);
     const document = session.document;
     const result = applyChangeSet(document, { label: "削除", changes: [{ kind: "remove", entity: document.entities[0], index: 0 }] });
-    expect(result).toMatchObject({ ok: false, error: expect.stringContaining("拘束の付いた線") });
+    expect(result).toMatchObject({ ok: false, error: expect.stringContaining("拘束の付いた図形") });
   });
 });

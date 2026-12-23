@@ -1378,7 +1378,7 @@ export default function App() {
         ...xrefExportWarnings(content.document, choices),
         ...parametricExportWarnings(content.document),
         ...machineExportWarnings(content.document),
-        ...(content.document.constraints.length > 0 ? [`拘束 ${content.document.constraints.length} 個は、DXF には書きません(線の形は、そのまま書きます。拘束はプロジェクトファイルにだけ残ります)`] : []),
+        ...(content.document.constraints.length > 0 ? [`拘束 ${content.document.constraints.length} 個は、DXF には書きません(図形の形は、そのまま書きます。拘束はプロジェクトファイルにだけ残ります)`] : []),
       ],
       layoutCount: content.document.layouts.length,
     });
@@ -2649,7 +2649,7 @@ export default function App() {
         // ---- 図面差分(Phase 33) ----
         // ---- 拘束(Phase 34) ----
         case "addConstraint":
-          applyEdit((session, editability) => addConstraint(session, editability, request.kind, request.ids));
+          applyEdit((session, editability) => addConstraint(session, editability, request.kind, request.ids, { points: request.points }));
           break;
         case "deleteConstraints":
           applyEdit((session, editability) => deleteConstraints(session, editability, request.ids));

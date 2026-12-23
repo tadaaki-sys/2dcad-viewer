@@ -1,17 +1,18 @@
-// 拘束(Phase 34。要件 35 の第 1 段: 水平・垂直・平行・直交)。React にも画面にも依存しない。
+// 拘束(要件 35。第 1 段 = Phase 34: 水平・垂直・平行・直交。第 2 段 = Phase 35: 同心・接線・一致)。React にも画面にも依存しない。
 //
-// どの編集も DocumentSession.apply を通る。そこで、拘束の付いた線が変わる変更には、拘束を保つための線の直しを、
+// どの編集も DocumentSession.apply を通る。そこで、拘束の付いた図形が変わる変更には、拘束を保つための直しを、
 // 同じ変更の後ろに足す(連動寸法と同じ作り。Undo は 1 回で、直しごと戻る)。直したあとに、連動寸法が追従する。
-// - 編集した線は、そのまま(両端とも動かした線は、向きを変えない。片方の端だけ動かした線は、動かした端を保つ)
-// - 拘束でつながった、ほかの線を直す(core/constraint/constraintSolve.ts)
+// - 編集した図形は、そのまま(両端とも動かした線・行列で動かした線・形や位置を変えた円や円弧は動かさない。片方の端だけ動かした線は、動かした端を保つ)
+// - 拘束でつながった、ほかの図形を直す(core/constraint/constraintSolve.ts)
 // - 保てないときは、編集を断る(途中まで当てない)
-// - 線が無くなった(削除・線でなくなった)拘束は、同じ変更で外す
-import { CONSTRAINT_KIND_LABELS, constraintArity, constraintIndexOf, nextConstraintId, sameConstraint } from "../../core/constraint/constraints";
+// - 図形が無くなった(削除・その拘束に使えない種類になった)拘束は、同じ変更で外す
+import { CONSTRAINT_KIND_LABELS, CONSTRAINT_POINT_LABELS, constraintArity, constraintIndexOf, constraintPointsOf, constraintTypesProblem, DIRECTION_KINDS, nextConstraintId, sameConstraint } from "../../core/constraint/constraints";
 import { solveConstraints } from "../../core/constraint/constraintSolve";
 import { applyChangeSet } from "../../core/history";
 import type { Change, ChangeSet } from "../../core/history";
 import type { CadDocument, EntityId } from "../../core/model";
-import type { CadConstraint, CadConstraintKind, CadEntity, CadLine, Point2D } from "../../types/cad";
+import { signedDistance, tangentDistance } from "../../core/constraint/constraintCheck";
+import type { CadConstraint, CadConstraintKind, CadConstraintPoint, CadEntity, CadLine, Point2D } from "../../types/cad";
 import { resolveEditTargets } from "./editability";
 import type { Editability } from "./editability";
 import { reshapedSourceRecord } from "./editing";
@@ -59,7 +60,7 @@ export function planConstraints(document: CadDocument, changeSet: ChangeSet): Co
   const touched = new Set(last.keys());
   const seeds: EntityId[] = [];
   for (const id of touched) if (index.has(id)) seeds.push(id);
-  // 新しく付けた拘束の線も、起点にする。平行・直交の 1 本目(基準の線)は動かさない(2 本目を合わせる)
+  // 新しく付けた拘束の図形も、起点にする。2 つの図形を指す拘束の 1 つ目(基準)は動かさない(2 つ目を合わせる)
   const addedBases = new Set<EntityId>();
   let adds = false;
   if (ownTable !== null) {
@@ -73,13 +74,22 @@ export function planConstraints(document: CadDocument, changeSet: ChangeSet): Co
   }
   if (seeds.length === 0) return unchanged;
 
-  // 線が無くなった(削除された・線でなくなった)拘束を外す。変更の中身だけで決める(外さずに試しに当てると、適用の確かめで断られるため)
-  const gone = (id: EntityId): boolean => {
-    if (!last.has(id)) return false;
-    const entity = last.get(id);
-    return entity === null || entity === undefined || entity.type !== "LINE";
+  // 図形が無くなった(削除された・その拘束に使えない種類になった)拘束を外す。変更の中身だけで決める
+  // (外さずに試しに当てると、適用の確かめで断られるため)
+  const currentOf = (id: EntityId): CadEntity | null => {
+    if (last.has(id)) return last.get(id) ?? null;
+    const at = document.indexById.get(id);
+    return at === undefined ? null : document.entities[at];
   };
-  const pruned = table.filter((constraint) => !constraint.entities.some(gone));
+  const gone = (constraint: CadConstraint): boolean => {
+    if (!constraint.entities.some((id) => last.has(id))) return false;
+    const entities = constraint.entities.map(currentOf);
+    if (entities.some((entity) => entity === null)) return true;
+    const found = entities as CadEntity[];
+    if (constraintTypesProblem(constraint.kind, found) !== null) return true;
+    return constraint.kind === "coincident" && found.some((entity, i) => !constraintPointsOf(entity).includes(constraint.points?.[i] ?? "center"));
+  };
+  const pruned = table.filter((constraint) => !gone(constraint));
   const removedCount = table.length - pruned.length;
   const pruneChange: Change[] = removedCount > 0 ? [{ kind: "constraints", before: table, after: pruned }] : [];
 
@@ -92,18 +102,25 @@ export function planConstraints(document: CadDocument, changeSet: ChangeSet): Co
     return at === undefined ? undefined : after.entities[at];
   };
 
-  // 編集した線: 両端とも動かした線・行列で動かした線(片方の端を中心にした回転を含む)は向きを変えない、
-  // 片方の端だけ動かした線(グリップ・ストレッチ・プロパティの座標)は動かした端を保つ。ロックされたレイヤーの線・付けた拘束の基準の線も、向きを変えない
+  // 編集した図形は動かさない: 両端とも動かした線・行列で動かした線(片方の端を中心にした回転を含む)・形や位置を変えた円や円弧・新しい図形。
+  // 片方の端だけ動かした線(グリップ・ストレッチ・プロパティの座標)は、動かした端を保つ。ロックされたレイヤーの図形・付けた拘束の基準も、動かさない
   const fixed = new Set<EntityId>(addedBases);
   const movedEnd = new Map<EntityId, "start" | "end">();
   for (const id of touched) {
     const now = lookup(id);
     const was = before.get(id);
-    if (now?.type !== "LINE") continue;
-    if (was === null || was === undefined || was.type !== "LINE") {
+    if (now === undefined) continue;
+    if (was === null || was === undefined || was.type !== now.type) {
       fixed.add(id);
       continue;
     }
+    if (now.type === "CIRCLE" || now.type === "ARC") {
+      const old = was as typeof now;
+      const same = samePoint(old.center, now.center) && old.radius === now.radius && (now.type === "CIRCLE" || (old.type === "ARC" && old.startAngle === now.startAngle && old.endAngle === now.endAngle));
+      if (!same) fixed.add(id);
+      continue;
+    }
+    if (now.type !== "LINE" || was.type !== "LINE") continue;
     const startMoved = !samePoint(was.start, now.start);
     const endMoved = !samePoint(was.end, now.end);
     if ((startMoved && endMoved) || (changeSet.rigid === true && (startMoved || endMoved))) fixed.add(id);
@@ -114,61 +131,109 @@ export function planConstraints(document: CadDocument, changeSet: ChangeSet): Co
   if (lockedLayers.size > 0) {
     const pinIndex = constraintIndexOf(pruned);
     for (const id of pinIndex.keys()) {
-      const line = lookup(id);
-      if (line !== undefined && lockedLayers.has(line.layer)) fixed.add(id);
+      const entity = lookup(id);
+      if (entity !== undefined && lockedLayers.has(entity.layer)) fixed.add(id);
     }
   }
 
   const solved = solveConstraints({ constraints: pruned, lookup, seeds, fixed, movedEnd });
   if (!solved.ok) {
     if (!adds) return { ok: false, error: `${solved.error}(DELCONSTRAINT で拘束を外してから編集してください)` };
-    const hint = solved.cause === "fixed" ? "(1 本目に選んだ基準の線と、ロックされたレイヤーの線は動かしません。2 本の順を入れ替えると付けられることがあります)" : "";
+    const hint = solved.cause === "fixed" ? "(1 つ目に選んだ基準の図形と、ロックされたレイヤーの図形は動かしません。2 つの順を入れ替えると付けられることがあります)" : "";
     return { ok: false, error: `${solved.error}${hint}` };
   }
 
   const extra: Change[] = [...pruneChange];
-  for (const line of solved.lines) {
-    const current = lookup(line.id) as CadLine;
+  for (const entity of solved.entities) {
+    const current = lookup(entity.id)!;
     const sourceRecord = reshapedSourceRecord(current);
-    const adjusted: CadEntity = sourceRecord === undefined ? line : { ...line, sourceRecord };
-    extra.push({ kind: "replace", before: current, after: adjusted, index: after.indexById.get(line.id)! });
+    const adjusted: CadEntity = sourceRecord === undefined ? entity : { ...entity, sourceRecord };
+    extra.push({ kind: "replace", before: current, after: adjusted, index: after.indexById.get(entity.id)! });
   }
   if (extra.length === 0) return unchanged;
   const notes: string[] = [];
-  if (solved.lines.length > 0) notes.push(`拘束を保つため、線 ${solved.lines.length} 本の向きを直しました`);
-  if (removedCount > 0) notes.push(`線が無くなったため、拘束 ${removedCount} 個を外しました`);
+  const count = solved.entities.length;
+  if (count > 0) {
+    const directionOnly = pruned.every((constraint) => DIRECTION_KINDS.has(constraint.kind));
+    notes.push(directionOnly ? `拘束を保つため、線 ${count} 本の向きを直しました` : `拘束を保つため、図形 ${count} 個を直しました`);
+  }
+  if (removedCount > 0) notes.push(`図形が無くなったため、拘束 ${removedCount} 個を外しました`);
   return { ok: true, changeSet: { ...changeSet, changes: [...changeSet.changes, ...extra] }, notice: notes.length > 0 ? notes.join("。") : null };
 }
 
-/** 拘束を付けられる線か(理由。付けられるなら null) */
-function lineProblem(document: CadDocument, editability: Editability, id: EntityId): string | null {
+/** 拘束に使う図形を探し、編集できるか・形が正しいかを確かめる(理由。使えるなら図形) */
+function targetOf(document: CadDocument, editability: Editability, id: EntityId): CadEntity | string {
   const at = document.indexById.get(id);
   const entity = at === undefined ? undefined : document.entities[at];
-  if (entity === undefined) return "線が見つかりません";
-  if (entity.type !== "LINE") return "拘束は、線(LINE)にだけ付けられます";
+  if (entity === undefined) return "図形が見つかりません";
   const targets = resolveEditTargets(editability, [id]);
-  if (targets.editable.length === 0) return targets.reason ?? "編集できない線です";
-  if (!(Math.hypot(entity.end.x - entity.start.x, entity.end.y - entity.start.y) > 0)) return "長さが 0 の線には、拘束を付けられません";
-  return null;
+  if (targets.editable.length === 0) return targets.reason ?? "編集できない図形です";
+  if (entity.type === "LINE" && !(Math.hypot(entity.end.x - entity.start.x, entity.end.y - entity.start.y) > 0)) return "長さが 0 の線には、拘束を付けられません";
+  if ((entity.type === "CIRCLE" || entity.type === "ARC") && !(entity.radius > 0)) return "半径が 0 の円には、拘束を付けられません";
+  return entity;
 }
 
-/**
- * 拘束を付ける(GCHORIZONTAL・GCVERTICAL・GCPARALLEL・GCPERPENDICULAR)。付けたときに、拘束を満たすように線の向きを直す
- * (水平・垂直は始点を中心に回す。平行・直交は 2 本目の線を合わせる)。付けることと直すことで、Undo は 1 回
- */
-export function addConstraint(session: DocumentSession, editability: Editability, kind: CadConstraintKind, ids: readonly EntityId[]): EditOutcome {
-  const label = CONSTRAINT_KIND_LABELS[kind];
-  const document = session.document;
-  if (ids.length !== constraintArity(kind)) return { ok: false, message: `${label}の拘束を付けられません: 線の数が正しくありません` };
-  if (ids.length === 2 && ids[0] === ids[1]) return { ok: false, message: `${label}の拘束を付けられません: 同じ線どうしには付けられません。別の線を選んでください` };
-  for (const id of ids) {
-    const problem = lineProblem(document, editability, id);
-    if (problem !== null) return { ok: false, message: `${label}の拘束を付けられません: ${problem}` };
+/** 接線の接し方を、いまの形から決める(近い方)。決められなければ理由 */
+function tangentSide(a: CadEntity, b: CadEntity): 1 | -1 | string {
+  const circular = (entity: CadEntity) => entity.type === "CIRCLE" || entity.type === "ARC";
+  if (circular(a) && circular(b)) {
+    const p = a as Extract<CadEntity, { type: "CIRCLE" | "ARC" }>;
+    const q = b as Extract<CadEntity, { type: "CIRCLE" | "ARC" }>;
+    const d = Math.hypot(p.center.x - q.center.x, p.center.y - q.center.y);
+    if (!(d > 0)) return "中心が重なる円どうしは、接する向きが決まりません";
+    const outside = Math.abs(d - tangentDistance(p.radius, q.radius, 1));
+    const inside = Math.abs(d - tangentDistance(p.radius, q.radius, -1));
+    if (outside <= inside) return 1;
+    if (p.radius === q.radius) return "同じ半径の円どうしは、内側では接せません";
+    return -1;
   }
-  const constraint: CadConstraint = { id: nextConstraintId(document.constraints), kind, entities: [...ids] };
+  const line = (a.type === "LINE" ? a : b) as CadLine;
+  const circle = (a.type === "LINE" ? b : a) as Extract<CadEntity, { type: "CIRCLE" | "ARC" }>;
+  const s = signedDistance(line, circle.center);
+  if (s === null) return "長さが 0 の線には、拘束を付けられません";
+  return s >= 0 ? 1 : -1;
+}
+
+export type AddConstraintOptions = {
+  /** 一致: それぞれの図形の点 */
+  points?: readonly CadConstraintPoint[];
+};
+
+/**
+ * 拘束を付ける(GCHORIZONTAL・GCVERTICAL・GCPARALLEL・GCPERPENDICULAR・GCCONCENTRIC・GCTANGENT・GCCOINCIDENT)。
+ * 付けたときに、拘束を満たすように図形を直す(水平・垂直は始点を中心に回す。2 つの図形を指す拘束は 2 つ目を合わせる)。
+ * 付けることと直すことで、Undo は 1 回
+ */
+export function addConstraint(session: DocumentSession, editability: Editability, kind: CadConstraintKind, ids: readonly EntityId[], options: AddConstraintOptions = {}): EditOutcome {
+  const label = CONSTRAINT_KIND_LABELS[kind];
+  const refuse = (why: string): EditOutcome => ({ ok: false, message: `${label}の拘束を付けられません: ${why}` });
+  const document = session.document;
+  if (ids.length !== constraintArity(kind)) return refuse("図形の数が正しくありません");
+  if (ids.length === 2 && ids[0] === ids[1]) return refuse("同じ図形どうしには付けられません。別の図形を選んでください");
+  const entities: CadEntity[] = [];
+  for (const id of ids) {
+    const found = targetOf(document, editability, id);
+    if (typeof found === "string") return refuse(found);
+    entities.push(found);
+  }
+  const types = constraintTypesProblem(kind, entities);
+  if (types !== null) return refuse(`拘束は、${types}`);
+  let constraint: CadConstraint = { id: nextConstraintId(document.constraints), kind, entities: [...ids] };
+  if (kind === "coincident") {
+    const points = options.points;
+    if (points === undefined || points.length !== 2) return refuse("点の指定が正しくありません");
+    for (let i = 0; i < 2; i++) {
+      if (!constraintPointsOf(entities[i]).includes(points[i])) return refuse(`${entities[i].id} には、${CONSTRAINT_POINT_LABELS[points[i]]}がありません`);
+    }
+    constraint = { ...constraint, points: [...points] };
+  } else if (kind === "tangent") {
+    const side = tangentSide(entities[0], entities[1]);
+    if (typeof side === "string") return refuse(side);
+    constraint = { ...constraint, side };
+  }
   if (document.constraints.some((existing) => sameConstraint(existing, constraint))) return { ok: false, message: `${label}の拘束は、すでに付いています` };
   const outcome = session.apply({ label: `拘束(${label})`, changes: [{ kind: "constraints", before: document.constraints, after: [...document.constraints, constraint] }] });
-  if (!outcome.ok) return { ok: false, message: `${label}の拘束を付けられません: ${outcome.error}` };
+  if (!outcome.ok) return refuse(outcome.error);
   return { ok: true, message: `${label}の拘束を付けました(${constraint.id})` };
 }
 
@@ -194,11 +259,23 @@ export function constraintsOf(document: CadDocument, id: EntityId): readonly Cad
 export function constraintSummary(document: CadDocument, id: EntityId): string | null {
   const list = constraintsOf(document, id);
   if (list.length === 0) return null;
+  const nameOf = (other: EntityId): string => {
+    const at = document.indexById.get(other);
+    const type = at === undefined ? undefined : document.entities[at].type;
+    return `${type === "CIRCLE" ? "円" : type === "ARC" ? "円弧" : "線"} ${other}`;
+  };
   return list
     .map((constraint) => {
       const label = CONSTRAINT_KIND_LABELS[constraint.kind];
+      const at = constraint.entities.indexOf(id);
       const other = constraint.entities.find((entity) => entity !== id);
-      return other === undefined ? `${label}(${constraint.id})` : `${label}・線 ${other}(${constraint.id})`;
+      if (other === undefined) return `${label}(${constraint.id})`;
+      if (constraint.kind === "coincident" && constraint.points !== undefined) {
+        const mine = CONSTRAINT_POINT_LABELS[constraint.points[at]];
+        const theirs = CONSTRAINT_POINT_LABELS[constraint.points[1 - at]];
+        return `${label}(${mine})・${nameOf(other)} の${theirs}(${constraint.id})`;
+      }
+      return `${label}・${nameOf(other)}(${constraint.id})`;
     })
     .join("、");
 }

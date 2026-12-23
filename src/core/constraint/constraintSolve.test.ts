@@ -2,7 +2,8 @@ import { describe, expect, it } from "vitest";
 import type { CadConstraint, CadEntity, CadLine } from "../../types/cad";
 import { constraintsProblem, nextConstraintId, sameConstraint } from "./constraints";
 import { constraintMarksOf } from "./constraintMarks";
-import { constraintsGeometryProblem, solveConstraints } from "./constraintSolve";
+import { constraintsUnsatisfied } from "./constraintCheck";
+import { solveConstraints } from "./constraintSolve";
 
 const line = (id: string, x1: number, y1: number, x2: number, y2: number): CadLine => ({ id, type: "LINE", layer: "0", color: "#ffffff", start: { x: x1, y: y1 }, end: { x: x2, y: y2 } });
 const lookupOf = (lines: readonly CadEntity[]) => {
@@ -13,8 +14,8 @@ const H = (id: string, a: string): CadConstraint => ({ id, kind: "horizontal", e
 const V = (id: string, a: string): CadConstraint => ({ id, kind: "vertical", entities: [a] });
 const P = (id: string, a: string, b: string): CadConstraint => ({ id, kind: "parallel", entities: [a, b] });
 const R = (id: string, a: string, b: string): CadConstraint => ({ id, kind: "perpendicular", entities: [a, b] });
-const angle = (l: CadLine) => Math.atan2(l.end.y - l.start.y, l.end.x - l.start.x);
-const length = (l: CadLine) => Math.hypot(l.end.x - l.start.x, l.end.y - l.start.y);
+const angle = (e: CadEntity) => { const l = e as CadLine; return  Math.atan2(l.end.y - l.start.y, l.end.x - l.start.x); };
+const length = (e: CadEntity) => { const l = e as CadLine; return  Math.hypot(l.end.x - l.start.x, l.end.y - l.start.y); };
 
 describe("solveConstraints", () => {
   it("水平・垂直: 始点を中心に回し、長さを保つ。座標は丸めの誤差なく横・縦になる", () => {
@@ -23,7 +24,7 @@ describe("solveConstraints", () => {
     const result = solveConstraints({ constraints: [H("K1", "a"), V("K2", "b")], lookup: lookupOf([a, b]), seeds: ["a", "b"] });
     expect(result.ok).toBe(true);
     if (!result.ok) return;
-    const [na, nb] = result.lines;
+    const [na, nb] = result.entities as CadLine[];
     expect(na).toEqual({ ...a, end: { x: 6, y: 2 } });
     // いまの向き(上)に近い方の縦
     expect(nb.start).toEqual(b.start);
@@ -33,7 +34,7 @@ describe("solveConstraints", () => {
 
   it("満たしている線は、直さない", () => {
     const result = solveConstraints({ constraints: [H("K1", "a"), P("K2", "a", "b")], lookup: lookupOf([line("a", 0, 0, 5, 0), line("b", 0, 3, -5, 3)]), seeds: ["a"] });
-    expect(result).toEqual({ ok: true, lines: [] });
+    expect(result).toEqual({ ok: true, entities: [] });
   });
 
   it("平行・直交: 1 本目に、2 本目を合わせる(始点を中心に回す)。つながった線にも伝わる", () => {
@@ -43,12 +44,12 @@ describe("solveConstraints", () => {
     const result = solveConstraints({ constraints: [P("K1", "a", "b"), R("K2", "b", "c")], lookup: lookupOf([a, b, c]), seeds: ["a"] });
     expect(result.ok).toBe(true);
     if (!result.ok) return;
-    const byId = new Map(result.lines.map((l) => [l.id, l]));
+    const byId = new Map(result.entities.map((l) => [l.id, l]));
     expect(byId.has("a")).toBe(false);
     expect(angle(byId.get("b")!)).toBeCloseTo(Math.PI / 4, 12);
     expect(length(byId.get("b")!)).toBeCloseTo(length(b), 12);
     expect(Math.abs(Math.cos(angle(byId.get("c")!) - Math.PI / 4))).toBeLessThan(1e-12);
-    expect(byId.get("c")!.start).toEqual(c.start);
+    expect((byId.get("c") as CadLine).start).toEqual(c.start);
   });
 
   it("向きを変えてはいけない線(fixed)が基準になる。片方の端だけ動かした線は、動かした端を保つ", () => {
@@ -56,13 +57,13 @@ describe("solveConstraints", () => {
     const a = line("a", 0, 0, Math.cos(Math.PI / 6) * 10, Math.sin(Math.PI / 6) * 10);
     const b = line("b", 0, 5, 10, 5);
     const r1 = solveConstraints({ constraints: [P("K1", "a", "b")], lookup: lookupOf([a, b]), seeds: ["a"], fixed: new Set(["a"]) });
-    expect(r1.ok && r1.lines.map((l) => l.id)).toEqual(["b"]);
-    if (r1.ok) expect(angle(r1.lines[0])).toBeCloseTo(Math.PI / 6, 12);
+    expect(r1.ok && r1.entities.map((l) => l.id)).toEqual(["b"]);
+    if (r1.ok) expect(angle(r1.entities[0])).toBeCloseTo(Math.PI / 6, 12);
 
     // 水平の線の終点を上へ動かした → 始点も同じ高さへ
     const h = line("h", 0, 0, 10, 5);
     const r2 = solveConstraints({ constraints: [H("K1", "h")], lookup: lookupOf([h]), seeds: ["h"], movedEnd: new Map([["h", "end"]]) });
-    expect(r2).toEqual({ ok: true, lines: [{ ...h, start: { x: 0, y: 5 } }] });
+    expect(r2).toEqual({ ok: true, entities: [{ ...h, start: { x: 0, y: 5 } }] });
   });
 
   it("満たせないとき: 拘束どうしの矛盾・fixed の線が水平と食い違う・fixed どうしが食い違う・長さが 0 になる", () => {
@@ -81,24 +82,25 @@ describe("solveConstraints", () => {
   it("起点を含まないまとまり・線の無い拘束は、そのまま。長さ 0 の線は、満たせない(向きが無い)", () => {
     const a = line("a", 0, 0, 3, 4);
     const zero = line("z", 1, 1, 1, 1);
-    expect(solveConstraints({ constraints: [H("K1", "a")], lookup: lookupOf([a]), seeds: ["other"] })).toEqual({ ok: true, lines: [] });
-    expect(solveConstraints({ constraints: [H("K1", "gone")], lookup: lookupOf([zero]), seeds: ["gone"] })).toEqual({ ok: true, lines: [] });
+    expect(solveConstraints({ constraints: [H("K1", "a")], lookup: lookupOf([a]), seeds: ["other"] })).toEqual({ ok: true, entities: [] });
+    expect(solveConstraints({ constraints: [H("K1", "gone")], lookup: lookupOf([zero]), seeds: ["gone"] })).toEqual({ ok: true, entities: [] });
     expect(solveConstraints({ constraints: [H("K2", "z")], lookup: lookupOf([zero]), seeds: ["z"] })).toMatchObject({ ok: false, cause: "zeroLength" });
     // 平行の相手が長さ 0 でも、満たせない
     expect(solveConstraints({ constraints: [P("K3", "a", "z")], lookup: lookupOf([a, zero]), seeds: ["a"] })).toMatchObject({ ok: false, cause: "zeroLength" });
   });
 });
 
-describe("constraintsGeometryProblem (Codex review)", () => {
-  it("いまの形が拘束を満たしていれば null。矛盾・向きの食い違い・長さ 0 は理由を返す(線は動かさない)", () => {
+describe("constraintsUnsatisfied (Codex review: 直さずに確かめる)", () => {
+  it("いまの形が拘束を満たしていれば null。満たさない・長さ 0・図形が無いは理由を返す", () => {
     const h = line("a", 0, 0, 10, 0);
     const p = line("b", 0, 5, -3, 5);
-    expect(constraintsGeometryProblem([H("K1", "a"), P("K2", "a", "b")], lookupOf([h, p]))).toBeNull();
-    expect(constraintsGeometryProblem([], lookupOf([]))).toBeNull();
-    expect(constraintsGeometryProblem([H("K1", "a"), V("K2", "a")], lookupOf([h]))).toContain("矛盾");
-    expect(constraintsGeometryProblem([H("K1", "a")], lookupOf([line("a", 0, 0, 10, 1)]))).toContain("向きは変えられない");
-    expect(constraintsGeometryProblem([P("K1", "a", "c")], lookupOf([h, line("c", 0, 0, 1, 1)]))).not.toBeNull();
-    expect(constraintsGeometryProblem([H("K1", "z")], lookupOf([line("z", 1, 1, 1, 1)]))).toContain("長さが 0");
+    expect(constraintsUnsatisfied([H("K1", "a"), P("K2", "a", "b")], lookupOf([h, p]))).toBeNull();
+    expect(constraintsUnsatisfied([], lookupOf([]))).toBeNull();
+    expect(constraintsUnsatisfied([H("K1", "a"), V("K2", "a")], lookupOf([h]))).toContain("K2(垂直)を満たしていません");
+    expect(constraintsUnsatisfied([H("K1", "a")], lookupOf([line("a", 0, 0, 10, 1)]))).toContain("満たしていません");
+    expect(constraintsUnsatisfied([P("K1", "a", "c")], lookupOf([h, line("c", 0, 0, 1, 1)]))).not.toBeNull();
+    expect(constraintsUnsatisfied([H("K1", "z")], lookupOf([line("z", 1, 1, 1, 1)]))).toContain("長さが 0");
+    expect(constraintsUnsatisfied([H("K1", "x")], lookupOf([]))).toContain("図面にありません");
   });
 });
 
@@ -108,14 +110,14 @@ describe("constraints table", () => {
     expect(constraintsProblem([H("K1", "a"), P("K2", "a", "b")], lookup)).toBeNull();
     expect(constraintsProblem([H("X1", "a")])).toContain("ID");
     expect(constraintsProblem([H("K1", "a"), V("K1", "b")])).toContain("重なります");
-    expect(constraintsProblem([{ id: "K1", kind: "tangent" as never, entities: ["a"] }])).toContain("種類");
-    expect(constraintsProblem([{ id: "K1", kind: "parallel", entities: ["a"] }])).toContain("線の指定");
-    expect(constraintsProblem([P("K1", "a", "a")])).toContain("同じ線");
+    expect(constraintsProblem([{ id: "K1", kind: "equal" as never, entities: ["a"] }])).toContain("種類");
+    expect(constraintsProblem([{ id: "K1", kind: "parallel", entities: ["a"] }])).toContain("図形の指定");
+    expect(constraintsProblem([P("K1", "a", "a")])).toContain("同じ図形");
     expect(constraintsProblem([P("K1", "a", "b"), P("K2", "b", "a")])).toContain("同じ拘束");
     // ID に区切りの文字が入っていても、別の拘束を取り違えない(Codex review)
     expect(constraintsProblem([P("K1", "a", "b|c"), P("K2", "a|b", "c")])).toBeNull();
     expect(constraintsProblem([H("K1", "x")], lookup)).toContain("図面にありません");
-    expect(constraintsProblem([H("K1", "c")], lookup)).toContain("線ではありません");
+    expect(constraintsProblem([H("K1", "c")], lookup)).toContain("種類が合いません");
   });
 
   it("次の ID・同じ拘束・図面の記号", () => {

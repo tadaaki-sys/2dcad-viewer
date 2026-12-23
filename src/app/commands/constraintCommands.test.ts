@@ -4,6 +4,7 @@ import { IN_BLOCK_EDITOR_MESSAGE } from "./blockCommands";
 import { makeContext } from "./testHelpers";
 import { NO_DOCUMENT_MESSAGE, NO_EDITING } from "./types";
 import type { AppCommandContext, AppEditing } from "./types";
+import type { CadEntity } from "../../types/cad";
 
 /** x 座標で、クリックした線を決める(x = 1 → n1、2 → n2。ほかは何も無い) */
 const LINES: Record<number, string> = { 1: "n1", 2: "n2" };
@@ -64,5 +65,75 @@ describe("constraint commands (Phase 34)", () => {
     expect(start({ blockEditing: "PUMP" }).session.submitText("gcparallel").messages).toEqual([IN_BLOCK_EDITOR_MESSAGE]);
     expect(start({ blockEditing: "PUMP" }).session.submitText("delconstraint").messages).toEqual([IN_BLOCK_EDITOR_MESSAGE]);
     expect(start({ isDocumentOpen: false }).session.submitText("constraintbar").messages).toEqual([NO_DOCUMENT_MESSAGE]);
+  });
+});
+
+describe("constraint commands, stage 2 (Phase 35)", () => {
+  /** y 座標で、クリックした図形を決める(y = 0 → 線 n1、10 → 線 n2、100 → 円 c1、110 → 円 c2、200 → 円弧 a1) */
+  const ENTITIES: Record<string, CadEntity> = {
+    n1: { id: "n1", type: "LINE", layer: "0", color: "#ffffff", start: { x: 0, y: 0 }, end: { x: 10, y: 0 } },
+    n2: { id: "n2", type: "LINE", layer: "0", color: "#ffffff", start: { x: 0, y: 10 }, end: { x: 10, y: 10 } },
+    c1: { id: "c1", type: "CIRCLE", layer: "0", color: "#ffffff", center: { x: 0, y: 100 }, radius: 5 },
+    c2: { id: "c2", type: "CIRCLE", layer: "0", color: "#ffffff", center: { x: 0, y: 110 }, radius: 5 },
+    a1: { id: "a1", type: "ARC", layer: "0", color: "#ffffff", center: { x: 0, y: 200 }, radius: 5, startAngle: 0, endAngle: Math.PI },
+  };
+  const BY_Y: Record<number, string> = { 0: "n1", 10: "n2", 100: "c1", 110: "c2", 200: "a1" };
+  function start2(overrides: Partial<AppCommandContext> = {}) {
+    const picks: Array<string | undefined> = [];
+    const context = makeContext({
+      editing: {
+        ...NO_EDITING,
+        ready: true,
+        pickEntity: (point, name, kind) => {
+          picks.push(kind);
+          const id = BY_Y[point.y];
+          return id === undefined ? { ok: false, message: `${name}: クリックした所に図形がありません` } : { ok: true, id };
+        },
+        entityOf: (id) => ENTITIES[id] ?? null,
+      },
+      ...overrides,
+    });
+    return { session: createAppCommandSession(() => context), picks };
+  }
+
+  it("GCCONCENTRIC picks circles and arcs; GCTANGENT picks any figure; the second one moves", () => {
+    const { session, picks } = start2();
+    expect(session.submitText("gcconcentric").active?.prompt).toContain("基準の円・円弧");
+    session.submitPoint({ x: 0, y: 100 });
+    expect(session.submitPoint({ x: 0, y: 110 }).requests).toEqual([{ type: "addConstraint", kind: "concentric", ids: ["c1", "c2"] }]);
+    expect(picks).toEqual(["circular", "circular"]);
+    const tangent = start2();
+    tangent.session.submitText("gctan");
+    tangent.session.submitPoint({ x: 0, y: 0 });
+    expect(tangent.session.submitPoint({ x: 0, y: 100 }).requests).toEqual([{ type: "addConstraint", kind: "tangent", ids: ["n1", "c1"] }]);
+    expect(tangent.picks).toEqual([undefined, undefined]);
+  });
+
+  it("GCCOINCIDENT takes the end nearest to the click (lines, arcs), the center of a circle, and C for the center of an arc", () => {
+    const { session } = start2();
+    session.submitText("gccoincident");
+    // 線 n1 の、終点 (10,0) の近く
+    expect(session.submitPoint({ x: 9, y: 0 }).active?.prompt).toContain("基準は n1 の終点");
+    expect(session.submitPoint({ x: 0, y: 100 }).requests).toEqual([{ type: "addConstraint", kind: "coincident", ids: ["n1", "c1"], points: ["end", "center"] }]);
+    const arcCenter = start2().session;
+    arcCenter.submitText("gcco");
+    arcCenter.submitPoint({ x: 1, y: 10 });
+    expect(arcCenter.submitText("c").active?.prompt).toContain("中心を選びます");
+    expect(arcCenter.submitPoint({ x: 3, y: 200 }).requests).toEqual([{ type: "addConstraint", kind: "coincident", ids: ["n2", "a1"], points: ["start", "center"] }]);
+    // 線の中心は選べない
+    const noCenter = start2().session;
+    noCenter.submitText("gcco");
+    noCenter.submitText("c");
+    expect(noCenter.submitPoint({ x: 1, y: 0 }).messages).toContain("線には中心がありません(端をクリックしてください)");
+    // 同じ図形どうしは、選び直し
+    const same = start2().session;
+    same.submitText("gcco");
+    same.submitPoint({ x: 1, y: 0 });
+    expect(same.submitPoint({ x: 9, y: 0 }).messages).toContain("同じ図形どうしには付けられません。別の図形をクリックしてください");
+  });
+
+  it("refused without a document and in the block editor", () => {
+    expect(start2({ isDocumentOpen: false }).session.submitText("gcconcentric").messages).toEqual([NO_DOCUMENT_MESSAGE]);
+    expect(start2({ blockEditing: "PUMP" }).session.submitText("gccoincident").messages).toEqual([IN_BLOCK_EDITOR_MESSAGE]);
   });
 });

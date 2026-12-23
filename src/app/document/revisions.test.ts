@@ -143,7 +143,7 @@ describe("revisions (Phase 32)", () => {
     addRevision(session, TODAY, { description: "初版" });
     placeRevisionTable(session, "工場");
     const json = JSON.parse(JSON.stringify(projectToJson(contentOf(session))));
-    expect(json.projectVersion).toBe(10);
+    expect(json.projectVersion).toBe(11);
     expect(json.revisions).toEqual([{ number: "A", date: TODAY, description: "初版", designer: "" }]);
     const back = parseProject(json).document;
     expect(back.revisions).toEqual(session.document.revisions);

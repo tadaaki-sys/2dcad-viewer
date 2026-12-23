@@ -75,14 +75,25 @@ export type CadRevision = {
 };
 
 /**
- * 拘束(Phase 34。要件 35 の第 1 段): 線(LINE)の向きの決まり。horizontal・vertical は 1 本、parallel・perpendicular は 2 本の線の ID。
- * id は、図面の中で重ならない(「K1」「K2」…)。parallel・perpendicular の 2 本目は、付けたときに向きを合わせた線
+ * 拘束(要件 35)。id は、図面の中で重ならない(「K1」「K2」…)。2 つの図形を指す拘束の 2 つ目は、付けたときに合わせた図形。
+ * - 第 1 段(Phase 34): 線(LINE)の向き。horizontal・vertical は 1 本、parallel・perpendicular は 2 本
+ * - 第 2 段(Phase 35): concentric = 円・円弧どうしの中心。tangent = 線と円(円弧)・円(円弧)どうしが接する。
+ *   coincident = 2 つの点が重なる(点は points: 線は始点・終点、円弧は始点・終点・中心、円は中心)
  */
-export type CadConstraintKind = "horizontal" | "vertical" | "parallel" | "perpendicular";
+export type CadConstraintKind = "horizontal" | "vertical" | "parallel" | "perpendicular" | "concentric" | "tangent" | "coincident";
+/** 拘束が指す点(coincident) */
+export type CadConstraintPoint = "start" | "end" | "center";
 export type CadConstraint = {
   readonly id: string;
   readonly kind: CadConstraintKind;
   readonly entities: readonly string[];
+  /** coincident だけ: entities のそれぞれの点 */
+  readonly points?: readonly CadConstraintPoint[];
+  /**
+   * tangent だけ: 接し方(付けたときに決め、変えない)。線と円 = 円の中心が線のどちら側か(線の向きの左 = 1、右 = -1)。
+   * 円どうし = 1 なら外側で接する(中心の距離 = 半径の和)、-1 なら内側で接する(中心の距離 = 半径の差)
+   */
+  readonly side?: 1 | -1;
 };
 
 /** 用紙の上の改訂表(Phase 32)。position = 表の右下の点(用紙の mm)。行は、図面の改訂の表から、そのたびに作る */

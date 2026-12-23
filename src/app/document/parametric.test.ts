@@ -167,7 +167,7 @@ describe("other block operations", () => {
     placeStandardConveyor(session, { position: { x: 10, y: 20 }, rotation: 0.5, length: 4200.5, width: 750 }, STYLE);
     const content = { document: session.document, styles: { text: normalizeTextStyleTable(undefined), dimension: normalizeDimensionStyleTable(undefined) }, source: null, savedAt: "" };
     const json = JSON.parse(JSON.stringify(projectToJson(content)));
-    expect(json.projectVersion).toBe(10);
+    expect(json.projectVersion).toBe(11);
     const back = parseProject(json).document;
     expect(back.blocks[0].parametric).toEqual(createStandardConveyor().parametric);
     expect((back.entities[0] as CadInsert).parameters).toEqual({ L: 4200.5, W: 750 });

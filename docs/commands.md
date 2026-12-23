@@ -7,7 +7,7 @@
 $env:CAD_UPDATE_DOCS = '1'; npx vitest run src/app/commands/commandsDoc.test.ts
 ```
 
-コマンドは 121 個。コマンド欄に名前(大文字小文字は区別しない)か別名を入力して、Enter で実行します。
+コマンドは 124 個。コマンド欄に名前(大文字小文字は区別しない)か別名を入力して、Enter で実行します。
 
 | コマンド | 別名 | 説明 |
 |---|---|---|
@@ -121,8 +121,11 @@ $env:CAD_UPDATE_DOCS = '1'; npx vitest run src/app/commands/commandsDoc.test.ts
 | GCVERTICAL | GCV | 垂直の拘束: 線を垂直に保つ(編集しても、垂直のまま) |
 | GCPARALLEL | GCPA | 平行の拘束: 2 本の線を平行に保つ(2 本目を 1 本目に合わせる) |
 | GCPERPENDICULAR | GCPE | 直交の拘束: 2 本の線を直角に保つ(2 本目を 1 本目に合わせる) |
-| DELCONSTRAINT |  | 選んだ線に付いた拘束を、すべて外す(線は動かさない) |
-| CONSTRAINTBAR |  | 図面の上の拘束の記号(― \| ∥ ⊥)を、出す・隠す |
+| GCCONCENTRIC | GCCON | 同心の拘束: 円・円弧の中心を重ねて保つ(2 つ目を平行移動して合わせる) |
+| GCTANGENT | GCTAN | 接線の拘束: 線と円・円弧、または円・円弧どうしが接するように保つ(2 つ目を平行移動して合わせる) |
+| GCCOINCIDENT | GCCO | 一致の拘束: 2 つの点(線・円弧の端、円・円弧の中心)を重ねて保つ(2 つ目を合わせる) |
+| DELCONSTRAINT |  | 選んだ図形に付いた拘束を、すべて外す(図形は動かさない) |
+| CONSTRAINTBAR |  | 図面の上の拘束の記号(― \| ∥ ⊥ ◎ T ●)を、出す・隠す |
 | TOFRONT |  | 選択中の新しい図形を最前面へ |
 | TOBACK |  | 選択中の新しい図形を最背面へ |
 | OSNAP |  | 図形への吸着(端点・中点など)のオン・オフ |

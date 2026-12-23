@@ -69,7 +69,7 @@ describe("writing and reading back", () => {
     // 版 5(Phase 26): 案件情報の欄に、案件情報を書く(空の図面では、どの項目も空・ファイル名の形は既定)
     expect(json.projectInformation).toEqual({ customer: "", projectName: "", drawingName: "", drawingNumber: "", designer: "", date: "", revision: "", note: "", pdfNamePattern: "{図番}_{図面名}" });
     // 版 2(Phase 23): 外部参照の欄に、外部参照の情報を書く。版 3(Phase 24): レイアウトの欄に、レイアウトを書く。版 4(Phase 25): 印刷スタイルの欄(無い図面では、どれも空)
-    expect(PROJECT_VERSION).toBe(10);
+    expect(PROJECT_VERSION).toBe(11);
   });
 
   it("a drawing that was not imported has no source; missing styles read as the default styles", () => {
@@ -118,7 +118,7 @@ describe("nested blocks have a depth limit", () => {
 describe("refusing a broken file (says where and why)", () => {
   const cases: Array<[string, (json: Record<string, any>) => void, string]> = [
     ["another kind of file", (json) => (json.format = "x"), "プロジェクトファイルではありません"],
-    ["another version", (json) => (json.projectVersion = 11), "版"],
+    ["another version", (json) => (json.projectVersion = 12), "版"],
     ["another unit", (json) => (json.model.units = "inch"), "mm"],
     ["no layers", (json) => (json.model.layers = []), "レイヤーがありません"],
     ["a duplicated layer", (json) => json.model.layers.push(json.model.layers[0]), "重なります"],
@@ -169,12 +169,33 @@ describe("constraints (Phase 34. version 10)", () => {
       return () => parseProject(json);
     };
     expect(edited((json) => (json.constraints[0].entities = ["zz"]))).toThrow("図面にありません");
-    expect(edited((json) => (json.constraints[0].entities = ["e2"]))).toThrow("線ではありません");
-    expect(edited((json) => (json.constraints[0].kind = "tangent"))).toThrow("種類");
+    expect(edited((json) => (json.constraints[0].entities = ["e2"]))).toThrow("種類が合いません");
+    expect(edited((json) => (json.constraints[0].kind = "equal"))).toThrow("種類");
     expect(edited((json) => (json.constraints[0].entities = ["e0", "e0", "e0"]))).toThrow(JsonFormatError);
     // 線の形が拘束と食い違う(Codex review): 同じ線に水平と垂直・水平なのに傾いた線
     expect(edited((json) => json.constraints.push({ id: "K2", kind: "vertical", entities: ["e0"] }))).toThrow("食い違っています");
     expect(edited((json) => (json.model.entities[0].end = { x: 10, y: 3 }))).toThrow("食い違っています");
+  });
+});
+
+describe("stage 2 constraints (Phase 35. version 11)", () => {
+  const withCoincident = (point: "start" | "end") => {
+    const content = richContent();
+    return { ...content, document: { ...content.document, constraints: [{ id: "K1", kind: "coincident" as const, entities: ["e0", "e3"], points: [point, "center" as const] }] } };
+  };
+
+  it("points and the tangent side are written and read back; constraints without them write neither", () => {
+    expect(roundTrip(withCoincident("start")).document.constraints).toEqual([{ id: "K1", kind: "coincident", entities: ["e0", "e3"], points: ["start", "center"] }]);
+    expect(projectToJson(withCoincident("start")).constraints).toEqual([{ id: "K1", kind: "coincident", entities: ["e0", "e3"], points: ["start", "center"] }]);
+  });
+
+  it("a coincident constraint whose points are apart, or with a point the figure does not have, is refused", () => {
+    expect(() => parseProject(JSON.parse(serializeProject(withCoincident("end"))))).toThrow("食い違っています");
+    const json = JSON.parse(serializeProject(withCoincident("start")));
+    json.constraints[0].points = ["center", "center"];
+    expect(() => parseProject(json)).toThrow("中心がありません");
+    json.constraints[0].points = ["start"];
+    expect(() => parseProject(json)).toThrow("点の指定");
   });
 });
 

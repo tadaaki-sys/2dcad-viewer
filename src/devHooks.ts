@@ -8,7 +8,7 @@ import type { DocumentSession } from "./app/document/documentSession";
 import { addEntitiesChangeSet, removeEntitiesChangeSet, replaceEntitiesChangeSet } from "./core/history";
 import { flattenEntities } from "./core/block/blockGeometry";
 import { computeAllEntityBounds, unionOfEntityBounds } from "./core/spatial/entityBounds";
-import type { CadConstraint, CadLine, CadRevision, EquipmentListSettings, PrintStyle } from "./types/cad";
+import type { CadConstraint, CadEntity, CadLine, CadRevision, EquipmentListSettings, PrintStyle } from "./types/cad";
 import type { DiffKind } from "./core/diff/drawingDiff";
 
 /** 図面差分(Phase 33)の様子。stale = 比べたあとに図面が変わった。marks = 図面の上の印の数(今の図面の図形・相手の図形) */
@@ -32,6 +32,8 @@ export type CadDevHooks = {
   entityOrder: () => string[];
   /** 線を1本、描画順の末尾に追加する(Undoできる変更)。追加した図形のIDを返す */
   addLine: (x1: number, y1: number, x2: number, y2: number, color?: string) => string;
+  /** 円を 1 つ、描画順の末尾に追加する(Undoできる変更。Phase 35)。追加した図形のIDを返す */
+  addCircle: (x: number, y: number, radius: number) => string;
   /** 図形を削除する(Undoできる変更) */
   removeEntity: (id: string) => void;
   /** 線の位置を置き換える(Undoできる変更。IDは変わらない) */
@@ -103,6 +105,13 @@ export function installDevHooks(options: { getSession: () => DocumentSession | n
       const id = s.allocateEntityId();
       const line: CadLine = { id, type: "LINE", layer: "0", color, start: { x: x1, y: y1 }, end: { x: x2, y: y2 } };
       must(s.apply(addEntitiesChangeSet(s.document, [line], "線を追加")));
+      return id;
+    },
+    addCircle: (x, y, radius) => {
+      const s = session();
+      const id = s.allocateEntityId();
+      const circle: CadEntity = { id, type: "CIRCLE", layer: "0", color: "#ff00ff", center: { x, y }, radius };
+      must(s.apply(addEntitiesChangeSet(s.document, [circle], "円を追加")));
       return id;
     },
     removeEntity: (id) => {

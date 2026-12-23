@@ -53,12 +53,20 @@ function checkConstraints(original: CadDocument, result: ApplyResult, changes: r
     return problem === null ? result : fail(problem);
   }
   const index = constraintIndexOf(document.constraints);
+  // 変わった図形に付いた拘束を、1 回ずつだけ確かめる(同じ図形が何度も変わる・拘束の多い図形でも、確かめが増えすぎないように)
+  const seenIds = new Set<EntityId>();
+  const touched = new Set<CadConstraint>();
   for (const change of changes) {
     const id = change.kind === "remove" ? change.entity.id : change.kind === "replace" ? change.after.id : null;
-    if (id === null || !index.has(id)) continue;
-    const entity = lookup(id);
-    if (entity === undefined) return fail(`拘束の付いた線 ${id} が、図面に無くなります(拘束を外してから削除してください)`);
-    if (entity.type !== "LINE") return fail(`拘束の付いた線 ${id} が、線でなくなります`);
+    if (id === null || seenIds.has(id) || !index.has(id)) continue;
+    seenIds.add(id);
+    if (lookup(id) === undefined) return fail(`拘束の付いた図形 ${id} が、図面に無くなります(拘束を外してから削除してください)`);
+    for (const constraint of index.get(id) ?? []) touched.add(constraint);
+  }
+  if (touched.size > 0) {
+    // 種類が変わって、付いた拘束に使えなくなっていないか(一致の点も含めて)
+    const problem = constraintsProblem([...touched], lookup);
+    if (problem !== null) return fail(`拘束の付いた図形が、拘束に使えない形になります(${problem})`);
   }
   return result;
 }

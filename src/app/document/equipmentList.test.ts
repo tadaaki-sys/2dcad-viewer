@@ -129,7 +129,7 @@ describe("settings", () => {
     setEquipmentList(session, settings(session, { columns: [{ key: "parameter:W", visible: true, label: "幅" }], grouped: true, sort: { key: "parameter:W", descending: false } }));
     const content = { document: session.document, styles: { text: normalizeTextStyleTable(undefined), dimension: normalizeDimensionStyleTable(undefined) }, source: null, savedAt: "" };
     const json = JSON.parse(JSON.stringify(projectToJson(content)));
-    expect(json.projectVersion).toBe(10);
+    expect(json.projectVersion).toBe(11);
     expect(parseProject(json).document.equipmentList).toEqual(session.document.equipmentList);
   });
 });
@@ -181,7 +181,7 @@ describe("large drawings and old files (Codex review)", () => {
     expect(opened.document.equipmentList.grouped).toBe(false);
     expect(opened.redo()).toMatchObject({ type: "done" });
     const saved = JSON.parse(JSON.stringify(projectToJson({ ...content, document: opened.document })));
-    expect(saved.projectVersion).toBe(10);
+    expect(saved.projectVersion).toBe(11);
     expect(parseProject(saved).document.equipmentList.grouped).toBe(true);
   });
 });

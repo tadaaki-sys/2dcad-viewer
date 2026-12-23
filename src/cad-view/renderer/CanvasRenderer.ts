@@ -609,7 +609,7 @@ function drawConstraintMarks(ctx: CanvasRenderingContext2D, camera: Camera, mark
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
   for (const mark of marks) {
-    if (!visibleLayerNames.has(mark.layer)) continue;
+    if (!visibleLayerNames.has(mark.layer) && (mark.otherLayer === undefined || !visibleLayerNames.has(mark.otherLayer))) continue;
     const a = camera.worldToScreen(mark.start);
     const b = camera.worldToScreen(mark.end);
     const length = Math.hypot(b.x - a.x, b.y - a.y);

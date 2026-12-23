@@ -1,39 +1,88 @@
-// 拘束(Phase 34)の、図面の上の記号。線ごとに、付いた拘束の記号(― | ∥ ⊥)を並べる。平行・直交は、相手が分かるように拘束の番号を添える。
-// 表示だけ(図面のデータには入れない)
+// 拘束の、図面の上の記号(表示だけ。図面のデータには入れない)。
+// - 図形ごとに、付いた拘束の記号(― | ∥ ⊥ ◎ T)を並べる。2 つの図形を指す拘束は、相手が分かるように拘束の番号を添える
+//   線は線の中点のそば、円・円弧は円の上(円弧は弧の中央)の外側
+// - 一致(●)は、重なっている点のそばに、拘束ごとに 1 つ
 import type { CadConstraint, CadEntity, Point2D } from "../../types/cad";
-import { CONSTRAINT_SYMBOLS } from "./constraints";
+import { constraintPointAt, CONSTRAINT_SYMBOLS } from "./constraints";
 
 export type ConstraintMark = {
-  /** 線の ID・レイヤー(非表示のレイヤーの線には描かない) */
+  /** 図形の ID・レイヤー(非表示のレイヤーの図形には描かない) */
   lineId: string;
   layer: string;
+  /** 一致の記号: もう一方の図形のレイヤー(どちらかが表示されていれば描く) */
+  otherLayer?: string;
+  /**
+   * 記号を置く向きを表す短い線分。記号は、この線分の中点から、画面で線分の右側(start → end の向きに対して)へ少し離して描く
+   * (線は線そのもの。円・円弧は、外側が右になるように置いた、接線の向きの短い線分)
+   */
   start: Point2D;
   end: Point2D;
   /** 例: 「― ∥3」 */
   text: string;
 };
 
-/** 記号の文字(平行・直交は「∥3」のように、拘束の番号を添える) */
+/** 記号の文字(2 つの図形を指す拘束は「∥3」のように、拘束の番号を添える) */
 export function constraintMarkText(constraint: CadConstraint): string {
   const symbol = CONSTRAINT_SYMBOLS[constraint.kind];
   return constraint.entities.length === 1 ? symbol : `${symbol}${constraint.id.slice(1)}`;
 }
 
-/** 図面の拘束から、線ごとの記号を作る(線が無い拘束は除く) */
+/** 点 p で、外向き o(単位ベクトル)の側に記号が来る、短い線分 */
+function segmentFacing(p: Point2D, o: Point2D, size: number): { start: Point2D; end: Point2D } {
+  const d = { x: -o.y * size, y: o.x * size };
+  return { start: { x: p.x - d.x, y: p.y - d.y }, end: { x: p.x + d.x, y: p.y + d.y } };
+}
+
+/** 図形の記号を置く場所(置けない図形は null) */
+function placeOf(entity: CadEntity): { start: Point2D; end: Point2D } | null {
+  if (entity.type === "LINE") return { start: entity.start, end: entity.end };
+  if (entity.type === "CIRCLE" || entity.type === "ARC") {
+    let angle = Math.PI / 2;
+    if (entity.type === "ARC") {
+      const mid = constraintPointAt(entity, "start");
+      const end = constraintPointAt(entity, "end");
+      if (mid !== null && end !== null) {
+        // 弧の中央: 始点と終点の角度の間(反時計回り)
+        const a0 = Math.atan2(mid.y - entity.center.y, mid.x - entity.center.x);
+        let a1 = Math.atan2(end.y - entity.center.y, end.x - entity.center.x);
+        if (a1 <= a0) a1 += Math.PI * 2;
+        angle = (a0 + a1) / 2;
+      }
+    }
+    const o = { x: Math.cos(angle), y: Math.sin(angle) };
+    const p = { x: entity.center.x + o.x * entity.radius, y: entity.center.y + o.y * entity.radius };
+    return segmentFacing(p, o, Math.max(entity.radius, 1e-9) * 0.01);
+  }
+  return null;
+}
+
+/** 図面の拘束から、記号を作る(図形が無い拘束は除く) */
 export function constraintMarksOf(constraints: readonly CadConstraint[], lookup: (id: string) => CadEntity | undefined): ConstraintMark[] {
   const texts = new Map<string, string[]>();
+  const marks: ConstraintMark[] = [];
   for (const constraint of constraints) {
+    if (constraint.kind === "coincident") {
+      const entity = lookup(constraint.entities[0]);
+      const point = entity === undefined || constraint.points === undefined ? null : constraintPointAt(entity, constraint.points[0]);
+      if (entity === undefined || point === null) continue;
+      // 点の右上へ
+      const facing = segmentFacing(point, { x: Math.SQRT1_2, y: Math.SQRT1_2 }, 1e-6);
+      const other = lookup(constraint.entities[1]);
+      marks.push({ lineId: entity.id, layer: entity.layer, ...(other !== undefined && other.layer !== entity.layer ? { otherLayer: other.layer } : {}), ...facing, text: constraintMarkText(constraint) });
+      continue;
+    }
     for (const id of constraint.entities) {
       const list = texts.get(id);
       if (list === undefined) texts.set(id, [constraintMarkText(constraint)]);
       else list.push(constraintMarkText(constraint));
     }
   }
-  const marks: ConstraintMark[] = [];
   for (const [id, list] of texts) {
-    const line = lookup(id);
-    if (line === undefined || line.type !== "LINE") continue;
-    marks.push({ lineId: id, layer: line.layer, start: line.start, end: line.end, text: list.join(" ") });
+    const entity = lookup(id);
+    if (entity === undefined) continue;
+    const place = placeOf(entity);
+    if (place === null) continue;
+    marks.push({ lineId: id, layer: entity.layer, ...place, text: list.join(" ") });
   }
   return marks;
 }

@@ -1,19 +1,26 @@
-// 拘束(Phase 34。要件 35 の第 1 段: 水平・垂直・平行・直交)の決まり。画面にも保存先にも依存しない。
+// 拘束(要件 35。第 1 段 = Phase 34: 水平・垂直・平行・直交。第 2 段 = Phase 35: 同心・接線・一致)の決まり。画面にも保存先にも依存しない。
 //
-// 拘束は、図面に 1 つの表(CadDocument.constraints)で持つ。どれも線(LINE)の「向き」だけの決まりなので、
-// 拘束でつながった線のまとまりごとに、向きは 1 つの基準から決まる(constraintSolve.ts)。
-import type { CadConstraint, CadConstraintKind, CadEntity } from "../../types/cad";
+// 拘束は、図面に 1 つの表(CadDocument.constraints)で持つ。第 1 段は線(LINE)の「向き」の決まり、
+// 第 2 段は円・円弧・線の「位置」の決まり。解き方は constraintSolve.ts、満たしているかの確かめは constraintCheck.ts。
+import { resolveAnchor } from "../dimension/dimensionRefs";
+import type { CadConstraint, CadConstraintKind, CadConstraintPoint, CadEntity, Point2D } from "../../types/cad";
 
 /** 拘束の数の上限(図面ごと) */
 export const MAX_CONSTRAINTS = 100_000;
 
-export const CONSTRAINT_KINDS: readonly CadConstraintKind[] = ["horizontal", "vertical", "parallel", "perpendicular"];
+export const CONSTRAINT_KINDS: readonly CadConstraintKind[] = ["horizontal", "vertical", "parallel", "perpendicular", "concentric", "tangent", "coincident"];
+
+/** 向きの拘束(第 1 段。線だけ) */
+export const DIRECTION_KINDS: ReadonlySet<CadConstraintKind> = new Set(["horizontal", "vertical", "parallel", "perpendicular"]);
 
 export const CONSTRAINT_KIND_LABELS: Readonly<Record<CadConstraintKind, string>> = {
   horizontal: "水平",
   vertical: "垂直",
   parallel: "平行",
   perpendicular: "直交",
+  concentric: "同心",
+  tangent: "接線",
+  coincident: "一致",
 };
 
 /** 図面の上の記号 */
@@ -22,11 +29,43 @@ export const CONSTRAINT_SYMBOLS: Readonly<Record<CadConstraintKind, string>> = {
   vertical: "|",
   parallel: "∥",
   perpendicular: "⊥",
+  concentric: "◎",
+  tangent: "T",
+  coincident: "●",
 };
 
-/** 拘束が指す線の数(水平・垂直は 1 本、平行・直交は 2 本) */
+export const CONSTRAINT_POINT_LABELS: Readonly<Record<CadConstraintPoint, string>> = { start: "始点", end: "終点", center: "中心" };
+
+/** 拘束が指す図形の数(水平・垂直は 1 本、ほかは 2 つ) */
 export function constraintArity(kind: CadConstraintKind): 1 | 2 {
   return kind === "horizontal" || kind === "vertical" ? 1 : 2;
+}
+
+const isCircular = (entity: CadEntity): boolean => entity.type === "CIRCLE" || entity.type === "ARC";
+
+/** 図形の種類が、その拘束に使えるか(2 つの図形の組み合わせも含めて)。使えなければ理由 */
+export function constraintTypesProblem(kind: CadConstraintKind, entities: readonly CadEntity[]): string | null {
+  if (DIRECTION_KINDS.has(kind)) return entities.every((entity) => entity.type === "LINE") ? null : "線(LINE)にだけ付けられます";
+  if (kind === "concentric") return entities.every(isCircular) ? null : "円・円弧にだけ付けられます";
+  if (kind === "tangent") {
+    if (!entities.every((entity) => entity.type === "LINE" || isCircular(entity))) return "線・円・円弧にだけ付けられます";
+    return entities.some(isCircular) ? null : "線どうしには付けられません(線と円・円弧、または円・円弧どうし)";
+  }
+  return entities.every((entity) => entity.type === "LINE" || isCircular(entity)) ? null : "線・円・円弧にだけ付けられます";
+}
+
+/** 図形で使える点(一致の拘束) */
+export function constraintPointsOf(entity: CadEntity): readonly CadConstraintPoint[] {
+  if (entity.type === "LINE") return ["start", "end"];
+  if (entity.type === "ARC") return ["start", "end", "center"];
+  if (entity.type === "CIRCLE") return ["center"];
+  return [];
+}
+
+/** 図形の点の位置(使えない点・有限でない位置は null) */
+export function constraintPointAt(entity: CadEntity, point: CadConstraintPoint): Point2D | null {
+  if (!constraintPointsOf(entity).includes(point)) return null;
+  return resolveAnchor(entity, { kind: point });
 }
 
 /** 拘束の ID の形(K と 1 以上の整数) */
@@ -52,15 +91,20 @@ export function nextConstraintId(constraints: readonly CadConstraint[]): string 
   return `K${n}`;
 }
 
-/** 同じ決まりか(種類と線が同じ。平行・直交は、2 本の順を問わない) */
-export function sameConstraint(a: Pick<CadConstraint, "kind" | "entities">, b: Pick<CadConstraint, "kind" | "entities">): boolean {
-  if (a.kind !== b.kind || a.entities.length !== b.entities.length) return false;
-  if (a.entities.length === 1) return a.entities[0] === b.entities[0];
-  return (a.entities[0] === b.entities[0] && a.entities[1] === b.entities[1]) || (a.entities[0] === b.entities[1] && a.entities[1] === b.entities[0]);
+/** 同じ決まりか(種類と図形(一致は点も)が同じ。2 つの図形を指す拘束は、順を問わない。接線の接し方は問わない) */
+export function sameConstraint(a: Pick<CadConstraint, "kind" | "entities" | "points">, b: Pick<CadConstraint, "kind" | "entities" | "points">): boolean {
+  return a.kind === b.kind && constraintKey(a) === constraintKey(b);
+}
+
+/** 拘束の中身を表す文字列(重なりの確かめ)。ID に区切りの文字が入っていても取り違えないよう、JSON の配列にする */
+function constraintKey(constraint: Pick<CadConstraint, "kind" | "entities" | "points">): string {
+  const parts = constraint.entities.map((id, i) => (constraint.kind === "coincident" ? JSON.stringify([id, constraint.points?.[i] ?? null]) : JSON.stringify([id])));
+  return JSON.stringify([constraint.kind, ...parts.sort()]);
 }
 
 /**
- * 拘束の表の形を確かめる(図面に適用するとき・ファイルを読むとき)。lookup を渡すと、指す図形が線であることも確かめる。問題が無ければ null
+ * 拘束の表の形を確かめる(図面に適用するとき・ファイルを読むとき)。lookup を渡すと、指す図形があり、その拘束に使える種類で、
+ * 一致の点がその図形にあることも確かめる。問題が無ければ null(図形の形が拘束を満たしているかは、constraintCheck.ts)
  */
 export function constraintsProblem(constraints: readonly CadConstraint[], lookup?: (id: string) => CadEntity | undefined): string | null {
   if (!Array.isArray(constraints)) return "拘束の表が正しくありません";
@@ -75,21 +119,41 @@ export function constraintsProblem(constraints: readonly CadConstraint[], lookup
     if (ids.has(constraint.id)) return `拘束の ID が重なります: ${constraint.id}`;
     ids.add(constraint.id);
     if (!CONSTRAINT_KINDS.includes(constraint.kind)) return `${where}の種類が正しくありません`;
-    const label = CONSTRAINT_KIND_LABELS[constraint.kind as CadConstraintKind];
+    const kind = constraint.kind as CadConstraintKind;
+    const label = CONSTRAINT_KIND_LABELS[kind];
     const entities = constraint.entities;
-    if (!Array.isArray(entities) || entities.length !== constraintArity(constraint.kind) || entities.some((id) => typeof id !== "string" || id === "")) {
-      return `${where}(${label})の線の指定が正しくありません`;
+    if (!Array.isArray(entities) || entities.length !== constraintArity(kind) || entities.some((id) => typeof id !== "string" || id === "")) {
+      return `${where}(${label})の図形の指定が正しくありません`;
     }
-    if (entities.length === 2 && entities[0] === entities[1]) return `${where}(${label})は、同じ線どうしには付けられません`;
-    // ID に区切りの文字が入っていても取り違えないよう、JSON の配列にする
-    const key = JSON.stringify([constraint.kind, ...[...entities].sort()]);
+    if (entities.length === 2 && entities[0] === entities[1]) return `${where}(${label})は、同じ図形どうしには付けられません`;
+    const points = constraint.points;
+    if (kind === "coincident") {
+      if (!Array.isArray(points) || points.length !== 2 || points.some((point) => point !== "start" && point !== "end" && point !== "center")) return `${where}(${label})の点の指定が正しくありません`;
+    } else if (points !== undefined) {
+      return `${where}(${label})には、点を指定できません`;
+    }
+    if (kind === "tangent") {
+      if (constraint.side !== 1 && constraint.side !== -1) return `${where}(${label})の接し方が正しくありません`;
+    } else if (constraint.side !== undefined) {
+      return `${where}(${label})には、接し方を指定できません`;
+    }
+    const key = constraintKey(constraint);
     if (keys.has(key)) return `同じ拘束が 2 つあります(${constraint.id})`;
     keys.add(key);
     if (lookup !== undefined) {
+      const found: CadEntity[] = [];
       for (const id of entities) {
         const entity = lookup(id);
-        if (entity === undefined) return `拘束 ${constraint.id} の線 ${id} が、図面にありません`;
-        if (entity.type !== "LINE") return `拘束 ${constraint.id} の図形 ${id} は、線ではありません`;
+        if (entity === undefined) return `拘束 ${constraint.id} の図形 ${id} が、図面にありません`;
+        found.push(entity);
+      }
+      const types = constraintTypesProblem(kind, found);
+      if (types !== null) return `拘束 ${constraint.id}(${label})の図形の種類が合いません: ${types}`;
+      if (kind === "coincident") {
+        const chosen = points as readonly CadConstraintPoint[];
+        for (let j = 0; j < found.length; j++) {
+          if (!constraintPointsOf(found[j]).includes(chosen[j])) return `拘束 ${constraint.id}(${label})の図形 ${found[j].id} には、${CONSTRAINT_POINT_LABELS[chosen[j]]}がありません`;
+        }
       }
     }
   }

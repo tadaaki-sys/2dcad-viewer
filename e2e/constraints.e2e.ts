@@ -21,6 +21,11 @@ async function click(page: Page, mapping: Mapping, x: number, y: number): Promis
   const p = mapping.toPage({ x, y });
   await page.mouse.click(p.x, p.y);
 }
+/** 選択を外す(コマンド行から抜けてから Esc) */
+async function deselect(page: Page): Promise<void> {
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  await page.keyboard.press("Escape");
+}
 async function undo(page: Page): Promise<void> {
   await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
   await page.keyboard.press("Control+z");
@@ -124,5 +129,65 @@ test.describe("constraints (Phase 34)", () => {
     await click(page, mapping, 70, 300);
     await expect(log(page)).toContainText("垂直の拘束を付けられません");
     expect((await constraints(page)).map((c) => c.id)).toEqual(["K1", "K2"]);
+  });
+});
+
+test.describe("constraints, stage 2 (Phase 35)", () => {
+  test("GCCONCENTRIC moves the second circle onto the first; moving the first brings the second along (one Undo step); the mark ◎ is drawn", async ({ page }) => {
+    const mapping = await openEditable(page);
+    const [first, second] = await page.evaluate(() => [window.__cadDev!.addCircle(60, 300, 20), window.__cadDev!.addCircle(120, 320, 8)]);
+    await typeCommand(page, "gcconcentric");
+    await expect(log(page)).toContainText("基準の円・円弧をクリックしてください");
+    await click(page, mapping, 80, 300);
+    await click(page, mapping, 128, 320);
+    await expect(log(page)).toContainText("同心の拘束を付けました(K1)");
+    expect(await constraints(page)).toEqual([{ id: "K1", kind: "concentric", entities: [first, second] }]);
+    // 円の上(外側)に記号
+    const top = mapping.toPage({ x: 60, y: 320 });
+    await expect.poll(() => hasHueNear(page, { x: top.x, y: top.y - 12 }, MARK_COLOR, 8)).toBe(true);
+
+    // 1 つ目を MOVE で動かす → 2 つ目も付いてくる
+    await page.keyboard.press("Escape");
+    await click(page, mapping, 80, 300);
+    await typeCommand(page, "move");
+    await typeCommand(page, "60,300");
+    await typeCommand(page, "90,280");
+    await expect(log(page)).toContainText("拘束を保つため、図形 1 個を直しました");
+    // 1 つ目(選んだまま)の中心のグリップと重ならないよう、選択を外してから 2 つ目を選ぶ
+    await deselect(page);
+    await expect(propertyPanel(page)).not.toContainText("CIRCLE");
+    await click(page, mapping, 98, 280);
+    await expect(propertyPanel(page)).toContainText(/Radiuss*8.0 mm/);
+    await expect(propertyPanel(page)).toContainText(/Center X\/Y\s*90\.0 mm, 280\.0 mm/);
+    await expect(propertyPanel(page)).toContainText(/Constraints\s*同心・円/);
+    await undo(page);
+    await expect(propertyPanel(page)).toContainText(/Center X\/Y\s*60\.0 mm, 300\.0 mm/);
+  });
+
+  test("GCCOINCIDENT joins the end of one line to the start of another; grip-editing the shared corner moves both lines", async ({ page }) => {
+    const mapping = await openEditable(page);
+    const [first, second] = await page.evaluate(() => [window.__cadDev!.addLine(20, 250, 100, 250), window.__cadDev!.addLine(110, 260, 110, 320)]);
+    await typeCommand(page, "gccoincident");
+    await click(page, mapping, 95, 250);
+    await expect(log(page)).toContainText(`基準は ${first} の終点`);
+    await click(page, mapping, 110, 265);
+    await expect(log(page)).toContainText("一致の拘束を付けました(K1)");
+    expect(await constraints(page)).toEqual([{ id: "K1", kind: "coincident", entities: [first, second], points: ["end", "start"] }]);
+    // 2 本目の始点が、1 本目の終点 (100,250) へ
+    await page.keyboard.press("Escape");
+    await click(page, mapping, 105, 300);
+    await expect(propertyPanel(page)).toContainText(/Start X\/Y\s*100\.0 mm, 250\.0 mm/);
+    await expect(propertyPanel(page)).toContainText(/Constraints\s*一致\(始点\)・線 .* の終点\(K1\)/);
+
+    // 1 本目の終点のグリップを (130,240) へ → 2 本目の始点も付いてくる
+    await page.keyboard.press("Escape");
+    await click(page, mapping, 60, 250);
+    await click(page, mapping, 100, 250);
+    await typeCommand(page, "130,240");
+    await expect(log(page)).toContainText("拘束を保つため、図形 1 個を直しました");
+    await page.keyboard.press("Escape");
+    await click(page, mapping, 120, 290);
+    await expect(propertyPanel(page)).toContainText(/Start X\/Y\s*130\.0 mm, 240\.0 mm/);
+    await expect(propertyPanel(page)).toContainText(/End X\/Y\s*110\.0 mm, 320\.0 mm/);
   });
 });
