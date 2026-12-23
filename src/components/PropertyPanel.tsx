@@ -18,6 +18,8 @@ type PropertyPanelProps = {
   editor?: Omit<PropertyEditorProps, "entities"> & { editable: readonly CadEntity[] };
   /** 外部参照(Phase 23)の名前から、参照したファイルの名前を引く(置いた外部参照の表示に使う) */
   referenceFileOf?: (name: string) => string | undefined;
+  /** 図形に付いた拘束の説明(Phase 34。無ければ null) */
+  constraintTextOf?: (id: string) => string | null;
 };
 
 type Row = { label: string; value: string };
@@ -185,12 +187,14 @@ function Rows({ rows }: { rows: Row[] }) {
   );
 }
 
-export function PropertyPanel({ entities, editor, referenceFileOf }: PropertyPanelProps) {
+export function PropertyPanel({ entities, editor, referenceFileOf, constraintTextOf }: PropertyPanelProps) {
+  const constraintText = entities.length === 1 && constraintTextOf !== undefined ? constraintTextOf(entities[0].id) : null;
   return (
     <div className="property-panel">
       <div className="property-panel__title">Properties</div>
       {entities.length === 0 && <div className="property-panel__empty">選択なし</div>}
       {entities.length === 1 && <Rows rows={buildSingleEntityRows(entities[0], referenceFileOf)} />}
+      {constraintText !== null && <Rows rows={[{ label: "Constraints", value: constraintText }]} />}
       {entities.length > 1 && (
         <>
           <div className="property-panel__summary-count">{entities.length} entities selected</div>

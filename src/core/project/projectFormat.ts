@@ -16,6 +16,8 @@ import { attributeRulesError, attributeValuesError, MAX_ATTRIBUTE_TEXT_LENGTH, M
 import { MAX_TITLE_BLOCK_SCALE, MIN_TITLE_BLOCK_SCALE, titleBlockProblem } from "../layout/paperContent";
 import { MAX_REVISION_TABLE_SCALE, MIN_REVISION_TABLE_SCALE, revisionTableProblem } from "../layout/revisionTable";
 import { MAX_REVISIONS, revisionsProblem } from "../revision/revisions";
+import { constraintsProblem, MAX_CONSTRAINTS } from "../constraint/constraints";
+import { constraintsGeometryProblem } from "../constraint/constraintSolve";
 import { fieldLabel, isSheetInfoField, PROJECT_INFO_FIELDS, validateInfoValue, validatePdfNamePattern } from "./projectInfo";
 import { MAX_BASE_POINTS, validateBasePointName, validateBlockCategory, validateBlockName } from "../block/blockRules";
 import { normalizeTextStyleTable } from "../text/textStyle";
@@ -39,12 +41,12 @@ import {
 import { equipmentListProblem } from "../equipment/equipmentList";
 import { MACHINE_VIEW_KINDS, machinesProblem, MAX_MACHINE_GAP, MAX_MACHINE_NAME_LENGTH, MAX_MACHINES } from "../machine/machineRules";
 import { findPrintStyle, MAX_PRINT_STYLES, printStyleProblem, validatePrintStyleName } from "../print/printStyle";
-import type { CadBlock, CadBlockPoint, CadEntity, CadGroup, CadLayer, CadLayout, CadLineType, CadMachine, CadMachineViewKind, CadModelStats, CadPointStyle, CadReference, CadRevision, CadRevisionTable, CadTitleBlock, CadViewport, EquipmentColumnSetting, EquipmentListSettings, PrintLayerRule, PrintStyle, ProjectInfo, ProjectInfoField, SheetInfoField } from "../../types/cad";
+import type { CadBlock, CadBlockPoint, CadConstraint, CadConstraintKind, CadEntity, CadGroup, CadLayer, CadLayout, CadLineType, CadMachine, CadMachineViewKind, CadModelStats, CadPointStyle, CadReference, CadRevision, CadRevisionTable, CadTitleBlock, CadViewport, EquipmentColumnSetting, EquipmentListSettings, PrintLayerRule, PrintStyle, ProjectInfo, ProjectInfoField, SheetInfoField } from "../../types/cad";
 
 /** プロジェクトファイルの印(project.json の format) */
 export const PROJECT_FORMAT = "2dcad-project";
 /** いまの形式の版(project.json の projectVersion)。形を変えるときは上げて、移行(projectMigration.ts)を足す */
-export const PROJECT_VERSION = 9;
+export const PROJECT_VERSION = 10;
 /** プロジェクトファイルの拡張子 */
 export const PROJECT_FILE_EXTENSION = ".cadproj";
 
@@ -170,6 +172,7 @@ export function projectToJson(content: ProjectContent): Record<string, unknown> 
     machines: document.machines.map((machine) => ({ name: machine.name, gap: machine.gap, views: { ...machine.views } })),
     equipmentList: equipmentListToJson(document.equipmentList),
     revisions: document.revisions.map((revision) => ({ number: revision.number, date: revision.date, description: revision.description, designer: revision.designer })),
+    constraints: document.constraints.map((constraint) => ({ id: constraint.id, kind: constraint.kind, entities: constraint.entities.slice() })),
     // 後の Phase で使う欄(いまは空)
     comments: [],
     parametric: {},
@@ -415,6 +418,28 @@ function readRevisionTable(value: unknown, path: string): CadRevisionTable {
   const problem = revisionTableProblem(table, MAX_LAYOUT_COORDINATE);
   if (problem !== null) fail(path, problem);
   return table;
+}
+
+/** 拘束の表を読む(Phase 34)。決まりは、図面に適用するときと同じ(constraintsProblem。線が図面にあることも確かめる)。線の形が拘束を満たしていることも確かめる */
+function readConstraints(value: unknown, path: string, entities: readonly CadEntity[]): CadConstraint[] {
+  const constraints = asArray(value ?? [], path, MAX_CONSTRAINTS).map((item, i): CadConstraint => {
+    const at = `${path}[${i}]`;
+    const raw = asObject(item, at);
+    return {
+      id: asString(raw.id, `${at}.id`, 100),
+      kind: asString(raw.kind, `${at}.kind`, 100) as CadConstraintKind,
+      entities: asArray(raw.entities, `${at}.entities`, 2).map((id, j) => asString(id, `${at}.entities[${j}]`, 1000)),
+    };
+  });
+  if (constraints.length === 0) return constraints;
+  const byId = new Map(entities.map((entity) => [entity.id, entity]));
+  const lookup = (id: string) => byId.get(id);
+  const problem = constraintsProblem(constraints, lookup);
+  if (problem !== null) fail(path, problem);
+  // 線の形が拘束と食い違うファイル(手で直した・壊れた)は、開いたあとの編集で線が思わぬ向きに動くため、読まない
+  const geometry = constraintsGeometryProblem(constraints, lookup);
+  if (geometry !== null) fail(path, `拘束と線の形が食い違っています: ${geometry}`);
+  return constraints;
 }
 
 /** 改訂の表を読む(Phase 32)。決まりは、図面に適用するときと同じ(revisionsProblem) */
@@ -732,6 +757,7 @@ export function parseProject(value: unknown, loadReference?: ReferenceLoader): P
   const machines = readMachines(raw.machines, "project.machines", entities);
   const equipmentList = readEquipmentList(raw.equipmentList, "project.equipmentList");
   const revisions = readRevisions(raw.revisions, "project.revisions");
+  const constraints = readConstraints(raw.constraints, "project.constraints", entities);
   // 非表示にした機械の図(machineHidden)は、機械の表にある図だけ(見えないまま残る参照を、作らない)
   const machineViewIds = new Set(machines.flatMap((machine) => Object.values(machine.views)));
   entities.forEach((entity, i) => {
@@ -740,7 +766,7 @@ export function parseProject(value: unknown, loadReference?: ReferenceLoader): P
   const styles = asObject(raw.styles ?? {}, "project.styles");
   let document: CadDocument;
   try {
-    document = createDocument({ layers, entities, lineTypes, ltScale, groups, blocks, references, layouts, printStyles, projectInfo, machines, equipmentList, revisions, pointStyle, importStats });
+    document = createDocument({ layers, entities, lineTypes, ltScale, groups, blocks, references, layouts, printStyles, projectInfo, machines, equipmentList, revisions, constraints, pointStyle, importStats });
   } catch (error) {
     fail("project.model", error instanceof Error ? error.message : String(error));
   }

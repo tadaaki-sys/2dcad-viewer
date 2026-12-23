@@ -176,7 +176,7 @@ describe("project file version 5", () => {
     setSheetInfo(session, "工場", "revision", "B");
     const content = { document: session.document, styles: { text: normalizeTextStyleTable(undefined), dimension: normalizeDimensionStyleTable(undefined) }, source: null, savedAt: "" };
     const json = JSON.parse(JSON.stringify(projectToJson(content)));
-    expect(json.projectVersion).toBe(9);
+    expect(json.projectVersion).toBe(10);
     const back = parseProject(json).document;
     expect(back.projectInfo).toEqual(session.document.projectInfo);
     expect(back.layouts).toEqual(session.document.layouts);

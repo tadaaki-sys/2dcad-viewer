@@ -1,0 +1,128 @@
+// 拘束の第 1 段(Phase 34。要件 35)の E2E テスト。
+//  - GCHORIZONTAL で線をクリック → 水平になる。線のそばに記号、プロパティに「Constraints」の行
+//  - 水平の線の終点のグリップを上へ動かす → 始点も同じ高さへ(Undo 1 回で戻る)
+//  - GCPARALLEL で 2 本目を 1 本目に合わせる。1 本目を回すと、2 本目も付いてくる
+//  - CONSTRAINTBAR で記号を隠す・出す。DELCONSTRAINT で外す
+import { expect, test } from "@playwright/test";
+import type { Page } from "@playwright/test";
+import { factoryLayoutDxf } from "../src/regression/fixtures";
+import { calibrate, hasHueNear, openDrawing, propertyPanel } from "./helpers";
+import type { Mapping } from "./helpers";
+import type {} from "../src/devHooks";
+
+const log = (page: Page) => page.getByTestId("command-line-log");
+const input = (page: Page) => page.getByTestId("command-line-input");
+async function typeCommand(page: Page, text: string): Promise<void> {
+  await input(page).focus();
+  await input(page).fill(text);
+  await page.keyboard.press("Enter");
+}
+async function click(page: Page, mapping: Mapping, x: number, y: number): Promise<void> {
+  const p = mapping.toPage({ x, y });
+  await page.mouse.click(p.x, p.y);
+}
+async function undo(page: Page): Promise<void> {
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  await page.keyboard.press("Control+z");
+}
+const constraints = (page: Page) => page.evaluate(() => window.__cadDev!.constraints());
+const MARK_COLOR: [number, number, number] = [0x8a, 0xb4, 0xff];
+/** 横の線の中点の、画面で 12px 下(記号の置き場所) */
+const markAt = (mapping: Mapping, x: number, y: number) => {
+  const p = mapping.toPage({ x, y });
+  return { x: p.x, y: p.y + 12 };
+};
+
+async function openEditable(page: Page): Promise<Mapping> {
+  await openDrawing(page, "factory.dxf", factoryLayoutDxf());
+  await page.waitForFunction(() => window.__cadDev?.ready() === true, undefined, { timeout: 30_000 });
+  return calibrate(page);
+}
+
+test.describe("constraints (Phase 34)", () => {
+  test("GCHORIZONTAL makes a line horizontal, shows the mark and the property row; the end grip keeps it horizontal; Undo; CONSTRAINTBAR; DELCONSTRAINT", async ({ page }) => {
+    const mapping = await openEditable(page);
+    // 少し傾いた線 (20,250)-(120,256)
+    const id = await page.evaluate(() => window.__cadDev!.addLine(20, 250, 120, 256));
+    await typeCommand(page, "gchorizontal");
+    await expect(log(page)).toContainText("水平にする線をクリックしてください");
+    await click(page, mapping, 70, 253);
+    await expect(log(page)).toContainText("水平の拘束を付けました(K1)");
+    expect(await constraints(page)).toEqual([{ id: "K1", kind: "horizontal", entities: [id] }]);
+
+    // 選ぶと、プロパティに拘束の行。始点を中心に回して水平(長さは保つ)
+    await page.keyboard.press("Escape");
+    await click(page, mapping, 70, 250);
+    await expect(propertyPanel(page)).toContainText(/Constraints\s*水平\(K1\)/);
+    await expect(propertyPanel(page)).toContainText(/Start X\/Y\s*20\.0 mm, 250\.0 mm/);
+    await expect(propertyPanel(page)).toContainText(/End X\/Y\s*120\.2 mm, 250\.0 mm/);
+    await expect.poll(() => hasHueNear(page, markAt(mapping, 70.09, 250), MARK_COLOR, 6)).toBe(true);
+
+    // 終点のグリップを上へ → 始点も同じ高さ
+    await click(page, mapping, 120.18, 250);
+    await expect(log(page)).toContainText("グリップの新しい位置を指示してください");
+    await typeCommand(page, "150,280");
+    await expect(log(page)).toContainText("拘束を保つため、線 1 本の向きを直しました");
+    await expect(propertyPanel(page)).toContainText(/Start X\/Y\s*20\.0 mm, 280\.0 mm/);
+    await expect(propertyPanel(page)).toContainText(/End X\/Y\s*150\.0 mm, 280\.0 mm/);
+    await undo(page);
+    await expect(propertyPanel(page)).toContainText(/Start X\/Y\s*20\.0 mm, 250\.0 mm/);
+
+    // 記号を隠す・出す
+    await typeCommand(page, "constraintbar");
+    await expect(log(page)).toContainText("拘束の記号を隠しました");
+    await expect.poll(() => hasHueNear(page, markAt(mapping, 70.09, 250), MARK_COLOR, 6)).toBe(false);
+    await typeCommand(page, "constraintbar");
+    await expect(log(page)).toContainText("拘束の記号を出しました");
+    await expect.poll(() => hasHueNear(page, markAt(mapping, 70.09, 250), MARK_COLOR, 6)).toBe(true);
+
+    // 選んだままの線の拘束を外す
+    await expect(propertyPanel(page)).toContainText("LINE");
+    await typeCommand(page, "delconstraint");
+    await expect(log(page)).toContainText("拘束 1 個を外しました");
+    expect(await constraints(page)).toEqual([]);
+    await expect(propertyPanel(page)).not.toContainText("Constraints");
+  });
+
+  test("GCPARALLEL aligns the second line; rotating the first brings the second along in one Undo step; a conflicting constraint is refused", async ({ page }) => {
+    const mapping = await openEditable(page);
+    const [first, second] = await page.evaluate(() => [window.__cadDev!.addLine(20, 250, 120, 250), window.__cadDev!.addLine(20, 300, 120, 330)]);
+    await typeCommand(page, "gcparallel");
+    await click(page, mapping, 70, 250);
+    await expect(log(page)).toContainText("合わせる線");
+    await click(page, mapping, 70, 315);
+    await expect(log(page)).toContainText("平行の拘束を付けました(K1)");
+    expect(await constraints(page)).toEqual([{ id: "K1", kind: "parallel", entities: [first, second] }]);
+
+    // 2 本目は、始点 (20,300) を中心に回って横になる(長さ 104.4)
+    await page.keyboard.press("Escape");
+    await click(page, mapping, 70, 300);
+    await expect(propertyPanel(page)).toContainText(/End X\/Y\s*124\.4 mm, 300\.0 mm/);
+
+    // 1 本目を (120,250) を中心に 90° 回す → 2 本目も縦に(始点 (20,300) を中心に)
+    await page.keyboard.press("Escape");
+    await click(page, mapping, 70, 250);
+    await typeCommand(page, "rotate");
+    await typeCommand(page, "120,250");
+    await typeCommand(page, "90");
+    await expect(log(page)).toContainText("拘束を保つため、線 1 本の向きを直しました");
+    const lines = await page.evaluate(() => window.__cadDev!.entityOrder());
+    expect(lines).toContain(second);
+    await page.keyboard.press("Escape");
+    await click(page, mapping, 20, 350);
+    await expect(propertyPanel(page)).toContainText(/Start X\/Y\s*20\.0 mm, 300\.0 mm/);
+    await expect(propertyPanel(page)).toContainText(/End X\/Y\s*20\.0 mm, 404\.4 mm/);
+    await expect(propertyPanel(page)).toContainText(/Constraints\s*平行・線/);
+    await undo(page);
+    await expect(propertyPanel(page)).toContainText(/End X\/Y\s*124\.4 mm, 300\.0 mm/);
+
+    // 1 本目が水平・2 本目が垂直は、平行と矛盾する
+    await typeCommand(page, "gchorizontal");
+    await click(page, mapping, 70, 250);
+    await expect(log(page)).toContainText("水平の拘束を付けました(K2)");
+    await typeCommand(page, "gcvertical");
+    await click(page, mapping, 70, 300);
+    await expect(log(page)).toContainText("垂直の拘束を付けられません");
+    expect((await constraints(page)).map((c) => c.id)).toEqual(["K1", "K2"]);
+  });
+});

@@ -69,7 +69,7 @@ describe("writing and reading back", () => {
     // 版 5(Phase 26): 案件情報の欄に、案件情報を書く(空の図面では、どの項目も空・ファイル名の形は既定)
     expect(json.projectInformation).toEqual({ customer: "", projectName: "", drawingName: "", drawingNumber: "", designer: "", date: "", revision: "", note: "", pdfNamePattern: "{図番}_{図面名}" });
     // 版 2(Phase 23): 外部参照の欄に、外部参照の情報を書く。版 3(Phase 24): レイアウトの欄に、レイアウトを書く。版 4(Phase 25): 印刷スタイルの欄(無い図面では、どれも空)
-    expect(PROJECT_VERSION).toBe(9);
+    expect(PROJECT_VERSION).toBe(10);
   });
 
   it("a drawing that was not imported has no source; missing styles read as the default styles", () => {
@@ -118,7 +118,7 @@ describe("nested blocks have a depth limit", () => {
 describe("refusing a broken file (says where and why)", () => {
   const cases: Array<[string, (json: Record<string, any>) => void, string]> = [
     ["another kind of file", (json) => (json.format = "x"), "プロジェクトファイルではありません"],
-    ["another version", (json) => (json.projectVersion = 10), "版"],
+    ["another version", (json) => (json.projectVersion = 11), "版"],
     ["another unit", (json) => (json.model.units = "inch"), "mm"],
     ["no layers", (json) => (json.model.layers = []), "レイヤーがありません"],
     ["a duplicated layer", (json) => json.model.layers.push(json.model.layers[0]), "重なります"],
@@ -148,6 +148,34 @@ describe("refusing a broken file (says where and why)", () => {
       expect(parse).toThrow(message);
     });
   }
+});
+
+describe("constraints (Phase 34. version 10)", () => {
+  const withConstraint = () => {
+    const content = richContent();
+    return { ...content, document: { ...content.document, constraints: [{ id: "K1", kind: "horizontal" as const, entities: ["e0"] }] } };
+  };
+
+  it("are written and read back; a drawing without constraints writes an empty list", () => {
+    expect(roundTrip(withConstraint()).document.constraints).toEqual([{ id: "K1", kind: "horizontal", entities: ["e0"] }]);
+    expect(projectToJson(richContent()).constraints).toEqual([]);
+    expect(roundTrip().document.constraints).toEqual([]);
+  });
+
+  it("a constraint on a missing figure, on a figure that is not a line, or of an unknown kind is refused", () => {
+    const edited = (change: (json: Record<string, any>) => void) => {
+      const json = JSON.parse(serializeProject(withConstraint()));
+      change(json);
+      return () => parseProject(json);
+    };
+    expect(edited((json) => (json.constraints[0].entities = ["zz"]))).toThrow("図面にありません");
+    expect(edited((json) => (json.constraints[0].entities = ["e2"]))).toThrow("線ではありません");
+    expect(edited((json) => (json.constraints[0].kind = "tangent"))).toThrow("種類");
+    expect(edited((json) => (json.constraints[0].entities = ["e0", "e0", "e0"]))).toThrow(JsonFormatError);
+    // 線の形が拘束と食い違う(Codex review): 同じ線に水平と垂直・水平なのに傾いた線
+    expect(edited((json) => json.constraints.push({ id: "K2", kind: "vertical", entities: ["e0"] }))).toThrow("食い違っています");
+    expect(edited((json) => (json.model.entities[0].end = { x: 10, y: 3 }))).toThrow("食い違っています");
+  });
 });
 
 describe("equipment list settings (Phase 31. version 8)", () => {

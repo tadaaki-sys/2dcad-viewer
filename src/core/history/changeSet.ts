@@ -6,7 +6,7 @@
 import type { CadDocument } from "../model/document";
 import { getEntity, indexOfEntity } from "../model/document";
 import type { EntityId } from "../model/ids";
-import type { CadBlock, CadEntity, CadGroup, CadLayer, CadLayout, CadMachine, CadReference, CadRevision, EquipmentListSettings, PrintStyle, ProjectInfo } from "../../types/cad";
+import type { CadBlock, CadConstraint, CadEntity, CadGroup, CadLayer, CadLayout, CadMachine, CadReference, CadRevision, EquipmentListSettings, PrintStyle, ProjectInfo } from "../../types/cad";
 
 /**
  * 図形の変更1つ。位置(index)は、「その変更を適用する直前の、描画順の配列」での位置。
@@ -77,7 +77,9 @@ export type LayerChange =
   /** 設備一覧の設定の置き換え(Phase 31)。before は、いまの設定(同じオブジェクト) */
   | { kind: "equipmentList"; before: EquipmentListSettings; after: EquipmentListSettings }
   /** 改訂の表の置き換え(Phase 32)。before は、いまの表(同じオブジェクト) */
-  | { kind: "revisions"; before: readonly CadRevision[]; after: readonly CadRevision[] };
+  | { kind: "revisions"; before: readonly CadRevision[]; after: readonly CadRevision[] }
+  /** 拘束の表の置き換え(Phase 34)。before は、いまの表(同じオブジェクト) */
+  | { kind: "constraints"; before: readonly CadConstraint[]; after: readonly CadConstraint[] };
 
 export type Change = EntityChange | LayerChange;
 
@@ -85,6 +87,11 @@ export type ChangeSet = {
   /** 利用者に見せる名前(例: 「線を追加」)。Undoの案内に使う */
   label: string;
   changes: readonly Change[];
+  /**
+   * 図形を行列で動かした変更(移動・回転・拡大縮小・鏡像。Phase 34)。拘束では、置き換えた線を、動かしたとおりの向きに保つ
+   * (片方の端を中心にした回転を、端を動かした編集と取り違えないため)。無ければ、端の動き方で決める
+   */
+  rigid?: boolean;
 };
 
 /** 変更を反転する。追加と削除を入れ替え、置き換えの前後を入れ替え、順序を逆にする */
@@ -173,6 +180,9 @@ export function invertChangeSet(changeSet: ChangeSet): ChangeSet {
         break;
       case "revisions":
         inverted.push({ kind: "revisions", before: change.after, after: change.before });
+        break;
+      case "constraints":
+        inverted.push({ kind: "constraints", before: change.after, after: change.before });
         break;
     }
   }

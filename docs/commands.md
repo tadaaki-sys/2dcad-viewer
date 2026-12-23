@@ -7,7 +7,7 @@
 $env:CAD_UPDATE_DOCS = '1'; npx vitest run src/app/commands/commandsDoc.test.ts
 ```
 
-コマンドは 115 個。コマンド欄に名前(大文字小文字は区別しない)か別名を入力して、Enter で実行します。
+コマンドは 121 個。コマンド欄に名前(大文字小文字は区別しない)か別名を入力して、Enter で実行します。
 
 | コマンド | 別名 | 説明 |
 |---|---|---|
@@ -117,6 +117,12 @@ $env:CAD_UPDATE_DOCS = '1'; npx vitest run src/app/commands/commandsDoc.test.ts
 | REVISION | REV | 改訂(記号・日付・内容・設計者)を足す・直す・消す。最新の記号は案件情報の改訂に入り、レイアウトの改訂表に出る |
 | TITLEBLOCK | TB | 表示中のレイアウトに、表題欄を置く・差し替える・動かす・外す。図枠を描く |
 | DIFF | COMPARE | 図面差分: 別の図面ファイル(プロジェクト・DXF・DWG)と比べ、追加・削除・移動・回転・大きさ・属性・ブロックの変更を一覧にする(クリックで、その場所へ寄せる) |
+| GCHORIZONTAL | GCH | 水平の拘束: 線を水平に保つ(編集しても、水平のまま) |
+| GCVERTICAL | GCV | 垂直の拘束: 線を垂直に保つ(編集しても、垂直のまま) |
+| GCPARALLEL | GCPA | 平行の拘束: 2 本の線を平行に保つ(2 本目を 1 本目に合わせる) |
+| GCPERPENDICULAR | GCPE | 直交の拘束: 2 本の線を直角に保つ(2 本目を 1 本目に合わせる) |
+| DELCONSTRAINT |  | 選んだ線に付いた拘束を、すべて外す(線は動かさない) |
+| CONSTRAINTBAR |  | 図面の上の拘束の記号(― \| ∥ ⊥)を、出す・隠す |
 | TOFRONT |  | 選択中の新しい図形を最前面へ |
 | TOBACK |  | 選択中の新しい図形を最背面へ |
 | OSNAP |  | 図形への吸着(端点・中点など)のオン・オフ |

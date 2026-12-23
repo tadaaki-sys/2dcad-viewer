@@ -1,6 +1,6 @@
 // ドキュメントモデル(編集の正本)。React・DOM・DXFパーサーに依存しない(src/core/boundary.test.ts で確認している)。
 // Phase 1a では、読み取りの関数だけを持つ。変更(追加・削除・移動)は、コマンドとUndoの Phase で足す。
-import type { CadBlock, CadEntity, CadGroup, CadLayer, CadLayout, CadMachine, PrintStyle, CadLineType, CadModelStats, CadPointStyle, CadReference, CadRevision, EquipmentListSettings, ProjectInfo } from "../../types/cad";
+import type { CadBlock, CadConstraint, CadEntity, CadGroup, CadLayer, CadLayout, CadMachine, PrintStyle, CadLineType, CadModelStats, CadPointStyle, CadReference, CadRevision, EquipmentListSettings, ProjectInfo } from "../../types/cad";
 import { EMPTY_EQUIPMENT_LIST } from "../equipment/equipmentList";
 import { EMPTY_PROJECT_INFO } from "../project/projectInfo";
 import { buildLineTypeTable } from "../style/lineTypes";
@@ -54,6 +54,8 @@ export type CadDocument = {
   readonly equipmentList: EquipmentListSettings;
   /** 改訂の表(Phase 32。要件 83)。並びは古い順(最後が最新) */
   readonly revisions: readonly CadRevision[];
+  /** 拘束の表(Phase 34。要件 35)。どの拘束の線も、図面にある線(LINE)を指す(適用のたびに確かめる) */
+  readonly constraints: readonly CadConstraint[];
   readonly pointStyle: CadPointStyle;
   /** 取り込み時の統計(未対応の図形の件数など)。新規に作ったドキュメントでは null */
   readonly importStats: CadModelStats | null;
@@ -86,6 +88,8 @@ export type CreateDocumentInput = {
   equipmentList?: EquipmentListSettings;
   /** 改訂の表。省略すると、改訂なし */
   revisions?: readonly CadRevision[];
+  /** 拘束の表。省略すると、拘束なし */
+  constraints?: readonly CadConstraint[];
   pointStyle?: CadPointStyle;
   importStats?: CadModelStats | null;
 };
@@ -122,6 +126,7 @@ export function createDocument(input: CreateDocumentInput): CadDocument {
     machines: input.machines ?? [],
     equipmentList: input.equipmentList ?? EMPTY_EQUIPMENT_LIST,
     revisions: input.revisions ?? [],
+    constraints: input.constraints ?? [],
     pointStyle: input.pointStyle ?? DEFAULT_POINT_STYLE,
     importStats: input.importStats ?? null,
     nextNewId: 0,

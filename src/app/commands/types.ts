@@ -2,7 +2,7 @@
 import type { CommandDefinition, CommandSession, PreviewShape } from "../../core/commands";
 import type { EntityId } from "../../core/model";
 import type { StretchWindow } from "../../core/geometry/stretch";
-import type { Affine2D, CadBlockParameter, CadBlockPoint, CadDimension, CadEntity, CadLayout, CadParametricPartRule, CadParametricRule, LineDash, PaperOrientation, PaperSize, Point2D } from "../../types/cad";
+import type { Affine2D, CadBlockParameter, CadBlockPoint, CadConstraintKind, CadDimension, CadEntity, CadLayout, CadParametricPartRule, CadParametricRule, LineDash, PaperOrientation, PaperSize, Point2D } from "../../types/cad";
 import { createStandardConveyor } from "../../core/block/standardConveyor";
 import type { NewParameter } from "../document/parametric";
 import type { LibraryConflictMode } from "../../core/block/blockLibrary";
@@ -192,6 +192,13 @@ export type AppRequest =
   // ---- 図面差分(Phase 33) ----
   /** 比べる相手のファイルを選び、今の図面と比べて、差分のパネルを開く(DIFF) */
   | { type: "openDiff" }
+  // ---- 拘束(Phase 34) ----
+  /** 拘束を付ける(ids = 線。水平・垂直は 1 本、平行・直交は 2 本で、2 本目を合わせる) */
+  | { type: "addConstraint"; kind: CadConstraintKind; ids: readonly string[] }
+  /** 選んだ線に付いた拘束を、すべて外す(DELCONSTRAINT) */
+  | { type: "deleteConstraints"; ids: readonly string[] }
+  /** 図面の上の拘束の記号を、出す・隠す(CONSTRAINTBAR) */
+  | { type: "toggleConstraintMarks" }
   /** 図枠を描く(binding = 左のとじしろ 20mm)・描かない(null) */
   | { type: "setLayoutFrame"; layout: string; frame: { binding: boolean } | null }
   /** 表題欄を置く・差し替える(標準・図面のブロック・ライブラリの件) */

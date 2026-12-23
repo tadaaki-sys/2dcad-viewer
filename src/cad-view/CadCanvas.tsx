@@ -5,6 +5,7 @@ import { freeRegion } from "../core/view/freeRegion";
 import { CanvasRenderer } from "./renderer/CanvasRenderer";
 import type { DragSelectionBox, OverlayLine, Renderer } from "./renderer/Renderer";
 import type { DiffMarks } from "../core/diff/diffMarks";
+import type { ConstraintMark } from "../core/constraint/constraintMarks";
 import { findEntitiesInBox, findEntitiesNearPoint } from "../core/selection/Selection";
 import { isLockedXref } from "../core/block/blockGeometry";
 import type { SnapCandidate } from "../core/snap/SnapEngine";
@@ -101,6 +102,8 @@ type CadCanvasProps = {
   overlayLines?: readonly OverlayLine[];
   /** 図面差分の印(Phase 33)。比べている間だけ。図面のデータではない */
   diffMarks?: DiffMarks | null;
+  /** 拘束の記号(Phase 34)。出さないときは null。図面のデータではない */
+  constraintMarks?: readonly ConstraintMark[] | null;
   /** Snap の設定(OSNAP・種類ごとのオン・オフ・グリッド) */
   snapSettings: SnapSettings;
   /** 垂線・接線・ORTHO・極トラッキングの基準の点(作図中の直前の点など)。無ければ null */
@@ -158,6 +161,7 @@ export const CadCanvas = forwardRef<CadCanvasHandle, CadCanvasProps>(function Ca
     previewRevision,
     overlayLines,
     diffMarks = null,
+    constraintMarks = null,
     snapSettings,
     snapFromPoint = null,
     trackingSettings,
@@ -248,6 +252,7 @@ export const CadCanvas = forwardRef<CadCanvasHandle, CadCanvasProps>(function Ca
     onGripClick,
     overlayLines,
     diffMarks,
+    constraintMarks,
   });
   stateRef.current = {
     snapEnabledTypes,
@@ -277,6 +282,7 @@ export const CadCanvas = forwardRef<CadCanvasHandle, CadCanvasProps>(function Ca
     onGripClick,
     overlayLines,
     diffMarks,
+    constraintMarks,
   };
 
   function draw() {
@@ -320,6 +326,7 @@ export const CadCanvas = forwardRef<CadCanvasHandle, CadCanvasProps>(function Ca
       previewShapes: previewRef.current,
       overlayLines: stateRef.current.overlayLines,
       diffMarks: stateRef.current.diffMarks,
+      constraintMarks: stateRef.current.constraintMarks,
       spatialIndex: currentSpatialIndex,
       grips: stateRef.current.grips,
       hoverGripKey: hoverGripKeyRef.current,
@@ -501,7 +508,7 @@ export const CadCanvas = forwardRef<CadCanvasHandle, CadCanvasProps>(function Ca
   useEffect(() => {
     draw();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [overlayLines, diffMarks]);
+  }, [overlayLines, diffMarks, constraintMarks]);
 
   useEffect(() => {
     const container = containerRef.current;

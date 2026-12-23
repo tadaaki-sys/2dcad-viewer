@@ -4,6 +4,7 @@ import { allocateEntityId } from "../../core/model";
 import type { CadDocument, EntityId } from "../../core/model";
 import { applyChangeSet, DocumentHistory } from "../../core/history";
 import { planAssociation } from "./associativity";
+import { planConstraints } from "./constraints";
 import { planGroupMaintenance } from "./grouping";
 import { planMachines } from "./machine";
 import type { ChangeSet, HistoryOutcome } from "../../core/history";
@@ -114,12 +115,15 @@ export class DocumentSession {
   /**
    * 変更を適用して、履歴に記録する。失敗したら何も変えず、理由を返す。
    * 参照している連動寸法の追従は、変更に足して、1つの変更として適用・記録する(Undo は1回で、追従ごと戻る)。
+   * 拘束(Phase 34)を保つための線の直しも、同じ変更に足す(直してから、寸法が追従する)。保てないときは、適用しない。
    */
   apply(changeSet: ChangeSet): ApplyOutcome {
     this.pendingNotice = null;
+    const constrained = planConstraints(this.current, changeSet);
+    if (!constrained.ok) return { ok: false, error: constrained.error };
     let planned;
     try {
-      planned = planAssociation(this.current, changeSet);
+      planned = planAssociation(this.current, constrained.changeSet);
     } catch (error) {
       // 追従を計算できないときは、中途半端に適用しない(寸法が、図形と食い違ったままにならないように)
       return { ok: false, error: `連動寸法の追従を計算できませんでした: ${error instanceof Error ? error.message : String(error)}` };
@@ -129,7 +133,7 @@ export class DocumentSession {
     if (!machined.ok) return { ok: false, error: machined.error };
     // 図形の削除に伴う、グループの整理(Phase 19)。削除された図形を、グループから外す
     const grouped = planGroupMaintenance(this.current, machined.changeSet);
-    const notice = [planned.notice, grouped.notice].filter((n): n is string => n !== null).join("。") || null;
+    const notice = [constrained.notice, planned.notice, grouped.notice].filter((n): n is string => n !== null).join("。") || null;
     const result = applyChangeSet(this.current, grouped.changeSet);
     if (!result.ok) return { ok: false, error: result.error };
     const previous = this.current;

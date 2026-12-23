@@ -79,7 +79,7 @@ export function transformEntities(
   }
   let changeSet;
   try {
-    changeSet = replaceEntitiesChangeSet(session.document, entities.map((entity) => movedEntity(entity, matrix)), label);
+    changeSet = { ...replaceEntitiesChangeSet(session.document, entities.map((entity) => movedEntity(entity, matrix)), label), rigid: true };
   } catch (error) {
     return { ok: false, message: `${noun}できませんでした: ${error instanceof Error ? error.message : String(error)}` };
   }

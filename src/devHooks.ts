@@ -8,7 +8,7 @@ import type { DocumentSession } from "./app/document/documentSession";
 import { addEntitiesChangeSet, removeEntitiesChangeSet, replaceEntitiesChangeSet } from "./core/history";
 import { flattenEntities } from "./core/block/blockGeometry";
 import { computeAllEntityBounds, unionOfEntityBounds } from "./core/spatial/entityBounds";
-import type { CadLine, CadRevision, EquipmentListSettings, PrintStyle } from "./types/cad";
+import type { CadConstraint, CadLine, CadRevision, EquipmentListSettings, PrintStyle } from "./types/cad";
 import type { DiffKind } from "./core/diff/drawingDiff";
 
 /** 図面差分(Phase 33)の様子。stale = 比べたあとに図面が変わった。marks = 図面の上の印の数(今の図面の図形・相手の図形) */
@@ -60,6 +60,8 @@ export type CadDevHooks = {
   }>;
   /** 改訂の表(Phase 32。古い順) */
   revisions: () => CadRevision[];
+  /** 拘束の表(Phase 34) */
+  constraints: () => CadConstraint[];
   /** 案件情報(Phase 26) */
   projectInfo: () => Record<string, string>;
   /** ブロックの参照(外部参照を除く。Phase 27): パラメータの値・属性の値と、描いた形の範囲 [minX, minY, maxX, maxY] */
@@ -173,6 +175,7 @@ export function installDevHooks(options: { getSession: () => DocumentSession | n
     projectInfo: () => ({ ...session().document.projectInfo }),
     equipmentList: () => structuredClone(session().document.equipmentList),
     revisions: () => structuredClone(session().document.revisions) as CadRevision[],
+    constraints: () => structuredClone(session().document.constraints) as CadConstraint[],
     diff: () => options.getDiff(),
     inserts: () =>
       session().document.entities.flatMap((e) => {

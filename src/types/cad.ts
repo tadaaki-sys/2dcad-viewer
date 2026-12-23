@@ -74,6 +74,17 @@ export type CadRevision = {
   readonly designer: string;
 };
 
+/**
+ * 拘束(Phase 34。要件 35 の第 1 段): 線(LINE)の向きの決まり。horizontal・vertical は 1 本、parallel・perpendicular は 2 本の線の ID。
+ * id は、図面の中で重ならない(「K1」「K2」…)。parallel・perpendicular の 2 本目は、付けたときに向きを合わせた線
+ */
+export type CadConstraintKind = "horizontal" | "vertical" | "parallel" | "perpendicular";
+export type CadConstraint = {
+  readonly id: string;
+  readonly kind: CadConstraintKind;
+  readonly entities: readonly string[];
+};
+
 /** 用紙の上の改訂表(Phase 32)。position = 表の右下の点(用紙の mm)。行は、図面の改訂の表から、そのたびに作る */
 export type CadRevisionTable = {
   position: Point2D;

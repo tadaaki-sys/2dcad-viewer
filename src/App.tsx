@@ -67,6 +67,8 @@ import type { GeometryField } from "./core/geometry/propertyGeometry";
 import { withLockedLayers } from "./app/document/editability";
 import { reorderEntities, textToFront } from "./app/document/reorder";
 import { createGroup, editGroup, renameGroup, ungroup } from "./app/document/grouping";
+import { addConstraint, constraintSummary, deleteConstraints } from "./app/document/constraints";
+import { constraintMarksOf } from "./core/constraint/constraintMarks";
 import { expandSelectionChange } from "./core/group/groups";
 import type { SelectionChangeMode } from "./core/group/groups";
 import { setLayerLocked } from "./app/document/layering";
@@ -324,6 +326,9 @@ export default function App() {
   // 図面差分(DIFF。Phase 33)。base = 比べた時点の図面(図面が変わると、印を消して、比べ直しを促す)
   const [diffView, setDiffView] = useState<{ fileName: string; fileKind: string; diff: DrawingDiff; base: CadDocument } | null>(null);
   const [diffKinds, setDiffKinds] = useState<ReadonlySet<DiffKind>>(() => new Set(DIFF_KINDS));
+  /** 拘束の記号を出すか(Phase 34。CONSTRAINTBAR で切り替える表示の設定。保存しない) */
+  const [showConstraintMarks, setShowConstraintMarks] = useState(true);
+  const showConstraintMarksRef = useRef(true);
   const [diffBusy, setDiffBusy] = useState(false);
   const diffBusyRef = useRef(false);
   /** 図面差分を閉じた(または図面を替えた)回数。比べている間に閉じたら、届いた結果は出さない */
@@ -1368,7 +1373,13 @@ export default function App() {
         }),
       references: content.document.references.map(({ name, fileName, fromDwg }) => ({ name, fileName, fromDwg })),
       // パラメトリックなブロック(Phase 27)の知らせも、同じ欄に出す
-      xrefWarnings: (choices) => [...xrefExportWarnings(content.document, choices), ...parametricExportWarnings(content.document), ...machineExportWarnings(content.document)],
+      // 拘束(Phase 34)は DXF に書かない(線の形は、そのまま書く)
+      xrefWarnings: (choices) => [
+        ...xrefExportWarnings(content.document, choices),
+        ...parametricExportWarnings(content.document),
+        ...machineExportWarnings(content.document),
+        ...(content.document.constraints.length > 0 ? [`拘束 ${content.document.constraints.length} 個は、DXF には書きません(線の形は、そのまま書きます。拘束はプロジェクトファイルにだけ残ります)`] : []),
+      ],
       layoutCount: content.document.layouts.length,
     });
   }, [backupSnapshot]);
@@ -1766,6 +1777,15 @@ export default function App() {
   // 図面差分の印(比べたあとに図面が変わったら、消す。ブロック編集の間も、消す)
   const diffStale = diffView !== null && diffView.base !== blockTableDocument;
   const diffMarks = useMemo(() => (diffView !== null && !diffStale && blockEditName === null ? diffMarksOf(diffView.diff, diffKinds) : null), [diffView, diffStale, diffKinds, blockEditName]);
+  /** 拘束の記号(Phase 34)。ブロック編集中は出さない */
+  const constraintMarks = useMemo(() => {
+    if (!showConstraintMarks || blockEditName !== null || blockTableDocument === null || blockTableDocument.constraints.length === 0) return null;
+    const document = blockTableDocument;
+    return constraintMarksOf(document.constraints, (id) => {
+      const at = document.indexById.get(id);
+      return at === undefined ? undefined : document.entities[at];
+    });
+  }, [showConstraintMarks, blockEditName, blockTableDocument]);
   useEffect(() => {
     devDiffRef.current =
       diffView === null
@@ -2627,6 +2647,18 @@ export default function App() {
           else setShowRevisions(true);
           break;
         // ---- 図面差分(Phase 33) ----
+        // ---- 拘束(Phase 34) ----
+        case "addConstraint":
+          applyEdit((session, editability) => addConstraint(session, editability, request.kind, request.ids));
+          break;
+        case "deleteConstraints":
+          applyEdit((session, editability) => deleteConstraints(session, editability, request.ids));
+          break;
+        case "toggleConstraintMarks":
+          showConstraintMarksRef.current = !showConstraintMarksRef.current;
+          setShowConstraintMarks(showConstraintMarksRef.current);
+          appendCommandLog([showConstraintMarksRef.current ? "拘束の記号を出しました" : "拘束の記号を隠しました(CONSTRAINTBAR でまた出せます)"]);
+          break;
         case "openDiff": {
           if (blockEditRef.current !== null) {
             appendCommandLog([IN_BLOCK_EDITOR_MESSAGE]);
@@ -3720,6 +3752,7 @@ export default function App() {
             previewRevision={commandRevision + dynamicTick}
             overlayLines={machineGuideLines}
             diffMarks={diffMarks}
+            constraintMarks={constraintMarks}
             snapSettings={snapSettings}
             snapFromPoint={activeCommand?.basePoint ?? null}
             trackingSettings={trackingSettings}
@@ -3991,6 +4024,7 @@ export default function App() {
               <PropertyPanel
                 entities={selectedEntities}
                 referenceFileOf={(name) => blockTableDocument?.references.find((reference) => reference.name === name)?.fileName}
+                constraintTextOf={(id) => (blockTableDocument === null || blockEditName !== null ? null : constraintSummary(blockTableDocument, id))}
                 editor={
                   isDocumentEditable && loadingProgress === null
                     ? {

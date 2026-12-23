@@ -16,6 +16,7 @@ import { cssFontFamily } from "../../core/text/textStyle";
 import { BOUNDS_STRIDE } from "../../core/spatial/entityBounds";
 import { isLockedXref, visibleLeaves } from "../../core/block/blockGeometry";
 import type { DiffGhost } from "../../core/diff/diffMarks";
+import type { ConstraintMark } from "../../core/constraint/constraintMarks";
 
 const LINE_WIDTH_PX = 1;
 const HIGHLIGHT_LINE_WIDTH_PX = 2.5;
@@ -596,6 +597,41 @@ function drawDiffMarks(
   ctx.restore();
 }
 
+/** 拘束の記号の色・文字の大きさ・線からの離れ(画面の px) */
+const CONSTRAINT_MARK_COLOR = "#8ab4ff";
+const CONSTRAINT_MARK_FONT_PX = 11;
+const CONSTRAINT_MARK_OFFSET_PX = 12;
+
+/** 拘束の記号(Phase 34)を、線の中点の横に描く(画面の大きさは一定。画面の外・非表示のレイヤーの線は描かない) */
+function drawConstraintMarks(ctx: CanvasRenderingContext2D, camera: Camera, marks: readonly ConstraintMark[], visibleLayerNames: ReadonlySet<string>, width: number, height: number): void {
+  ctx.save();
+  ctx.font = `${CONSTRAINT_MARK_FONT_PX}px sans-serif`;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  for (const mark of marks) {
+    if (!visibleLayerNames.has(mark.layer)) continue;
+    const a = camera.worldToScreen(mark.start);
+    const b = camera.worldToScreen(mark.end);
+    const length = Math.hypot(b.x - a.x, b.y - a.y);
+    if (!(length > 0)) continue;
+    // 線の左側(画面で)へ離す
+    const nx = -(b.y - a.y) / length;
+    const ny = (b.x - a.x) / length;
+    const x = (a.x + b.x) / 2 + nx * CONSTRAINT_MARK_OFFSET_PX;
+    const y = (a.y + b.y) / 2 + ny * CONSTRAINT_MARK_OFFSET_PX;
+    if (x < -50 || y < -50 || x > width + 50 || y > height + 50) continue;
+    const textWidth = ctx.measureText(mark.text).width;
+    ctx.fillStyle = "rgba(20, 24, 32, 0.85)";
+    ctx.fillRect(x - textWidth / 2 - 3, y - CONSTRAINT_MARK_FONT_PX / 2 - 2, textWidth + 6, CONSTRAINT_MARK_FONT_PX + 4);
+    ctx.strokeStyle = CONSTRAINT_MARK_COLOR;
+    ctx.lineWidth = 1;
+    ctx.strokeRect(x - textWidth / 2 - 3, y - CONSTRAINT_MARK_FONT_PX / 2 - 2, textWidth + 6, CONSTRAINT_MARK_FONT_PX + 4);
+    ctx.fillStyle = CONSTRAINT_MARK_COLOR;
+    ctx.fillText(mark.text, x, y);
+  }
+  ctx.restore();
+}
+
 export class CanvasRenderer implements Renderer {
   render({
     ctx,
@@ -623,6 +659,7 @@ export class CanvasRenderer implements Renderer {
     lockedLayerNames,
     keepBackground,
     diffMarks,
+    constraintMarks,
   }: RenderParams): void {
     if (keepBackground !== true) {
       ctx.fillStyle = "#000000";
@@ -764,6 +801,8 @@ export class CanvasRenderer implements Renderer {
     }
 
     if (selectedEntities.length > 0) drawHighlightedEntities(ctx, camera, selectedEntities, HIGHLIGHT_COLOR, pointStyle, k);
+
+    if (constraintMarks !== undefined && constraintMarks !== null && constraintMarks.length > 0) drawConstraintMarks(ctx, camera, constraintMarks, visibleLayerNames, viewportWidth, viewportHeight);
 
     if (dragSelectionBox) {
       drawDragSelectionBox(ctx, dragSelectionBox);
