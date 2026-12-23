@@ -13,6 +13,7 @@
 // 版 8 → 9(Phase 32): 改訂の欄(revisions)を、改訂の表にした(版 8 までは、いつも空の欄)。レイアウトは、改訂表を持てる。
 // 版 9 → 10(Phase 34): 拘束の表(constraints)を足した(版 9 までは無い)。
 // 版 10 → 11(Phase 35): 拘束の種類に同心・接線・一致を足し、一致の点(points)・接線の接し方(side)を足した。版 10 の拘束は、そのまま読める。
+// 版 11 → 12(Phase 36): 拘束の種類に駆動寸法(dimension)を足し、値(value)を足した。版 11 の拘束は、そのまま読める。
 import { asObject, JsonFormatError } from "../model/entityJson";
 import { PROJECT_FORMAT, PROJECT_VERSION } from "./projectFormat";
 
@@ -40,6 +41,7 @@ export const PROJECT_MIGRATIONS: Readonly<Record<number, ProjectMigration>> = {
   // 版 9 には、拘束が無い
   9: (raw) => ({ ...raw, projectVersion: 10, constraints: [] }),
   10: (raw) => ({ ...raw, projectVersion: 11 }),
+  11: (raw) => ({ ...raw, projectVersion: 12 }),
 };
 
 /** 移行の結果。from = ファイルの版(移行しなかったときは、いまの版) */

@@ -1,7 +1,8 @@
-// 拘束(Phase 34)を満たすように、線の向きを直す。画面にも保存先にも依存しない。
+// 拘束(Phase 34〜36)を満たすように、図形を直す。画面にも保存先にも依存しない。
 //
-// 水平・垂直・平行・直交は、どれも線の向き(180° の違いは同じ向き)の決まり。拘束でつながった線のまとまりでは、
-// 線ごとの向きは「基準の向き r」か「r を 90° 回した向き」のどちらか(どちらかは、つながり方で決まる)。
+// 水平・垂直・平行・直交と、角度の駆動寸法(Phase 36)は、どれも線の向き(180° の違いは同じ向き)の決まり。拘束でつながった線のまとまりでは、
+// 線ごとの向きは「基準の向き r」を、つながり方で決まる角(平行 0°・直交 90°・角度の駆動寸法はその角)だけ回した向き。
+// 角度の駆動寸法の相手の線は、寸法の弧の側へ回す(線を逆向きにしない)。
 // 水平・垂直の拘束は、まとまりを地面(横の向き)につなぐ。だから、まとまりごとに r を 1 つ決めれば、すべての線の向きが決まる。
 //
 // r の決め方(まとまりごと):
@@ -17,6 +18,8 @@
 import type { CadConstraint, CadEntity, CadLine, Point2D } from "../../types/cad";
 import { constraintProblem, DIRECTION_TOLERANCE, entityName, lineUnit, signedDistance, tangentDistance } from "./constraintCheck";
 import { CONSTRAINT_KIND_LABELS, constraintIndexOf, constraintPointAt, DIRECTION_KINDS } from "./constraints";
+import { angularRaysOf, drivingSpecOf, isAngularDriving, normalizeHalfTurn, rotateVector } from "./drivingDimension";
+import type { DrivingPoint } from "./drivingDimension";
 
 export { DIRECTION_TOLERANCE };
 
@@ -46,12 +49,13 @@ const GROUND = "\u0000ground";
 
 const unit = lineUnit;
 
-/** 90° 回した向き */
-const perp = (v: Vector): Vector => ({ x: -v.y, y: v.x });
-/** 線の向き d から、基準の向き r を戻す(pot = 1 なら、d = perp(r) なので、r は d を -90° 回した向き) */
-const baseOf = (d: Vector, pot: number): Vector => (pot === 0 ? d : { x: d.y, y: -d.x });
 const cross = (a: Vector, b: Vector): number => a.x * b.y - a.y * b.x;
 const aligned = (a: Vector, b: Vector): boolean => Math.abs(cross(a, b)) <= DIRECTION_TOLERANCE;
+/** 2 つの向きの角([0, π))が同じか */
+const sameTurn = (a: number, b: number): boolean => {
+  const diff = normalizeHalfTurn(a - b);
+  return Math.min(diff, Math.PI - diff) <= DIRECTION_TOLERANCE;
+};
 
 function lineName(id: string): string {
   return `線 ${id}`;
@@ -62,53 +66,103 @@ function kindsOf(constraints: readonly CadConstraint[]): string {
   return [...new Set(constraints.map((constraint) => CONSTRAINT_KIND_LABELS[constraint.kind]))].join("・");
 }
 
+/** 向きの拘束のつながり: 相手の線(または地面)の向き = 自分の向きを offset 回した向き(180° の違いは同じ) */
+type DirectionEdge = {
+  other: string;
+  offset: number;
+  /** 角度の駆動寸法: 自分の(直したあとの)向きから、相手の線の、寸法の弧の側の向き(線を逆向きに回さないため) */
+  orient?: (from: Vector) => Vector;
+};
+
+/** 向きの拘束か(水平・垂直・平行・直交と、角度の駆動寸法) */
+export function isDirectionalConstraint(constraint: CadConstraint, lookup: (id: string) => CadEntity | undefined): boolean {
+  return DIRECTION_KINDS.has(constraint.kind) || isAngularDriving(constraint, lookup);
+}
+
 /**
- * 起点の線を含むまとまりの、向きの拘束(第 1 段)を満たすように、線の向きを直す。
+ * 起点の線を含むまとまりの、向きの拘束(第 1 段と、角度の駆動寸法)を満たすように、線の向きを直す。
  * 拘束どうしが矛盾する(例: 同じ線に水平と垂直)・向きを変えてはいけない線どうしが食い違う、ときは満たせない。
  * 向きの拘束だけを使う(位置の拘束が混ざっていても、ここでは見ない)
  */
 export function solveDirections(input: DirectionInput): DirectionResult {
-  const index = constraintIndexOf(input.constraints.every((constraint) => DIRECTION_KINDS.has(constraint.kind)) ? input.constraints : input.constraints.filter((constraint) => DIRECTION_KINDS.has(constraint.kind)));
   const fixed = input.fixed ?? new Set<string>();
   const movedEnd = input.movedEnd ?? new Map<string, "start" | "end">();
   const lineOf = (id: string): CadLine | null => {
     const entity = input.lookup(id);
     return entity !== undefined && entity.type === "LINE" ? entity : null;
   };
+
+  // つながり(線 → 相手の線・地面)と、線ごとの拘束(知らせの文)
+  const edges = new Map<string, DirectionEdge[]>();
+  const constraintsOf = new Map<string, CadConstraint[]>();
+  const link = (from: string, edge: DirectionEdge, constraint: CadConstraint) => {
+    const list = edges.get(from);
+    if (list === undefined) edges.set(from, [edge]);
+    else list.push(edge);
+    const mine = constraintsOf.get(from);
+    if (mine === undefined) constraintsOf.set(from, [constraint]);
+    else if (!mine.includes(constraint)) mine.push(constraint);
+  };
+  for (const constraint of input.constraints) {
+    if (constraint.kind === "horizontal" || constraint.kind === "vertical") {
+      link(constraint.entities[0], { other: GROUND, offset: constraint.kind === "horizontal" ? 0 : Math.PI / 2 }, constraint);
+    } else if (constraint.kind === "parallel" || constraint.kind === "perpendicular") {
+      const offset = constraint.kind === "parallel" ? 0 : Math.PI / 2;
+      const [a, b] = constraint.entities;
+      link(a, { other: b, offset }, constraint);
+      link(b, { other: a, offset }, constraint);
+    } else if (isAngularDriving(constraint, input.lookup)) {
+      const spec = drivingSpecOf(constraint, input.lookup);
+      const side = constraint.side;
+      const value = constraint.value;
+      if (typeof spec === "string" || spec.kind !== "angle" || side === undefined || value === undefined) continue;
+      const line1 = spec.line1.id;
+      const line2 = spec.line2.id;
+      const turn = side * value;
+      // 寸法の腕の向き(線と同じか逆か)。値を変えたとき、2 本目の線を、寸法の弧の側へ回す
+      const rays = angularRaysOf(spec.dimension, spec.line1, spec.line2);
+      const toSecond = rays === null ? undefined : (from: Vector): Vector => {
+        const b = rotateVector({ x: rays[0] * from.x, y: rays[0] * from.y }, turn);
+        return { x: rays[1] * b.x, y: rays[1] * b.y };
+      };
+      const toFirst = rays === null ? undefined : (from: Vector): Vector => {
+        const a = rotateVector({ x: rays[1] * from.x, y: rays[1] * from.y }, -turn);
+        return { x: rays[0] * a.x, y: rays[0] * a.y };
+      };
+      link(line1, { other: line2, offset: turn, orient: toSecond }, constraint);
+      link(line2, { other: line1, offset: -turn, orient: toFirst }, constraint);
+    }
+  }
+
   const visited = new Set<string>();
   const result: CadLine[] = [];
 
   for (const seed of input.seeds) {
-    if (visited.has(seed) || !index.has(seed)) continue;
-    // まとまりを集め、線ごとの pot(0 = r の向き、1 = r を 90° 回した向き)を決める。地面は pot 0 = 横の向き
+    if (visited.has(seed) || !edges.has(seed)) continue;
+    // まとまりを集め、線ごとの向きの角 pot(基準の向き r から回した角、[0, π))を決める。地面は、pot の向きが横
     const pot = new Map<string, number>([[seed, 0]]);
+    const parent = new Map<string, { from: string; edge: DirectionEdge }>();
     const order: string[] = [seed];
     visited.add(seed);
     let hasGround = false;
     for (let head = 0; head < order.length; head++) {
       const id = order[head];
       if (id === GROUND) continue;
-      for (const constraint of index.get(id) ?? []) {
-        let other: string;
-        let offset: number;
-        if (constraint.kind === "horizontal" || constraint.kind === "vertical") {
-          other = GROUND;
-          offset = constraint.kind === "horizontal" ? 0 : 1;
-          hasGround = true;
-        } else if (constraint.kind === "parallel" || constraint.kind === "perpendicular") {
-          other = constraint.entities[0] === id ? constraint.entities[1] : constraint.entities[0];
-          offset = constraint.kind === "parallel" ? 0 : 1;
-        } else {
-          continue;
-        }
-        const expected = (pot.get(id)! + offset) % 2;
+      for (const edge of edges.get(id) ?? []) {
+        const other = edge.other;
+        if (other === GROUND) hasGround = true;
+        const expected = normalizeHalfTurn(pot.get(id)! + edge.offset);
         const known = pot.get(other);
         if (known === undefined) {
           pot.set(other, expected);
           order.push(other);
+          parent.set(other, { from: id, edge });
           if (other !== GROUND) visited.add(other);
-        } else if (known !== expected) {
-          return { ok: false, cause: "conflict", error: `拘束が矛盾しています(${lineName(id)} の${kindsOf(index.get(id) ?? [])}。同じ線が、横と縦の両方を向くことになります)` };
+        } else if (!sameTurn(known, expected)) {
+          const diff = normalizeHalfTurn(known - expected);
+          const quarter = Math.abs(Math.min(diff, Math.PI - diff) - Math.PI / 2) <= DIRECTION_TOLERANCE;
+          const what = quarter ? "同じ線が、横と縦の両方を向くことになります" : "同じ線が、2 つの違う向きを向くことになります";
+          return { ok: false, cause: "conflict", error: `拘束が矛盾しています(${lineName(id)} の${kindsOf(constraintsOf.get(id) ?? [])}。${what})` };
         }
       }
     }
@@ -117,7 +171,7 @@ export function solveDirections(input: DirectionInput): DirectionResult {
     // 基準の向き r を決める
     let base: Vector | null = null;
     if (hasGround) {
-      base = pot.get(GROUND) === 0 ? { x: 1, y: 0 } : { x: 0, y: 1 };
+      base = rotateVector({ x: 1, y: 0 }, -pot.get(GROUND)!);
     } else {
       let from: string | null = null;
       for (const id of lines) {
@@ -125,12 +179,12 @@ export function solveDirections(input: DirectionInput): DirectionResult {
         const line = lineOf(id);
         const d = line === null ? null : unit(line);
         if (d === null) continue;
-        const r = baseOf(d, pot.get(id)!);
+        const r = rotateVector(d, -pot.get(id)!);
         if (base === null) {
           base = r;
           from = id;
         } else if (!aligned(base, r)) {
-          return { ok: false, cause: "fixed", error: `拘束を満たせません: ${lineName(from!)} と ${lineName(id)} の向きが、拘束(${kindsOf(index.get(id) ?? [])})と食い違います` };
+          return { ok: false, cause: "fixed", error: `拘束を満たせません: ${lineName(from!)} と ${lineName(id)} の向きが、拘束(${kindsOf(constraintsOf.get(id) ?? [])})と食い違います` };
         }
       }
       if (base === null) {
@@ -138,24 +192,28 @@ export function solveDirections(input: DirectionInput): DirectionResult {
           const line = lineOf(id);
           const d = line === null ? null : unit(line);
           if (d === null) continue;
-          base = baseOf(d, pot.get(id)!);
+          base = rotateVector(d, -pot.get(id)!);
           break;
         }
       }
     }
     if (base === null) continue;
 
-    // 向きが合わない線を直す
+    // 向きが合わない線を直す(つながった順。角度の駆動寸法の相手は、直したあとの向きから、回す側を決める)
+    const finalDirection = new Map<string, Vector>();
     for (const id of lines) {
       const line = lineOf(id);
       if (line === null) continue;
       const d = unit(line);
       // 長さ 0 の線は向きを持たず、拘束を満たしているか決められない
-      if (d === null) return { ok: false, cause: "zeroLength", error: `${lineName(id)} の長さが 0 になるため、${kindsOf(index.get(id) ?? [])}の拘束を保てません` };
-      const u = pot.get(id) === 0 ? base : perp(base);
-      if (aligned(d, u)) continue;
+      if (d === null) return { ok: false, cause: "zeroLength", error: `${lineName(id)} の長さが 0 になるため、${kindsOf(constraintsOf.get(id) ?? [])}の拘束を保てません` };
+      const u = rotateVector(base, pot.get(id)!);
+      if (aligned(d, u)) {
+        finalDirection.set(id, d);
+        continue;
+      }
       if (fixed.has(id)) {
-        return { ok: false, cause: "fixed", error: `${lineName(id)} の向きは変えられないため、${kindsOf(index.get(id) ?? [])}の拘束を満たせません` };
+        return { ok: false, cause: "fixed", error: `${lineName(id)} の向きは変えられないため、${kindsOf(constraintsOf.get(id) ?? [])}の拘束を満たせません` };
       }
       const end = movedEnd.get(id);
       if (end !== undefined) {
@@ -163,13 +221,19 @@ export function solveDirections(input: DirectionInput): DirectionResult {
         const other = end === "start" ? line.end : line.start;
         const t = (other.x - kept.x) * u.x + (other.y - kept.y) * u.y;
         const moved: Point2D = { x: kept.x + t * u.x, y: kept.y + t * u.y };
-        if (!(Math.abs(t) > 0)) return { ok: false, cause: "zeroLength", error: `${lineName(id)} の長さが 0 になるため、${kindsOf(index.get(id) ?? [])}の拘束を保てません` };
-        result.push(end === "start" ? { ...line, end: moved } : { ...line, start: moved });
+        if (!(Math.abs(t) > 0)) return { ok: false, cause: "zeroLength", error: `${lineName(id)} の長さが 0 になるため、${kindsOf(constraintsOf.get(id) ?? [])}の拘束を保てません` };
+        const next = end === "start" ? { ...line, end: moved } : { ...line, start: moved };
+        result.push(next);
+        finalDirection.set(id, unit(next) ?? u);
         continue;
       }
+      const via = parent.get(id);
+      const fromDirection = via === undefined ? undefined : finalDirection.get(via.from);
+      const preferred = via?.edge.orient !== undefined && fromDirection !== undefined ? via.edge.orient(fromDirection) : d;
       const length = Math.hypot(line.end.x - line.start.x, line.end.y - line.start.y);
-      const sign = d.x * u.x + d.y * u.y >= 0 ? 1 : -1;
+      const sign = preferred.x * u.x + preferred.y * u.y >= 0 ? 1 : -1;
       result.push({ ...line, end: { x: line.start.x + sign * length * u.x, y: line.start.y + sign * length * u.y } });
+      finalDirection.set(id, { x: sign * u.x, y: sign * u.y });
     }
   }
   return { ok: true, lines: result };
@@ -249,8 +313,10 @@ export function solveConstraints(input: SolveInput): SolveResult {
       }
     }
   }
-  const positional = members.filter((constraint) => !DIRECTION_KINDS.has(constraint.kind));
-  const directional = members.filter((constraint) => DIRECTION_KINDS.has(constraint.kind));
+  const directional = members.filter((constraint) => isDirectionalConstraint(constraint, input.lookup));
+  // 所属は Set で調べる(拘束の多いまとまりでも、比べる回数が拘束の数の 2 乗にならないように)
+  const directionalSet = new Set(directional);
+  const positional = members.filter((constraint) => !directionalSet.has(constraint));
 
   // 位置の拘束が無ければ、向きだけを一度で解く(Phase 34 と同じ)
   if (positional.length === 0) {
@@ -447,6 +513,87 @@ function fixPositional(constraint: CadConstraint, lookup: (id: string) => CadEnt
         context.place(mover.id, moverEnd);
       } else {
         context.update(translated(mover, to.x - from.x, to.y - from.y));
+      }
+      return null;
+    }
+    case "dimension": {
+      const spec = drivingSpecOf(constraint, lookup);
+      const value = constraint.value;
+      if (typeof spec === "string" || value === undefined) return null;
+      if (spec.kind === "radius") {
+        // 半径・直径: 円・円弧の半径を変える(中心と、円弧の角度は変えない)
+        const figure = spec.figure;
+        if (context.fixed.has(figure.id)) {
+          return { ok: false, cause: "fixed", error: `${entityName(figure)} は動かせないため、寸法 ${spec.dimension.id} の値(拘束 ${constraint.id})を保てません` };
+        }
+        context.update({ ...figure, radius: spec.diameter ? value / 2 : value });
+        return null;
+      }
+      if (spec.kind !== "distance") return null;
+      // 長さ(水平・垂直・平行): どちらかの点を、測る向きに動かす。線の端なら、その端だけ(伸び縮み)。ほかは、図形をまるごと平行移動
+      const p = spec.p1.at;
+      const q = spec.p2.at;
+      let direction: Vector;
+      let gap: number;
+      if (spec.aligned) {
+        const dx = q.x - p.x;
+        const dy = q.y - p.y;
+        const d = Math.hypot(dx, dy);
+        if (!(d > 0)) return { ok: false, cause: "unsolved", error: `寸法 ${spec.dimension.id} の 2 つの点が重なっているため、測る向きが決まりません(拘束 ${constraint.id})` };
+        direction = { x: dx / d, y: dy / d };
+        gap = value - d;
+      } else {
+        direction = { x: Math.cos(spec.rotation), y: Math.sin(spec.rotation) };
+        const along = (q.x - p.x) * direction.x + (q.y - p.y) * direction.y;
+        // 測る向きの、いまの側を保つ(重なっているときは、正の側)
+        const sign = along < 0 ? -1 : 1;
+        gap = sign * value - along;
+      }
+      const endOf = (point: DrivingPoint): "start" | "end" | "whole" => (point.entity.type === "LINE" && (point.anchor.kind === "start" || point.anchor.kind === "end") ? point.anchor.kind : "whole");
+      const endA = endOf(spec.p1);
+      const endB = endOf(spec.p2);
+      const sameFigure = spec.p1.entity.id === spec.p2.entity.id;
+      let who: 0 | 1 | null;
+      if (sameFigure) {
+        // 1 つの図形の 2 点(線の長さなど): 図形をまるごと動かしても変わらないので、端を動かす
+        const canA = endA !== "whole" && movable(spec.p1.entity, endA);
+        const canB = endB !== "whole" && movable(spec.p2.entity, endB);
+        who = canB ? 1 : canA ? 0 : null;
+        if (who === null) {
+          return { ok: false, cause: "fixed", error: `${entityName(spec.p1.entity)} の端を動かせないため、寸法 ${spec.dimension.id} の値(拘束 ${constraint.id})を保てません` };
+        }
+      } else {
+        const first = spec.p1.entity;
+        const second = spec.p2.entity;
+        const canA = movable(first, endA);
+        const canB = movable(second, endB);
+        if (!canA && !canB) {
+          return { ok: false, cause: "fixed", error: `${entityName(first)} と ${entityName(second)} は、どちらも動かせないため、寸法 ${spec.dimension.id} の値(拘束 ${constraint.id})を保てません` };
+        }
+        if (canA !== canB) who = canA ? 0 : 1;
+        else {
+          const placedA = wasPlaced(first, endA);
+          const placedB = wasPlaced(second, endB);
+          if (placedA !== placedB) who = placedA ? 1 : 0;
+          else {
+            const da = context.distance.get(first.id) ?? 0;
+            const db = context.distance.get(second.id) ?? 0;
+            who = da !== db ? (da > db ? 0 : 1) : 1;
+          }
+        }
+      }
+      // 2 つ目の点を動かすなら +gap、1 つ目の点なら -gap(測る向きに)
+      const [point, end, shift] = who === 1 ? [spec.p2, endB, gap] : [spec.p1, endA, -gap];
+      const mover = lookup(point.entity.id)!;
+      const dx = direction.x * shift;
+      const dy = direction.y * shift;
+      if (mover.type === "LINE" && end !== "whole") {
+        const at = end === "start" ? mover.start : mover.end;
+        const moved = { x: at.x + dx, y: at.y + dy };
+        context.update(end === "start" ? { ...mover, start: moved } : { ...mover, end: moved });
+        context.place(mover.id, end);
+      } else {
+        context.update(translated(mover, dx, dy));
       }
       return null;
     }

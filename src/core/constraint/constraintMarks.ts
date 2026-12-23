@@ -2,7 +2,10 @@
 // - 図形ごとに、付いた拘束の記号(― | ∥ ⊥ ◎ T)を並べる。2 つの図形を指す拘束は、相手が分かるように拘束の番号を添える
 //   線は線の中点のそば、円・円弧は円の上(円弧は弧の中央)の外側
 // - 一致(●)は、重なっている点のそばに、拘束ごとに 1 つ
-import type { CadConstraint, CadEntity, Point2D } from "../../types/cad";
+// - 駆動寸法(Phase 36)は、寸法の数値の手前に「駆動」の印(印刷・DXF には出さない)
+import type { CadConstraint, CadDimension, CadEntity, Point2D } from "../../types/cad";
+import { layoutDimension } from "../dimension/dimensionGeometry";
+import { measureTextBlock } from "../text/textLayout";
 import { constraintPointAt, CONSTRAINT_SYMBOLS } from "./constraints";
 
 export type ConstraintMark = {
@@ -56,11 +59,41 @@ function placeOf(entity: CadEntity): { start: Point2D; end: Point2D } | null {
   return null;
 }
 
+/** 駆動寸法の印の文字 */
+export const DRIVING_MARK_TEXT = "駆動";
+
+/**
+ * 駆動寸法の印を置く場所: 寸法の数値の、文字の向きの手前(左)。記号を描く側(線分の左。画面で一定の距離)が、文字の手前になる向きの、短い線分
+ */
+function drivingMarkPlace(dimension: CadDimension): { start: Point2D; end: Point2D } | null {
+  const layout = layoutDimension(dimension);
+  if (layout === null) return null;
+  const { position, rotation, height, text, verticalAlign } = layout.text;
+  const dir = { x: Math.cos(rotation), y: Math.sin(rotation) };
+  const up = { x: -dir.y, y: dir.x };
+  const width = measureTextBlock({ text, height, boxWidth: undefined, widthFactor: undefined, isMText: false }).width;
+  const lift = verticalAlign === "bottom" ? height / 2 : 0;
+  const back = width / 2 + height;
+  const p = { x: position.x + up.x * lift - dir.x * back, y: position.y + up.y * lift - dir.y * back };
+  // 線分の向き = 文字の向きを -90° 回した向き(画面で、その左 = 文字の手前)
+  const size = Math.max(height, 1e-9) * 0.01;
+  const along = { x: dir.y * size, y: -dir.x * size };
+  if (!Number.isFinite(p.x) || !Number.isFinite(p.y)) return null;
+  return { start: { x: p.x - along.x, y: p.y - along.y }, end: { x: p.x + along.x, y: p.y + along.y } };
+}
+
 /** 図面の拘束から、記号を作る(図形が無い拘束は除く) */
 export function constraintMarksOf(constraints: readonly CadConstraint[], lookup: (id: string) => CadEntity | undefined): ConstraintMark[] {
   const texts = new Map<string, string[]>();
   const marks: ConstraintMark[] = [];
   for (const constraint of constraints) {
+    // 駆動寸法(Phase 36)は、寸法の数値の前に印を描く(図形には記号を付けない)
+    if (constraint.kind === "dimension") {
+      const dimension = lookup(constraint.entities[0]);
+      const place = dimension?.type === "DIMENSION" ? drivingMarkPlace(dimension) : null;
+      if (dimension !== undefined && place !== null) marks.push({ lineId: dimension.id, layer: dimension.layer, ...place, text: DRIVING_MARK_TEXT });
+      continue;
+    }
     if (constraint.kind === "coincident") {
       const entity = lookup(constraint.entities[0]);
       const point = entity === undefined || constraint.points === undefined ? null : constraintPointAt(entity, constraint.points[0]);

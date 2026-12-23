@@ -1,8 +1,10 @@
 // 拘束のコマンド(要件 35)。第 1 段(Phase 34): GCHORIZONTAL・GCVERTICAL・GCPARALLEL・GCPERPENDICULAR。
-// 第 2 段(Phase 35): GCCONCENTRIC・GCTANGENT・GCCOINCIDENT。共通: DELCONSTRAINT・CONSTRAINTBAR。
+// 第 2 段(Phase 35): GCCONCENTRIC・GCTANGENT・GCCOINCIDENT。第 3 段(Phase 36): DIMCONSTRAINT。共通: DELCONSTRAINT・CONSTRAINTBAR。
 // React にも画面にも依存しない。図面は直接変えず、依頼を返す(app/document/constraints.ts が適用する)。
 import { CONSTRAINT_KIND_LABELS, CONSTRAINT_POINT_LABELS, constraintPointAt } from "../../core/constraint/constraints";
-import type { CadConstraintKind, CadConstraintPoint, Point2D } from "../../types/cad";
+import { layoutDimension } from "../../core/dimension/dimensionGeometry";
+import { formatDimensionAngle, formatDimensionDiameter, formatDimensionLength, formatDimensionRadius } from "../../core/dimension/dimensionFormat";
+import type { CadConstraintKind, CadConstraintPoint, CadDimension, Point2D } from "../../types/cad";
 import { IN_BLOCK_EDITOR_MESSAGE } from "./blockCommands";
 import { NOT_READY_MESSAGE, startWithTargets } from "./editCommands";
 import type { Step } from "./editCommands";
@@ -141,6 +143,67 @@ function coincident(context: AppCommandContext) {
   );
 }
 
+/** 寸法の値の文字(寸法の表示と同じ単位・桁) */
+function valueText(dimension: CadDimension, value: number): string {
+  if (dimension.kind === "radius") return formatDimensionRadius(value, dimension.values);
+  if (dimension.kind === "diameter") return formatDimensionDiameter(value, dimension.values);
+  if (dimension.kind === "angular") return formatDimensionAngle(value, dimension.values);
+  return formatDimensionLength(value, dimension.values);
+}
+
+/** 入力する値の単位の説明 */
+function unitHint(dimension: CadDimension): string {
+  if (dimension.kind === "angular") return "度";
+  return dimension.values.unit;
+}
+
+/** DIMCONSTRAINT: 寸法をクリック → 値(Enter = いまの値のまま駆動寸法にする。駆動寸法なら、新しい値) */
+function dimConstraint(context: AppCommandContext) {
+  const denied = refused(context);
+  if (denied !== null) return denied;
+  const pick: Step = {
+    type: "prompt",
+    prompt: "駆動寸法にする寸法(図形に関連付いた寸法)をクリックしてください。駆動寸法なら、値を変えます[Enter=終了]",
+    expect: "point",
+    rawPoints: true,
+    acceptsEnter: true,
+    onInput: (input) => {
+      if (input.kind === "enter") return { type: "done", messages: ["DIMCONSTRAINT を終了しました"] };
+      if (input.kind !== "point") return pick;
+      const picked = context.editing.pickEntity(input.point, "駆動寸法", "dimension");
+      if (!picked.ok) return { ...pick, messages: [picked.message] };
+      const dimension = context.editing.entityOf(picked.id);
+      if (dimension === null || dimension.type !== "DIMENSION") return { ...pick, messages: ["寸法をクリックしてください"] };
+      const driving = context.editing.drivingValueOf?.(picked.id) ?? null;
+      const measured = layoutDimension(dimension)?.value ?? null;
+      const now = driving ?? measured;
+      const nowText = now === null ? "" : `いま ${valueText(dimension, now)}。`;
+      const ask: Step = {
+        type: "prompt",
+        prompt:
+          driving === null
+            ? `寸法 ${picked.id} を駆動寸法にします。値を入力してください(${nowText}単位 ${unitHint(dimension)})[Enter=いまの値のまま]`
+            : `駆動寸法 ${picked.id} の新しい値を入力してください(${nowText}単位 ${unitHint(dimension)})[Enter=終了]`,
+        expect: "point",
+        acceptsEnter: true,
+        acceptsDistance: true,
+        numberMeaning: "plain",
+        onInput: (value) => {
+          if (value.kind === "enter") {
+            return driving === null ? { type: "done", requests: [{ type: "drivingDimension", id: picked.id }] } : { type: "done", messages: ["駆動寸法の値を変えずに終了しました"] };
+          }
+          if (value.kind !== "distance") return { ...ask, messages: ["値は、数値で入力してください"] };
+          if (!Number.isFinite(value.value) || !(value.value > 0)) return { ...ask, messages: ["値は 0 より大きい数にしてください"] };
+          if (dimension.kind === "angular" && !(value.value < 180)) return { ...ask, messages: ["角度は 0° より大きく 180° より小さくしてください"] };
+          return { type: "done", requests: [{ type: "drivingDimension", id: picked.id, value: value.value }] };
+        },
+      };
+      return ask;
+    },
+  };
+  return pick;
+}
+
 export const CONSTRAINT_COMMANDS: readonly AppCommandDefinition[] = [
   { name: "GCHORIZONTAL", aliases: ["GCH"], description: "水平の拘束: 線を水平に保つ(編集しても、水平のまま)", start: singleLine("horizontal") },
   { name: "GCVERTICAL", aliases: ["GCV"], description: "垂直の拘束: 線を垂直に保つ(編集しても、垂直のまま)", start: singleLine("vertical") },
@@ -150,13 +213,19 @@ export const CONSTRAINT_COMMANDS: readonly AppCommandDefinition[] = [
   { name: "GCTANGENT", aliases: ["GCTAN"], description: "接線の拘束: 線と円・円弧、または円・円弧どうしが接するように保つ(2 つ目を平行移動して合わせる)", start: twoShapes("tangent") },
   { name: "GCCOINCIDENT", aliases: ["GCCO"], description: "一致の拘束: 2 つの点(線・円弧の端、円・円弧の中心)を重ねて保つ(2 つ目を合わせる)", start: coincident },
   {
+    name: "DIMCONSTRAINT",
+    aliases: ["DCON"],
+    description: "駆動寸法: 図形に関連付いた寸法の値を保つ。値を変えると図形が動く(水平・垂直・平行・半径・直径・角度)。駆動寸法をクリックすると、値を変える",
+    start: dimConstraint,
+  },
+  {
     name: "DELCONSTRAINT",
     description: "選んだ図形に付いた拘束を、すべて外す(図形は動かさない)",
     start: (context) => refused(context) ?? startWithTargets("DELCONSTRAINT", context, (targets, notice) => ({ type: "done", messages: notice, requests: [{ type: "deleteConstraints", ids: targets }] })),
   },
   {
     name: "CONSTRAINTBAR",
-    description: "図面の上の拘束の記号(― | ∥ ⊥ ◎ T ●)を、出す・隠す",
+    description: "図面の上の拘束の記号(― | ∥ ⊥ ◎ T ●・駆動寸法の印)を、出す・隠す",
     start: (context) => (context.isDocumentOpen ? { type: "done", requests: [{ type: "toggleConstraintMarks" }] } : { type: "done", messages: [NO_DOCUMENT_MESSAGE] }),
   },
 ];

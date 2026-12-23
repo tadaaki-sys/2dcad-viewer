@@ -1,4 +1,5 @@
-// 拘束(要件 35。第 1 段 = Phase 34: 水平・垂直・平行・直交。第 2 段 = Phase 35: 同心・接線・一致)。React にも画面にも依存しない。
+// 拘束(要件 35。第 1 段 = Phase 34: 水平・垂直・平行・直交。第 2 段 = Phase 35: 同心・接線・一致。第 3 段 = Phase 36: 駆動寸法)。
+// React にも画面にも依存しない。
 //
 // どの編集も DocumentSession.apply を通る。そこで、拘束の付いた図形が変わる変更には、拘束を保つための直しを、
 // 同じ変更の後ろに足す(連動寸法と同じ作り。Undo は 1 回で、直しごと戻る)。直したあとに、連動寸法が追従する。
@@ -12,7 +13,9 @@ import { applyChangeSet } from "../../core/history";
 import type { Change, ChangeSet } from "../../core/history";
 import type { CadDocument, EntityId } from "../../core/model";
 import { signedDistance, tangentDistance } from "../../core/constraint/constraintCheck";
-import type { CadConstraint, CadConstraintKind, CadConstraintPoint, CadEntity, CadLine, Point2D } from "../../types/cad";
+import { angularPositionFor, angularSideOf, drivingEntitiesOf, drivingSpecOf, isValidAngle, measureDriving } from "../../core/constraint/drivingDimension";
+import { formatDimensionAngle, formatDimensionDiameter, formatDimensionLength, formatDimensionRadius } from "../../core/dimension/dimensionFormat";
+import type { CadConstraint, CadConstraintKind, CadConstraintPoint, CadDimension, CadEntity, CadLine, Point2D } from "../../types/cad";
 import { resolveEditTargets } from "./editability";
 import type { Editability } from "./editability";
 import { reshapedSourceRecord } from "./editing";
@@ -60,16 +63,21 @@ export function planConstraints(document: CadDocument, changeSet: ChangeSet): Co
   const touched = new Set(last.keys());
   const seeds: EntityId[] = [];
   for (const id of touched) if (index.has(id)) seeds.push(id);
-  // 新しく付けた拘束の図形も、起点にする。2 つの図形を指す拘束の 1 つ目(基準)は動かさない(2 つ目を合わせる)
+  // 新しく付けた(値を変えた駆動寸法を含む)拘束の図形も、起点にする。2 つの図形を指す拘束の 1 つ目(基準)は動かさない(2 つ目を合わせる)。
+  // 駆動寸法は、2 つの図形に関連付いていれば、1 つ目の点(角度は 1 本目の線)の図形を動かさない
   const addedBases = new Set<EntityId>();
+  const existing = new Set(document.constraints);
   let adds = false;
+  let addsDimension = false;
   if (ownTable !== null) {
-    const existing = new Set(document.constraints);
     for (const constraint of table) {
       if (existing.has(constraint)) continue;
       adds = true;
       seeds.push(...constraint.entities);
-      if (constraint.entities.length === 2) addedBases.add(constraint.entities[0]);
+      if (constraint.kind === "dimension") {
+        addsDimension = true;
+        if (constraint.entities.length === 3) addedBases.add(constraint.entities[1]);
+      } else if (constraint.entities.length === 2) addedBases.add(constraint.entities[0]);
     }
   }
   if (seeds.length === 0) return unchanged;
@@ -139,7 +147,12 @@ export function planConstraints(document: CadDocument, changeSet: ChangeSet): Co
   const solved = solveConstraints({ constraints: pruned, lookup, seeds, fixed, movedEnd });
   if (!solved.ok) {
     if (!adds) return { ok: false, error: `${solved.error}(DELCONSTRAINT で拘束を外してから編集してください)` };
-    const hint = solved.cause === "fixed" ? "(1 つ目に選んだ基準の図形と、ロックされたレイヤーの図形は動かしません。2 つの順を入れ替えると付けられることがあります)" : "";
+    const hint =
+      solved.cause !== "fixed"
+        ? ""
+        : addsDimension
+          ? "(寸法の 1 つ目の点の図形と、ロックされたレイヤーの図形は動かしません)"
+          : "(1 つ目に選んだ基準の図形と、ロックされたレイヤーの図形は動かしません。2 つの順を入れ替えると付けられることがあります)";
     return { ok: false, error: `${solved.error}${hint}` };
   }
 
@@ -149,6 +162,31 @@ export function planConstraints(document: CadDocument, changeSet: ChangeSet): Co
     const sourceRecord = reshapedSourceRecord(current);
     const adjusted: CadEntity = sourceRecord === undefined ? entity : { ...entity, sourceRecord };
     extra.push({ kind: "replace", before: current, after: adjusted, index: after.indexById.get(entity.id)! });
+  }
+  // 角度の駆動寸法: 線が回ったら、寸法の弧が通る点を、寸法の弧の側に置き直す(このあと、連動寸法の追従で、定義点が線に合う)
+  const solvedById = new Map(solved.entities.map((entity) => [entity.id, entity]));
+  const originalOf = (id: EntityId): CadEntity | undefined => {
+    const at = document.indexById.get(id);
+    return at === undefined ? undefined : document.entities[at];
+  };
+  // 見るのは、直した・編集した図形に付いた拘束と、新しく付けた(値を変えた)拘束だけ(図面の拘束をすべては見ない)
+  const prunedIndex = constraintIndexOf(pruned);
+  const candidates = new Set<CadConstraint>();
+  for (const id of [...solvedById.keys(), ...touched]) for (const constraint of prunedIndex.get(id) ?? []) candidates.add(constraint);
+  if (ownTable !== null) for (const constraint of pruned) if (!existing.has(constraint)) candidates.add(constraint);
+  for (const constraint of candidates) {
+    if (constraint.kind !== "dimension" || constraint.side === undefined || constraint.value === undefined || constraint.entities.length !== 3) continue;
+    const [dimensionId, id1, id2] = constraint.entities;
+    if (existing.has(constraint) && !solvedById.has(id1) && !solvedById.has(id2) && !touched.has(id1) && !touched.has(id2)) continue;
+    const dimension = lookup(dimensionId);
+    const line1 = solvedById.get(id1) ?? lookup(id1);
+    const line2 = solvedById.get(id2) ?? lookup(id2);
+    const old1 = originalOf(id1) ?? line1;
+    const old2 = originalOf(id2) ?? line2;
+    if (dimension?.type !== "DIMENSION" || dimension.kind !== "angular" || line1?.type !== "LINE" || line2?.type !== "LINE" || old1?.type !== "LINE" || old2?.type !== "LINE") continue;
+    // 寸法の定義点は、元の図面の線に合っている(この変更で寸法を編集していれば、その形のまま)
+    const position = angularPositionFor(dimension, old1, old2, line1, line2, constraint.side, constraint.value);
+    if (position !== null) extra.push({ kind: "replace", before: dimension, after: { ...dimension, position }, index: after.indexById.get(dimensionId)! });
   }
   if (extra.length === 0) return unchanged;
   const notes: string[] = [];
@@ -267,6 +305,14 @@ export function constraintSummary(document: CadDocument, id: EntityId): string |
   return list
     .map((constraint) => {
       const label = CONSTRAINT_KIND_LABELS[constraint.kind];
+      if (constraint.kind === "dimension") {
+        // 駆動寸法: 寸法には値、図形には、どの寸法で決まっているか
+        const dimensionId = constraint.entities[0];
+        const at = document.indexById.get(dimensionId);
+        const dimension = at === undefined ? undefined : document.entities[at];
+        const text = dimension?.type === "DIMENSION" && constraint.value !== undefined ? drivingValueText(dimension, constraint.value) : "";
+        return dimensionId === id ? `駆動寸法 ${text}(${constraint.id})` : `寸法 ${dimensionId} = ${text}(${constraint.id})`;
+      }
       const at = constraint.entities.indexOf(id);
       const other = constraint.entities.find((entity) => entity !== id);
       if (other === undefined) return `${label}(${constraint.id})`;
@@ -278,4 +324,116 @@ export function constraintSummary(document: CadDocument, id: EntityId): string |
       return `${label}・${nameOf(other)}(${constraint.id})`;
     })
     .join("、");
+}
+
+// ───────────── 駆動寸法(Phase 36) ─────────────
+
+/** 駆動寸法の値の文字(寸法の表示と同じ単位・桁) */
+export function drivingValueText(dimension: CadDimension, value: number): string {
+  switch (dimension.kind) {
+    case "radius":
+      return formatDimensionRadius(value, dimension.values);
+    case "diameter":
+      return formatDimensionDiameter(value, dimension.values);
+    case "angular":
+      return formatDimensionAngle(value, dimension.values);
+    default:
+      return formatDimensionLength(value, dimension.values);
+  }
+}
+
+/** 寸法の駆動寸法の拘束(駆動寸法でなければ null) */
+export function drivingConstraintOf(document: CadDocument, dimensionId: EntityId): CadConstraint | null {
+  return constraintsOf(document, dimensionId).find((constraint) => constraint.kind === "dimension" && constraint.entities[0] === dimensionId) ?? null;
+}
+
+const drivingIdsCache = new WeakMap<readonly CadConstraint[], ReadonlySet<string>>();
+
+/** 駆動寸法になっている寸法の ID(画面の印) */
+export function drivingDimensionIds(constraints: readonly CadConstraint[]): ReadonlySet<string> {
+  const cached = drivingIdsCache.get(constraints);
+  if (cached !== undefined) return cached;
+  const ids = new Set(constraints.filter((constraint) => constraint.kind === "dimension").map((constraint) => constraint.entities[0]));
+  drivingIdsCache.set(constraints, ids);
+  return ids;
+}
+
+/** 入力の値(寸法の表示の単位。角度は度)を、拘束の値(mm・ラジアン)に直す */
+export function drivingValueFromInput(dimension: CadDimension, input: number): number {
+  if (dimension.kind === "angular") return (input * Math.PI) / 180;
+  const divisor = dimension.values.unit === "cm" ? 10 : dimension.values.unit === "m" ? 1000 : 1;
+  return input * divisor;
+}
+
+/** 拘束の値(mm・ラジアン)を、入力の値(寸法の表示の単位。角度は度)に直す */
+export function drivingValueToInput(dimension: CadDimension, value: number): number {
+  if (dimension.kind === "angular") return (value * 180) / Math.PI;
+  const divisor = dimension.values.unit === "cm" ? 10 : dimension.values.unit === "m" ? 1000 : 1;
+  return value / divisor;
+}
+
+/** 拘束の値の範囲を確かめる(理由。正しければ null) */
+function drivingValueProblem(dimension: CadDimension, value: number): string | null {
+  if (!Number.isFinite(value) || !(value > 0)) return "値は 0 より大きい数にしてください";
+  if (dimension.kind === "angular" && !isValidAngle(value)) return "角度は 0° より大きく 180° より小さくしてください";
+  if (value > 1e12) return "値が大きすぎます";
+  return null;
+}
+
+/** 寸法を探し、駆動寸法にできる寸法か確かめる(理由。できるなら寸法) */
+function dimensionTargetOf(document: CadDocument, editability: Editability, id: EntityId): CadDimension | string {
+  const found = targetOf(document, editability, id);
+  if (typeof found === "string") return found;
+  if (found.type !== "DIMENSION") return "寸法をクリックしてください";
+  return found;
+}
+
+/**
+ * 寸法を駆動寸法にする(DIMCONSTRAINT)。value を渡すと、その値にする(図形が動く)。渡さなければ、いまの値のまま。
+ * 付けることと図形を動かすことで、Undo は 1 回
+ */
+export function addDimensionConstraint(session: DocumentSession, editability: Editability, dimensionId: EntityId, value?: number): EditOutcome {
+  const refuse = (why: string): EditOutcome => ({ ok: false, message: `駆動寸法にできません: ${why}` });
+  const document = session.document;
+  const dimension = dimensionTargetOf(document, editability, dimensionId);
+  if (typeof dimension === "string") return refuse(dimension);
+  if (drivingConstraintOf(document, dimensionId) !== null) return refuse("すでに駆動寸法です");
+  const lookup = (id: EntityId): CadEntity | undefined => {
+    const at = document.indexById.get(id);
+    return at === undefined ? undefined : document.entities[at];
+  };
+  const entities = drivingEntitiesOf(dimension, lookup);
+  if (typeof entities === "string") return refuse(entities);
+  const side = dimension.kind === "angular" ? angularSideOf(dimension) : undefined;
+  if (side === null) return refuse("角度の寸法の向きが決まりません");
+  const draft: CadConstraint = { id: nextConstraintId(document.constraints), kind: "dimension", entities, ...(side !== undefined ? { side } : {}), value: 1 };
+  const spec = drivingSpecOf(draft, lookup);
+  if (typeof spec === "string") return refuse(spec);
+  const measured = measureDriving(spec, side);
+  if (measured === null || !(measured > 0)) return refuse("寸法を測れません(長さ 0 の線・重なった点など)");
+  const target = value ?? measured;
+  const problem = drivingValueProblem(dimension, target);
+  if (problem !== null) return refuse(problem);
+  const constraint: CadConstraint = { ...draft, value: target };
+  const outcome = session.apply({ label: "駆動寸法", changes: [{ kind: "constraints", before: document.constraints, after: [...document.constraints, constraint] }] });
+  if (!outcome.ok) return refuse(outcome.error);
+  return { ok: true, message: `寸法 ${dimensionId} を駆動寸法にしました(${constraint.id}。値 ${drivingValueText(dimension, target)})` };
+}
+
+/** 駆動寸法の値を変える(DIMCONSTRAINT・プロパティ欄)。図形が動く。Undo は 1 回 */
+export function setDrivingValue(session: DocumentSession, editability: Editability, dimensionId: EntityId, value: number): EditOutcome {
+  const refuse = (why: string): EditOutcome => ({ ok: false, message: `駆動寸法の値を変えられません: ${why}` });
+  const document = session.document;
+  const dimension = dimensionTargetOf(document, editability, dimensionId);
+  if (typeof dimension === "string") return refuse(dimension);
+  const constraint = drivingConstraintOf(document, dimensionId);
+  if (constraint === null) return refuse("駆動寸法ではありません(DIMCONSTRAINT で駆動寸法にしてください)");
+  const problem = drivingValueProblem(dimension, value);
+  if (problem !== null) return refuse(problem);
+  if (constraint.value === value) return { ok: false, message: `値は、すでに ${drivingValueText(dimension, value)} です` };
+  const next: CadConstraint = { ...constraint, value };
+  const after = document.constraints.map((existing) => (existing === constraint ? next : existing));
+  const outcome = session.apply({ label: "駆動寸法の値", changes: [{ kind: "constraints", before: document.constraints, after }] });
+  if (!outcome.ok) return refuse(outcome.error);
+  return { ok: true, message: `寸法 ${dimensionId} の値を ${drivingValueText(dimension, value)} にしました(${constraint.id})` };
 }

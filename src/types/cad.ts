@@ -79,8 +79,10 @@ export type CadRevision = {
  * - 第 1 段(Phase 34): 線(LINE)の向き。horizontal・vertical は 1 本、parallel・perpendicular は 2 本
  * - 第 2 段(Phase 35): concentric = 円・円弧どうしの中心。tangent = 線と円(円弧)・円(円弧)どうしが接する。
  *   coincident = 2 つの点が重なる(点は points: 線は始点・終点、円弧は始点・終点・中心、円は中心)
+ * - 第 3 段(Phase 36): dimension = 駆動寸法。図形に関連付いた寸法(refs のある DIMENSION)の測る値を value に保つ。
+ *   entities = [寸法の ID, 寸法が関連付いた図形の ID(水平・垂直・平行 = p1・p2 の図形、半径・直径 = 円・円弧、角度 = 2 本の線。重なりは 1 つ)]
  */
-export type CadConstraintKind = "horizontal" | "vertical" | "parallel" | "perpendicular" | "concentric" | "tangent" | "coincident";
+export type CadConstraintKind = "horizontal" | "vertical" | "parallel" | "perpendicular" | "concentric" | "tangent" | "coincident" | "dimension";
 /** 拘束が指す点(coincident) */
 export type CadConstraintPoint = "start" | "end" | "center";
 export type CadConstraint = {
@@ -91,9 +93,12 @@ export type CadConstraint = {
   readonly points?: readonly CadConstraintPoint[];
   /**
    * tangent だけ: 接し方(付けたときに決め、変えない)。線と円 = 円の中心が線のどちら側か(線の向きの左 = 1、右 = -1)。
-   * 円どうし = 1 なら外側で接する(中心の距離 = 半径の和)、-1 なら内側で接する(中心の距離 = 半径の差)
+   * 円どうし = 1 なら外側で接する(中心の距離 = 半径の和)、-1 なら内側で接する(中心の距離 = 半径の差)。
+   * dimension の角度だけ: 寸法の弧の回る向き(1 本目の線から 2 本目の線へ、反時計回り = 1、時計回り = -1。付けたときに決め、変えない)
    */
   readonly side?: 1 | -1;
+  /** dimension だけ: 保つ値(長さ = mm。直径は直径の値。角度 = ラジアン、0 より大きく π より小さい) */
+  readonly value?: number;
 };
 
 /** 用紙の上の改訂表(Phase 32)。position = 表の右下の点(用紙の mm)。行は、図面の改訂の表から、そのたびに作る */

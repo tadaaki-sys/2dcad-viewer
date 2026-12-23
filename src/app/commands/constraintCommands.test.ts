@@ -137,3 +137,58 @@ describe("constraint commands, stage 2 (Phase 35)", () => {
     expect(start2({ blockEditing: "PUMP" }).session.submitText("gccoincident").messages).toEqual([IN_BLOCK_EDITOR_MESSAGE]);
   });
 });
+
+describe("DIMCONSTRAINT (Phase 36)", () => {
+  const VALUES = { textHeight: 2.5, arrowSize: 2.5, decimals: 1, angleDecimals: 1, unit: "cm", showUnit: true, extensionOffset: 1 } as const;
+  const DIM: CadEntity = { id: "d1", type: "DIMENSION", layer: "0", color: "#ffffff", kind: "aligned", p1: { x: 0, y: 0 }, p2: { x: 100, y: 0 }, position: { x: 50, y: -10 }, values: VALUES };
+  const ANGLE: CadEntity = { ...DIM, id: "d2", kind: "angular", p1: { x: 0, y: 0 }, p2: { x: 10, y: 0 }, p3: { x: 0, y: 10 }, position: { x: 5, y: 5 } };
+  function start3(driving: Record<string, number> = {}) {
+    const picks: Array<string | undefined> = [];
+    const context = makeContext({
+      editing: {
+        ...NO_EDITING,
+        ready: true,
+        pickEntity: (point, _name, kind) => {
+          picks.push(kind);
+          return point.x === 1 ? { ok: true, id: "d1" } : point.x === 2 ? { ok: true, id: "d2" } : { ok: false, message: "クリックした所に寸法がありません" };
+        },
+        entityOf: (id) => (id === "d1" ? DIM : id === "d2" ? ANGLE : null),
+        drivingValueOf: (id) => driving[id] ?? null,
+      },
+    });
+    return { session: createAppCommandSession(() => context), picks };
+  }
+
+  it("picks a dimension, then Enter keeps the current value; a number is in the dimension's unit", () => {
+    const { session, picks } = start3();
+    expect(session.submitText("dimconstraint").active?.prompt).toContain("駆動寸法にする寸法");
+    expect(session.submitPoint({ x: 1, y: 0 }).active?.prompt).toContain("いま 10.0 cm。単位 cm");
+    expect(picks).toEqual(["dimension"]);
+    expect(session.submitText("").requests).toEqual([{ type: "drivingDimension", id: "d1" }]);
+    const typed = start3().session;
+    typed.submitText("dcon");
+    typed.submitPoint({ x: 1, y: 0 });
+    expect(typed.submitText("12").requests).toEqual([{ type: "drivingDimension", id: "d1", value: 12 }]);
+  });
+
+  it("a driving dimension asks for the new value; Enter ends without a change; angles are in degrees below 180", () => {
+    const { session } = start3({ d1: 120, d2: Math.PI / 2 });
+    session.submitText("dcon");
+    expect(session.submitPoint({ x: 1, y: 0 }).active?.prompt).toContain("新しい値");
+    expect(session.submitText("").messages).toContain("駆動寸法の値を変えずに終了しました");
+    const angle = start3({ d2: Math.PI / 2 }).session;
+    angle.submitText("dcon");
+    expect(angle.submitPoint({ x: 2, y: 0 }).active?.prompt).toContain("単位 度");
+    expect(angle.submitText("200").messages).toContain("角度は 0° より大きく 180° より小さくしてください");
+    expect(angle.submitText("0").messages).toContain("値は 0 より大きい数にしてください");
+    expect(angle.submitText("60").requests).toEqual([{ type: "drivingDimension", id: "d2", value: 60 }]);
+  });
+
+  it("a miss asks again; refused without a document and in the block editor", () => {
+    const { session } = start3();
+    session.submitText("dcon");
+    expect(session.submitPoint({ x: 9, y: 0 }).messages).toContain("クリックした所に寸法がありません");
+    expect(start({ isDocumentOpen: false }).session.submitText("dimconstraint").messages).toEqual([NO_DOCUMENT_MESSAGE]);
+    expect(start({ blockEditing: "PUMP" }).session.submitText("dcon").messages).toEqual([IN_BLOCK_EDITOR_MESSAGE]);
+  });
+});

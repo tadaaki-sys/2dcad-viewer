@@ -29,6 +29,10 @@ export type PropertyEditorProps = {
   onSetAttributeDefinition?: (id: string, change: AttributeDefinitionChange) => EditOutcome;
   /** パラメトリックなブロック(Phase 27)の参照の、L・W などの値を変える。省略すると、パラメータの行を出さない */
   onSetParameter?: (id: string, name: string, value: number) => EditOutcome;
+  /** 駆動寸法(Phase 36)の値(寸法の表示の単位。角度は度)。駆動寸法でなければ null。省略すると、値の行を出さない */
+  drivingValueOf?: (id: string) => number | null;
+  /** 駆動寸法の値を変える(寸法の表示の単位。角度は度) */
+  onSetDrivingValue?: (id: string, value: number) => EditOutcome;
 };
 
 const GEOMETRY_LABELS: Record<GeometryField, string> = {
@@ -124,7 +128,7 @@ function NumberField({ field, value, onCommit }: { field: GeometryField; value: 
  * プロパティの編集(選択した、編集できる図形): レイヤー・色・線種・線の太さ・線種尺度(複数選択でも)と、1つ選んだときの座標・半径・角度など。
  * 値の確認と図面への適用は、core/layer/entityStyle.ts・core/geometry/propertyGeometry.ts・app/document/propertyEditing.ts(ここは、表示と入力だけ)。
  */
-export function PropertyEditor({ entities, layers, lineTypes, onSetStyle, onSetGeometry, onMoveToLayer, onSetAttribute, onSetAttributeDefinition, onSetParameter }: PropertyEditorProps) {
+export function PropertyEditor({ entities, layers, lineTypes, onSetStyle, onSetGeometry, onMoveToLayer, onSetAttribute, onSetAttributeDefinition, onSetParameter, drivingValueOf, onSetDrivingValue }: PropertyEditorProps) {
   const [result, setResult] = useState<EditOutcome | null>(null);
   // 断られた入力が、欄に残らないように、断られたとき、入力欄を作り直す(図形の値と、表示を食い違わせない)
   const [revision, setRevision] = useState(0);
@@ -146,6 +150,7 @@ export function PropertyEditor({ entities, layers, lineTypes, onSetStyle, onSetG
   const fields = single === null ? [] : geometryFieldsOf(single);
   const scaleOf = (e: CadEntity) => (typeof e.lineTypeScale === "number" ? e.lineTypeScale : 1);
   const scale = dashEntities.length > 0 ? common(dashEntities, scaleOf) : undefined;
+  const drivingValue = single !== null && single.type === "DIMENSION" && drivingValueOf !== undefined && onSetDrivingValue !== undefined ? drivingValueOf(single.id) : null;
 
   return (
     <div className="property-editor" data-testid="property-editor">
@@ -257,6 +262,21 @@ export function PropertyEditor({ entities, layers, lineTypes, onSetStyle, onSetG
             />
           </div>
         ))}
+      {single !== null && single.type === "DIMENSION" && drivingValue !== null && onSetDrivingValue !== undefined && (
+        <div className="property-editor__row">
+          <span title="駆動寸法の値。変えると、寸法が関連付いた図形が動く">{`Driving Value (${single.kind === "angular" ? "°" : single.values.unit})`}</span>
+          <TextField
+            key={`${single.id}:driving:${revision}`}
+            value={display(drivingValue)}
+            testId="property-driving-value"
+            label="駆動寸法の値"
+            onCommit={(text) => {
+              const number = text.trim() === "" ? Number.NaN : Number(text);
+              run(Number.isFinite(number) ? onSetDrivingValue(single.id, number) : { ok: false, message: "駆動寸法の値は、数値で入力してください" });
+            }}
+          />
+        </div>
+      )}
       {single !== null && single.type === "INSERT" && onSetAttribute !== undefined &&
         insertAttributesOf(single).map((attribute) => (
           <div key={`attribute:${attribute.tag}`} className="property-editor__row">

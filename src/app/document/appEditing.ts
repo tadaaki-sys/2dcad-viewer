@@ -19,6 +19,7 @@ import { groupOf } from "../../core/group/groups";
 import { BUILTIN_CONVEYOR_PARAMETERS } from "../commands/types";
 import type { AppEditing, BlockSource, GripTarget, PartRulesInfo } from "../commands/types";
 import { parameterUsage } from "./parametric";
+import { drivingConstraintOf } from "./constraints";
 import { resolveEditTargets } from "./editability";
 import { ANY_EDITABILITY, pickEntityAt, pickTargetOf } from "./picking";
 import type { Editability } from "./editability";
@@ -144,6 +145,10 @@ export function createAppEditing(sources: AppEditingSources): AppEditing {
     entityOf: (id) => {
       const session = sources.getSession();
       return (session === null ? undefined : getEntity(session.document, id)) ?? null;
+    },
+    drivingValueOf: (id) => {
+      const session = sources.getSession();
+      return session === null ? null : (drivingConstraintOf(session.document, id)?.value ?? null);
     },
     textOf: (id) => {
       const session = sources.getSession();

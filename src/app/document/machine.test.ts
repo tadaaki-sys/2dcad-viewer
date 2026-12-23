@@ -218,7 +218,7 @@ describe("saving and reading back", () => {
     const { session } = setup();
     const content = { document: session.document, styles: { text: normalizeTextStyleTable(undefined), dimension: normalizeDimensionStyleTable(undefined) }, source: null, savedAt: "x" };
     const json = JSON.parse(JSON.stringify(projectToJson(content)));
-    expect(json.projectVersion).toBe(11);
+    expect(json.projectVersion).toBe(12);
     expect(json.machines).toEqual([{ name: "機械1", gap: GAP, views: machine(session).views }]);
     const back = parseProject(json);
     expect(back.document.machines).toEqual(session.document.machines);

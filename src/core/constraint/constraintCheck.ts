@@ -2,6 +2,7 @@
 // ファイルを読むとき・拘束を直したあとの最後の確かめに使う。
 import type { CadConstraint, CadEntity, CadLine, Point2D } from "../../types/cad";
 import { CONSTRAINT_KIND_LABELS, constraintPointAt } from "./constraints";
+import { drivingSpecOf, measureDriving, normalizeHalfTurn } from "./drivingDimension";
 
 /** 解くときに、向きが合っているとみなすずれ(単位ベクトルの外積。ラジアンとほぼ同じ) */
 export const DIRECTION_TOLERANCE = 1e-9;
@@ -34,7 +35,7 @@ const cross = (a: Vector, b: Vector): number => a.x * b.y - a.y * b.x;
 const isCircular = (entity: CadEntity): entity is Extract<CadEntity, { type: "CIRCLE" | "ARC" }> => entity.type === "CIRCLE" || entity.type === "ARC";
 
 export function entityName(entity: CadEntity): string {
-  return `${entity.type === "LINE" ? "線" : entity.type === "CIRCLE" ? "円" : entity.type === "ARC" ? "円弧" : "図形"} ${entity.id}`;
+  return `${entity.type === "LINE" ? "線" : entity.type === "CIRCLE" ? "円" : entity.type === "ARC" ? "円弧" : entity.type === "DIMENSION" ? "寸法" : "図形"} ${entity.id}`;
 }
 
 /** 線と円の接し方: 円の中心が、線の向きの左なら正(線からの符号付きの距離)。線の長さが 0 なら null */
@@ -109,6 +110,22 @@ export function constraintProblem(constraint: CadConstraint, lookup: (id: string
       if (p === null || q === null) return `拘束 ${constraint.id}(${label})の点が、図形にありません`;
       const tolerance = positionTolerance([p.x, p.y, q.x, q.y]);
       return Math.hypot(p.x - q.x, p.y - q.y) <= tolerance ? null : unsatisfied;
+    }
+    case "dimension": {
+      const spec = drivingSpecOf(constraint, lookup);
+      if (typeof spec === "string") return `拘束 ${constraint.id}(${label}): ${spec}`;
+      const value = constraint.value;
+      if (value === undefined || !Number.isFinite(value)) return `拘束 ${constraint.id}(${label})の値が正しくありません`;
+      const measured = measureDriving(spec, constraint.side);
+      if (measured === null) return `拘束 ${constraint.id}(${label})の寸法を測れません(${names})`;
+      if (spec.kind === "angle") {
+        // 180° の違いは同じ向き(0° と 180° の近くでも、ずれを正しく測る)
+        const diff = normalizeHalfTurn(measured - value);
+        return Math.min(diff, Math.PI - diff) <= CHECK_DIRECTION_TOLERANCE ? null : unsatisfied;
+      }
+      const coordinates =
+        spec.kind === "distance" ? [spec.p1.at.x, spec.p1.at.y, spec.p2.at.x, spec.p2.at.y, value] : [spec.figure.center.x, spec.figure.center.y, spec.figure.radius, value];
+      return Math.abs(measured - value) <= positionTolerance(coordinates) ? null : unsatisfied;
     }
   }
 }

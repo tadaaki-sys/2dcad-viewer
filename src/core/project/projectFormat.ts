@@ -46,7 +46,7 @@ import type { CadBlock, CadBlockPoint, CadConstraint, CadConstraintKind, CadCons
 /** プロジェクトファイルの印(project.json の format) */
 export const PROJECT_FORMAT = "2dcad-project";
 /** いまの形式の版(project.json の projectVersion)。形を変えるときは上げて、移行(projectMigration.ts)を足す */
-export const PROJECT_VERSION = 11;
+export const PROJECT_VERSION = 12;
 /** プロジェクトファイルの拡張子 */
 export const PROJECT_FILE_EXTENSION = ".cadproj";
 
@@ -178,6 +178,7 @@ export function projectToJson(content: ProjectContent): Record<string, unknown> 
       entities: constraint.entities.slice(),
       ...(constraint.points !== undefined ? { points: constraint.points.slice() } : {}),
       ...(constraint.side !== undefined ? { side: constraint.side } : {}),
+      ...(constraint.value !== undefined ? { value: constraint.value } : {}),
     })),
     // 後の Phase で使う欄(いまは空)
     comments: [],
@@ -434,10 +435,12 @@ function readConstraints(value: unknown, path: string, entities: readonly CadEnt
     return {
       id: asString(raw.id, `${at}.id`, 100),
       kind: asString(raw.kind, `${at}.kind`, 100) as CadConstraintKind,
-      entities: asArray(raw.entities, `${at}.entities`, 2).map((id, j) => asString(id, `${at}.entities[${j}]`, 1000)),
+      entities: asArray(raw.entities, `${at}.entities`, 3).map((id, j) => asString(id, `${at}.entities[${j}]`, 1000)),
       // 一致の点・接線の接し方(Phase 35)。形は constraintsProblem で確かめる
       ...(raw.points !== undefined ? { points: asArray(raw.points, `${at}.points`, 2).map((point, j) => asString(point, `${at}.points[${j}]`, 100) as CadConstraintPoint) } : {}),
       ...(raw.side !== undefined ? { side: asNumber(raw.side, `${at}.side`) as 1 | -1 } : {}),
+      // 駆動寸法の値(Phase 36)
+      ...(raw.value !== undefined ? { value: asNumber(raw.value, `${at}.value`) } : {}),
     };
   });
   if (constraints.length === 0) return constraints;

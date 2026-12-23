@@ -195,6 +195,8 @@ export type AppRequest =
   // ---- 拘束(Phase 34) ----
   /** 拘束を付ける(ids = 線。水平・垂直は 1 本、平行・直交は 2 本で、2 本目を合わせる) */
   | { type: "addConstraint"; kind: CadConstraintKind; ids: readonly string[]; points?: readonly CadConstraintPoint[] }
+  /** 駆動寸法にする・値を変える(Phase 36)。value は、寸法の表示の単位(角度は度)。無ければ、いまの値のまま駆動寸法にする */
+  | { type: "drivingDimension"; id: string; value?: number }
   /** 選んだ線に付いた拘束を、すべて外す(DELCONSTRAINT) */
   | { type: "deleteConstraints"; ids: readonly string[] }
   /** 図面の上の拘束の記号を、出す・隠す(CONSTRAINTBAR) */
@@ -304,6 +306,8 @@ export type AppEditing = {
   textOf: (id: EntityId) => { text: string; isMText: boolean } | null;
   /** 図形(いまの図面にあるもの)。見つからないときは null(寸法の、円・線の形を読むのに使う) */
   entityOf: (id: EntityId) => CadEntity | null;
+  /** 駆動寸法(Phase 36)の、いまの値(mm・ラジアン)。駆動寸法でなければ null */
+  drivingValueOf?: (id: EntityId) => number | null;
   /**
    * 点ごとに、その点に一致する、図形の位置(線・円弧の端点・中点、円・円弧の中心、折れ線の頂点)を探す。
    * 連動寸法が、測る点を図形に付けるのに使う(Snap で吸着した点は、図形の座標そのものなので、一致する)。見つからない点は null。
@@ -377,6 +381,7 @@ export const NO_EDITING: AppEditing = {
   createBreakPreview: () => () => [],
   textOf: () => null,
   entityOf: () => null,
+  drivingValueOf: () => null,
   anchorsAt: (points) => points.map(() => null),
   takePendingGrip: () => null,
   createGripPreview: () => () => [],

@@ -191,3 +191,45 @@ test.describe("constraints, stage 2 (Phase 35)", () => {
     await expect(propertyPanel(page)).toContainText(/End X\/Y\s*110\.0 mm, 320\.0 mm/);
   });
 });
+
+test.describe("constraints, stage 3: driving dimensions (Phase 36)", () => {
+  test("DIMCONSTRAINT makes an associative aligned dimension driving; a new value stretches the line and the dimension follows; the mark 駆動 is drawn; one Undo step", async ({ page }) => {
+    const mapping = await openEditable(page);
+    const lineId = await page.evaluate(() => window.__cadDev!.addLine(20, 250, 100, 250));
+    // 端点を入力して描いた寸法は、線に関連付く
+    await typeCommand(page, "dimaligned");
+    await typeCommand(page, "20,250");
+    await typeCommand(page, "100,250");
+    await typeCommand(page, "60,230");
+    await typeCommand(page, "dcon");
+    await expect(log(page)).toContainText("駆動寸法にする寸法");
+    await click(page, mapping, 60, 230);
+    await expect(log(page)).toContainText("を駆動寸法にします");
+    await typeCommand(page, "120");
+    await expect(log(page)).toContainText("駆動寸法にしました(K1。値 120");
+    const [constraint] = await constraints(page);
+    expect(constraint).toMatchObject({ kind: "dimension", value: 120 });
+    expect(constraint.entities[1]).toBe(lineId);
+    // 線の終点が 140,250 へ
+    await deselect(page);
+    await click(page, mapping, 50, 250);
+    await expect(propertyPanel(page)).toContainText(/End X\/Y\s*140\.0 mm, 250\.0 mm/);
+    await expect(propertyPanel(page)).toContainText(/Constraints\s*寸法 .* = 120/);
+    // 印は、寸法の数値の手前(左)。数値は寸法線の中央(80,230)の上
+    const text = mapping.toPage({ x: 80, y: 230 });
+    await expect.poll(() => hasHueNear(page, { x: text.x - 30, y: text.y - 10 }, MARK_COLOR, 30)).toBe(true);
+
+    // プロパティ欄で値を変える(寸法を選ぶ)
+    await deselect(page);
+    await click(page, mapping, 60, 230);
+    const field = page.getByTestId("property-driving-value");
+    await expect(field).toHaveValue("120");
+    await field.fill("90");
+    await field.press("Enter");
+    await deselect(page);
+    await click(page, mapping, 50, 250);
+    await expect(propertyPanel(page)).toContainText(/End X\/Y\s*110\.0 mm, 250\.0 mm/);
+    await undo(page);
+    await expect(propertyPanel(page)).toContainText(/End X\/Y\s*140\.0 mm, 250\.0 mm/);
+  });
+});

@@ -67,7 +67,7 @@ import type { GeometryField } from "./core/geometry/propertyGeometry";
 import { withLockedLayers } from "./app/document/editability";
 import { reorderEntities, textToFront } from "./app/document/reorder";
 import { createGroup, editGroup, renameGroup, ungroup } from "./app/document/grouping";
-import { addConstraint, constraintSummary, deleteConstraints } from "./app/document/constraints";
+import { addConstraint, addDimensionConstraint, constraintSummary, deleteConstraints, drivingConstraintOf, drivingValueFromInput, drivingValueToInput, setDrivingValue } from "./app/document/constraints";
 import { constraintMarksOf } from "./core/constraint/constraintMarks";
 import { expandSelectionChange } from "./core/group/groups";
 import type { SelectionChangeMode } from "./core/group/groups";
@@ -2654,6 +2654,16 @@ export default function App() {
         case "deleteConstraints":
           applyEdit((session, editability) => deleteConstraints(session, editability, request.ids));
           break;
+        case "drivingDimension":
+          applyEdit((session, editability) => {
+            const at = session.document.indexById.get(request.id);
+            const dimension = at === undefined ? undefined : session.document.entities[at];
+            if (dimension === undefined || dimension.type !== "DIMENSION") return { ok: false, message: "寸法が見つかりません" };
+            const value = request.value === undefined ? undefined : drivingValueFromInput(dimension, request.value);
+            if (drivingConstraintOf(session.document, request.id) === null) return addDimensionConstraint(session, editability, request.id, value);
+            return value === undefined ? { ok: false, message: "駆動寸法の値を入力してください" } : setDrivingValue(session, editability, request.id, value);
+          });
+          break;
         case "toggleConstraintMarks":
           showConstraintMarksRef.current = !showConstraintMarksRef.current;
           setShowConstraintMarks(showConstraintMarksRef.current);
@@ -2900,6 +2910,28 @@ export default function App() {
   // パラメトリックなブロック(Phase 27): 参照の L・W など
   const handleSetParameter = useCallback(
     (id: string, name: string, value: number) => runLayerEdit((session, editability) => setInsertParameters(session, editability, id, { [name]: value })),
+    [runLayerEdit],
+  );
+  /** 駆動寸法の値(Phase 36。プロパティ欄。寸法の表示の単位、角度は度) */
+  const drivingInputOf = useCallback(
+    (id: string): number | null => {
+      if (blockTableDocument === null || blockEditName !== null) return null;
+      const constraint = drivingConstraintOf(blockTableDocument, id);
+      const at = blockTableDocument.indexById.get(id);
+      const dimension = at === undefined ? undefined : blockTableDocument.entities[at];
+      if (constraint === null || constraint.value === undefined || dimension?.type !== "DIMENSION") return null;
+      return drivingValueToInput(dimension, constraint.value);
+    },
+    [blockTableDocument, blockEditName],
+  );
+  const handleSetDrivingValue = useCallback(
+    (id: string, value: number) =>
+      runLayerEdit((session, editability) => {
+        const at = session.document.indexById.get(id);
+        const dimension = at === undefined ? undefined : session.document.entities[at];
+        if (dimension === undefined || dimension.type !== "DIMENSION") return { ok: false, message: "寸法が見つかりません" };
+        return setDrivingValue(session, editability, id, drivingValueFromInput(dimension, value));
+      }),
     [runLayerEdit],
   );
   const handleSetAttributeDefinition = useCallback(
@@ -4036,6 +4068,8 @@ export default function App() {
                         onSetAttribute: handleSetAttribute,
                         onSetAttributeDefinition: handleSetAttributeDefinition,
                         onSetParameter: handleSetParameter,
+                        drivingValueOf: drivingInputOf,
+                        onSetDrivingValue: handleSetDrivingValue,
                         onMoveToLayer: handleMoveSelectedToLayer,
                       }
                     : undefined
