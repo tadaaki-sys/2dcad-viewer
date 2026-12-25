@@ -296,3 +296,28 @@ describe("ファイル・記号", () => {
     expect((marks[0].start.x + marks[0].end.x) / 2).toBeLessThan(50);
   });
 });
+
+describe("駆動寸法の食い違い(Phase 37)", () => {
+  it("長さ 100 の駆動寸法があるとき、水平の幅 80 は、この解き方では満たせない(線を傾ければ満たせるが、点を測る向きに動かすだけでは届かない)。一覧に駆動寸法の値と、今回付ける拘束。水平の拘束は組に入らない", () => {
+    const l = line("n1", pt(0, 0), pt(100, 0));
+    const width: CadDimension = { ...alignedOn("d2", l), kind: "linear", rotation: 0 };
+    const session = new DocumentSession(createDocument({ layers: LAYERS, entities: [l, alignedOn("d1", l), width] }));
+    expect(addDimensionConstraint(session, ALL, "d1").ok).toBe(true);
+    expect(addConstraint(session, ALL, "horizontal", ["n1"]).ok).toBe(true);
+    const outcome = addDimensionConstraint(session, ALL, "d2", 80);
+    expect(outcome.ok).toBe(false);
+    expect(outcome.message).toContain("食い違う拘束(この解き方では満たせない組): K1(駆動寸法 d1 = 100.0 mm)、K3(駆動寸法 d2 = 80.0 mm。今回付ける拘束)");
+    expect(session.takeConflict()?.constraintIds).toEqual(["K1", "K3"]);
+  });
+
+  it("値を変えたときの食い違い: 「今回の値」と添える", () => {
+    const l = line("n1", pt(0, 0), pt(100, 0));
+    const width: CadDimension = { ...alignedOn("d2", l), kind: "linear", rotation: 0 };
+    const session = new DocumentSession(createDocument({ layers: LAYERS, entities: [l, alignedOn("d1", l), width] }));
+    expect(addDimensionConstraint(session, ALL, "d1").ok).toBe(true);
+    expect(addConstraint(session, ALL, "horizontal", ["n1"]).ok).toBe(true);
+    expect(addDimensionConstraint(session, ALL, "d2").ok).toBe(true);
+    const outcome = setDrivingValue(session, ALL, "d2", 80);
+    expect(outcome.message).toContain("K3(駆動寸法 d2 = 80.0 mm。今回の値)");
+  });
+});

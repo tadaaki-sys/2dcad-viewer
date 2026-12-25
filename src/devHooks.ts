@@ -64,6 +64,8 @@ export type CadDevHooks = {
   revisions: () => CadRevision[];
   /** 拘束の表(Phase 34) */
   constraints: () => CadConstraint[];
+  /** 赤く強調している、食い違う拘束の番号(Phase 37。無ければ null) */
+  constraintConflict: () => string[] | null;
   /** 案件情報(Phase 26) */
   projectInfo: () => Record<string, string>;
   /** ブロックの参照(外部参照を除く。Phase 27): パラメータの値・属性の値と、描いた形の範囲 [minX, minY, maxX, maxY] */
@@ -86,7 +88,7 @@ declare global {
   }
 }
 
-export function installDevHooks(options: { getSession: () => DocumentSession | null; backupNow: () => Promise<void>; getDiff: () => DevDiffSnapshot | null }): () => void {
+export function installDevHooks(options: { getSession: () => DocumentSession | null; backupNow: () => Promise<void>; getDiff: () => DevDiffSnapshot | null; getConstraintConflict?: () => string[] | null }): () => void {
   const session = (): DocumentSession => {
     const current = options.getSession();
     if (current === null) throw new Error("図面の準備ができていません");
@@ -186,6 +188,7 @@ export function installDevHooks(options: { getSession: () => DocumentSession | n
     revisions: () => structuredClone(session().document.revisions) as CadRevision[],
     constraints: () => structuredClone(session().document.constraints) as CadConstraint[],
     diff: () => options.getDiff(),
+    constraintConflict: () => options.getConstraintConflict?.() ?? null,
     inserts: () =>
       session().document.entities.flatMap((e) => {
         if (e.type !== "INSERT" || e.xref !== undefined) return [];

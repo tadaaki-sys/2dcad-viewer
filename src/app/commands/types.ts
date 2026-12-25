@@ -199,6 +199,8 @@ export type AppRequest =
   | { type: "drivingDimension"; id: string; value?: number }
   /** 選んだ線に付いた拘束を、すべて外す(DELCONSTRAINT) */
   | { type: "deleteConstraints"; ids: readonly string[] }
+  /** 番号で拘束を 1 つ外す(DELCONSTRAINT で K 番号を入力。Phase 37) */
+  | { type: "deleteConstraintById"; constraintId: string }
   /** 図面の上の拘束の記号を、出す・隠す(CONSTRAINTBAR) */
   | { type: "toggleConstraintMarks" }
   /** 図枠を描く(binding = 左のとじしろ 20mm)・描かない(null) */

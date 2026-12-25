@@ -11,6 +11,36 @@ import type { Step } from "./editCommands";
 import { NO_DOCUMENT_MESSAGE } from "./types";
 import type { AppCommandContext, AppCommandDefinition, AppRequest } from "./types";
 
+/** 拘束の番号の入力(例: 「K5」「k5」「5」。1 つだけ)。読めなければ null */
+export function parseConstraintId(text: string): string | null {
+  const match = /^K?(\d+)$/i.exec(text.trim());
+  if (match === null || Number(match[1]) <= 0) return null;
+  return `K${Number(match[1])}`;
+}
+
+/** DELCONSTRAINT: 選択があれば、その図形の拘束をすべて外す。無ければ、図形の選択か、拘束の番号を待つ(Phase 37) */
+function delConstraint(context: AppCommandContext): Step | { type: "done"; requests?: readonly AppRequest[]; messages?: readonly string[] } {
+  const byTargets = (targets: readonly string[], notice: readonly string[]) => ({ type: "done" as const, messages: notice, requests: [{ type: "deleteConstraints" as const, ids: targets }] });
+  if (context.editing.getSelection().length > 0) return startWithTargets("DELCONSTRAINT", context, byTargets);
+  const step: Step = {
+    type: "prompt",
+    prompt: "拘束を外す図形を選択して Enter を押すか、外す拘束の番号を 1 つ入力してください(例: K5)",
+    expect: "selection",
+    onInput: (input) => {
+      if (input.ids.length === 0) return { ...step, messages: ["図形が選択されていません。図形を選択するか、拘束の番号を入力してください(Esc で取り消し)"] };
+      const resolved = context.editing.resolveTargets(input.ids);
+      if (resolved.editable.length === 0) return { type: "done", messages: [`DELCONSTRAINT: 編集できる図形が選択されていません(${resolved.reason ?? "対象がありません"})`] };
+      return byTargets(resolved.editable, resolved.skipped > 0 ? [`編集できない図形 ${resolved.skipped} 個は除きました(${resolved.reason ?? ""})`] : []);
+    },
+    onText: (input) => {
+      const id = parseConstraintId(input.text);
+      if (id === null) return { ...step, messages: [`拘束の番号を読めません: ${input.text.trim()}(番号を 1 つ。例: K5)`] };
+      return { type: "done", requests: [{ type: "deleteConstraintById", constraintId: id }] };
+    },
+  };
+  return step;
+}
+
 function refused(context: AppCommandContext): { type: "done"; messages: readonly string[] } | null {
   if (!context.isDocumentOpen) return { type: "done", messages: [NO_DOCUMENT_MESSAGE] };
   // ブロックの中の図形には、拘束を付けない(ブロックの定義に戻すと、拘束は持てない)
@@ -220,8 +250,8 @@ export const CONSTRAINT_COMMANDS: readonly AppCommandDefinition[] = [
   },
   {
     name: "DELCONSTRAINT",
-    description: "選んだ図形に付いた拘束を、すべて外す(図形は動かさない)",
-    start: (context) => refused(context) ?? startWithTargets("DELCONSTRAINT", context, (targets, notice) => ({ type: "done", messages: notice, requests: [{ type: "deleteConstraints", ids: targets }] })),
+    description: "選んだ図形に付いた拘束を、すべて外す。図形を選ばずに始めると、拘束の番号(例: K5)を 1 つ入力して、その拘束だけを外せる(図形は動かさない)",
+    start: (context) => refused(context) ?? delConstraint(context),
   },
   {
     name: "CONSTRAINTBAR",

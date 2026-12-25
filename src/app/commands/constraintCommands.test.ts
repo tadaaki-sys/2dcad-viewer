@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { createAppCommandSession } from "./builtinCommands";
 import { IN_BLOCK_EDITOR_MESSAGE } from "./blockCommands";
 import { makeContext } from "./testHelpers";
+import { parseConstraintId } from "./constraintCommands";
 import { NO_DOCUMENT_MESSAGE, NO_EDITING } from "./types";
 import type { AppCommandContext, AppEditing } from "./types";
 import type { CadEntity } from "../../types/cad";
@@ -190,5 +191,30 @@ describe("DIMCONSTRAINT (Phase 36)", () => {
     expect(session.submitPoint({ x: 9, y: 0 }).messages).toContain("クリックした所に寸法がありません");
     expect(start({ isDocumentOpen: false }).session.submitText("dimconstraint").messages).toEqual([NO_DOCUMENT_MESSAGE]);
     expect(start({ blockEditing: "PUMP" }).session.submitText("dcon").messages).toEqual([IN_BLOCK_EDITOR_MESSAGE]);
+  });
+});
+
+describe("DELCONSTRAINT by number (Phase 37)", () => {
+  it("parses one K number: K5, k5, 5, K05; refuses several, K0 and others (Codex review: one at a time, as approved)", () => {
+    expect(parseConstraintId("K5")).toBe("K5");
+    expect(parseConstraintId(" k5 ")).toBe("K5");
+    expect(parseConstraintId("5")).toBe("K5");
+    expect(parseConstraintId("K05")).toBe("K5");
+    expect(parseConstraintId("K5,K7")).toBeNull();
+    expect(parseConstraintId("K0")).toBeNull();
+    expect(parseConstraintId("n1")).toBeNull();
+    expect(parseConstraintId("")).toBeNull();
+  });
+
+  it("without a selection: waits for a selection or a number; a number asks to remove those constraints; a bad number asks again", () => {
+    const { session } = start({}, { getSelection: () => [], resolveTargets: (ids) => ({ editable: [...ids], skipped: 0, reason: null }) });
+    expect(session.submitText("delconstraint").active?.prompt).toContain("外す拘束の番号");
+    expect(session.submitText("x9").messages).toContain("拘束の番号を読めません: x9(番号を 1 つ。例: K5)");
+    expect(session.submitText("K2, k5").messages).toContain("拘束の番号を読めません: K2, k5(番号を 1 つ。例: K5)");
+    expect(session.submitText("k5").requests).toEqual([{ type: "deleteConstraintById", constraintId: "K5" }]);
+    const bySelection = start({}, { getSelection: () => [], resolveTargets: (ids) => ({ editable: [...ids], skipped: 0, reason: null }) }).session;
+    bySelection.submitText("delconstraint");
+    expect(bySelection.submitSelection([]).messages?.[0]).toContain("図形が選択されていません");
+    expect(bySelection.submitSelection(["n1"]).requests).toEqual([{ type: "deleteConstraints", ids: ["n1"] }]);
   });
 });

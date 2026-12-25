@@ -67,7 +67,7 @@ import type { GeometryField } from "./core/geometry/propertyGeometry";
 import { withLockedLayers } from "./app/document/editability";
 import { reorderEntities, textToFront } from "./app/document/reorder";
 import { createGroup, editGroup, renameGroup, ungroup } from "./app/document/grouping";
-import { addConstraint, addDimensionConstraint, constraintSummary, deleteConstraints, drivingConstraintOf, drivingValueFromInput, drivingValueToInput, setDrivingValue } from "./app/document/constraints";
+import { addConstraint, addDimensionConstraint, constraintSummary, deleteConstraintById, deleteConstraints, drivingConstraintOf, drivingValueFromInput, drivingValueToInput, setDrivingValue } from "./app/document/constraints";
 import { constraintMarksOf } from "./core/constraint/constraintMarks";
 import { expandSelectionChange } from "./core/group/groups";
 import type { SelectionChangeMode } from "./core/group/groups";
@@ -328,6 +328,12 @@ export default function App() {
   const [diffKinds, setDiffKinds] = useState<ReadonlySet<DiffKind>>(() => new Set(DIFF_KINDS));
   /** 拘束の記号を出すか(Phase 34。CONSTRAINTBAR で切り替える表示の設定。保存しない) */
   const [showConstraintMarks, setShowConstraintMarks] = useState(true);
+  /** 食い違う拘束の番号(Phase 37。断ったときに赤く強調し、次に図面が変わるか Esc で消す) */
+  const [constraintConflict, setConstraintConflict] = useState<ReadonlySet<string> | null>(null);
+  const constraintConflictRef = useRef<ReadonlySet<string> | null>(null);
+  useEffect(() => {
+    constraintConflictRef.current = constraintConflict;
+  }, [constraintConflict]);
   const showConstraintMarksRef = useRef(true);
   const [diffBusy, setDiffBusy] = useState(false);
   const diffBusyRef = useRef(false);
@@ -708,6 +714,8 @@ export default function App() {
     }
     // 履歴の破棄・保存済みの記録では、図面は変わらない(状態だけが変わる)
     if (change.kind === "reset" || change.kind === "saved") return;
+    // 図面が変わったら、食い違う拘束の強調を消す(Phase 37)
+    if (change.kind !== "view") setConstraintConflict(null);
     // レイヤー表(作成・変更・削除・表示の切り替え)が変わったときだけ、画面のレイヤー一覧と線種尺度を更新する
     if (change.document.layers !== documentLayersRef.current) {
       documentLayersRef.current = change.document.layers;
@@ -769,6 +777,8 @@ export default function App() {
       setEditabilityState(editabilityRef.current);
       const session = new DocumentSession(document);
       session.subscribe(handleDocumentChange);
+      session.subscribeConflict((conflict) => setConstraintConflict(new Set(conflict.constraintIds)));
+      setConstraintConflict(null);
       documentSessionRef.current = session;
       documentLayersRef.current = session.document.layers;
       setGroups(session.document.groups);
@@ -1779,13 +1789,20 @@ export default function App() {
   const diffMarks = useMemo(() => (diffView !== null && !diffStale && blockEditName === null ? diffMarksOf(diffView.diff, diffKinds) : null), [diffView, diffStale, diffKinds, blockEditName]);
   /** 拘束の記号(Phase 34)。ブロック編集中は出さない */
   const constraintMarks = useMemo(() => {
-    if (!showConstraintMarks || blockEditName !== null || blockTableDocument === null || blockTableDocument.constraints.length === 0) return null;
+    if (blockEditName !== null || blockTableDocument === null || blockTableDocument.constraints.length === 0) return null;
+    // 記号を隠しているときも、食い違う拘束の記号だけは出す(Phase 37)
+    if (!showConstraintMarks && constraintConflict === null) return null;
     const document = blockTableDocument;
-    return constraintMarksOf(document.constraints, (id) => {
-      const at = document.indexById.get(id);
-      return at === undefined ? undefined : document.entities[at];
-    });
-  }, [showConstraintMarks, blockEditName, blockTableDocument]);
+    const shown = showConstraintMarks ? document.constraints : document.constraints.filter((constraint) => constraintConflict!.has(constraint.id));
+    return constraintMarksOf(
+      shown,
+      (id) => {
+        const at = document.indexById.get(id);
+        return at === undefined ? undefined : document.entities[at];
+      },
+      constraintConflict ?? undefined,
+    );
+  }, [showConstraintMarks, blockEditName, blockTableDocument, constraintConflict]);
   useEffect(() => {
     devDiffRef.current =
       diffView === null
@@ -2654,6 +2671,9 @@ export default function App() {
         case "deleteConstraints":
           applyEdit((session, editability) => deleteConstraints(session, editability, request.ids));
           break;
+        case "deleteConstraintById":
+          applyEdit((session, editability) => deleteConstraintById(session, editability, request.constraintId));
+          break;
         case "drivingDimension":
           applyEdit((session, editability) => {
             const at = session.document.indexById.get(request.id);
@@ -3421,6 +3441,8 @@ export default function App() {
         return;
       }
       if (event.key === "Escape") {
+        // 食い違う拘束の強調も消す(Phase 37)
+        setConstraintConflict(null);
         // コマンドの実行中は、コマンドの取り消しだけを行う(測定の終了・選択の解除は、次のEscで)
         if (commandSession.active) {
           applyCommandResult(commandSession.cancel());
@@ -3659,7 +3681,7 @@ export default function App() {
     let dispose: (() => void) | null = null;
     import("./devHooks").then((module) => {
       if (cancelled) return;
-      dispose = module.installDevHooks({ getSession: () => documentSessionRef.current, backupNow: () => backup.backup("interval"), getDiff: () => devDiffRef.current });
+      dispose = module.installDevHooks({ getSession: () => documentSessionRef.current, backupNow: () => backup.backup("interval"), getDiff: () => devDiffRef.current, getConstraintConflict: () => (constraintConflictRef.current === null ? null : [...constraintConflictRef.current]) });
     });
     return () => {
       cancelled = true;

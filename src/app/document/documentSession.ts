@@ -5,6 +5,7 @@ import type { CadDocument, EntityId } from "../../core/model";
 import { applyChangeSet, DocumentHistory } from "../../core/history";
 import { planAssociation } from "./associativity";
 import { planConstraints } from "./constraints";
+import type { ConstraintConflictReport } from "./constraints";
 import { planGroupMaintenance } from "./grouping";
 import { planMachines } from "./machine";
 import type { ChangeSet, HistoryOutcome } from "../../core/history";
@@ -39,6 +40,8 @@ export type DocumentChange = {
 };
 
 export type DocumentChangeListener = (change: DocumentChange) => void;
+/** 拘束を保てずに断ったときの、食い違う組の知らせ(Phase 37。画面が赤く強調する) */
+export type ConstraintConflictListener = (conflict: ConstraintConflictReport) => void;
 
 /** 変更の結果。notice は、連動寸法の追従で知らせること(参照が切れた・関連付けを解除した)。無ければ付かない */
 export type ApplyOutcome = { ok: true; notice?: string } | { ok: false; error: string };
@@ -47,6 +50,8 @@ export class DocumentSession {
   private current: CadDocument;
   private readonly history: DocumentHistory;
   private readonly listeners = new Set<DocumentChangeListener>();
+  private readonly conflictListeners = new Set<ConstraintConflictListener>();
+  private conflict: ConstraintConflictReport | null = null;
   private pendingNotice: string | null = null;
   /** 保存した(または、開いた)時点の、履歴の状態番号 */
   private savedStateId: number;
@@ -119,8 +124,16 @@ export class DocumentSession {
    */
   apply(changeSet: ChangeSet): ApplyOutcome {
     this.pendingNotice = null;
+    this.conflict = null;
     const constrained = planConstraints(this.current, changeSet);
-    if (!constrained.ok) return { ok: false, error: constrained.error };
+    if (!constrained.ok) {
+      if (constrained.conflict !== undefined) {
+        const conflict = constrained.conflict;
+        this.conflict = conflict;
+        for (const listener of [...this.conflictListeners]) listener(conflict);
+      }
+      return { ok: false, error: constrained.error };
+    }
     let planned;
     try {
       planned = planAssociation(this.current, constrained.changeSet);
@@ -142,6 +155,19 @@ export class DocumentSession {
     this.pendingNotice = notice;
     this.notify({ kind: "apply", label: changeSet.label, document: this.current, state: this.state, changeCount: grouped.changeSet.changes.length, previous });
     return notice === null ? { ok: true } : { ok: true, notice };
+  }
+
+  /** 拘束を保てずに断ったときの、食い違う組を受け取る(Phase 37)。戻り値で、受け取りをやめる */
+  subscribeConflict(listener: ConstraintConflictListener): () => void {
+    this.conflictListeners.add(listener);
+    return () => this.conflictListeners.delete(listener);
+  }
+
+  /** いちばん最近に断ったときの、食い違う組(テスト・確かめ用。取り出すと空になる) */
+  takeConflict(): ConstraintConflictReport | null {
+    const conflict = this.conflict;
+    this.conflict = null;
+    return conflict;
   }
 
   /** 直前の apply が、知らせること(参照が切れた、など)を取り出す。取り出すと、空になる */

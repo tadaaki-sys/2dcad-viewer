@@ -3,6 +3,7 @@
 //   線は線の中点のそば、円・円弧は円の上(円弧は弧の中央)の外側
 // - 一致(●)は、重なっている点のそばに、拘束ごとに 1 つ
 // - 駆動寸法(Phase 36)は、寸法の数値の手前に「駆動」の印(印刷・DXF には出さない)
+// - 食い違う拘束(Phase 37)の記号は、赤く描く(conflict)。1 つの図形に並んだ記号は、食い違う拘束の分だけ赤くする(segments)
 import type { CadConstraint, CadDimension, CadEntity, Point2D } from "../../types/cad";
 import { layoutDimension } from "../dimension/dimensionGeometry";
 import { measureTextBlock } from "../text/textLayout";
@@ -22,6 +23,10 @@ export type ConstraintMark = {
   end: Point2D;
   /** 例: 「― ∥3」 */
   text: string;
+  /** 食い違う拘束の記号を含む(Phase 37。赤く描く) */
+  conflict?: boolean;
+  /** 記号ごとの、食い違うかどうか(conflict のときだけ。つなぐと text になる。区切りの空白は含まない) */
+  segments?: readonly { text: string; conflict: boolean }[];
 };
 
 /** 記号の文字(2 つの図形を指す拘束は「∥3」のように、拘束の番号を添える) */
@@ -83,15 +88,17 @@ function drivingMarkPlace(dimension: CadDimension): { start: Point2D; end: Point
 }
 
 /** 図面の拘束から、記号を作る(図形が無い拘束は除く) */
-export function constraintMarksOf(constraints: readonly CadConstraint[], lookup: (id: string) => CadEntity | undefined): ConstraintMark[] {
-  const texts = new Map<string, string[]>();
+export function constraintMarksOf(constraints: readonly CadConstraint[], lookup: (id: string) => CadEntity | undefined, conflictIds?: ReadonlySet<string>): ConstraintMark[] {
+  const texts = new Map<string, { text: string; conflict: boolean }[]>();
+  const isConflict = (constraint: CadConstraint): boolean => conflictIds?.has(constraint.id) === true;
+  const flag = (constraint: CadConstraint) => (isConflict(constraint) ? { conflict: true } : {});
   const marks: ConstraintMark[] = [];
   for (const constraint of constraints) {
     // 駆動寸法(Phase 36)は、寸法の数値の前に印を描く(図形には記号を付けない)
     if (constraint.kind === "dimension") {
       const dimension = lookup(constraint.entities[0]);
       const place = dimension?.type === "DIMENSION" ? drivingMarkPlace(dimension) : null;
-      if (dimension !== undefined && place !== null) marks.push({ lineId: dimension.id, layer: dimension.layer, ...place, text: DRIVING_MARK_TEXT });
+      if (dimension !== undefined && place !== null) marks.push({ lineId: dimension.id, layer: dimension.layer, ...place, text: DRIVING_MARK_TEXT, ...flag(constraint) });
       continue;
     }
     if (constraint.kind === "coincident") {
@@ -101,13 +108,14 @@ export function constraintMarksOf(constraints: readonly CadConstraint[], lookup:
       // 点の右上へ
       const facing = segmentFacing(point, { x: Math.SQRT1_2, y: Math.SQRT1_2 }, 1e-6);
       const other = lookup(constraint.entities[1]);
-      marks.push({ lineId: entity.id, layer: entity.layer, ...(other !== undefined && other.layer !== entity.layer ? { otherLayer: other.layer } : {}), ...facing, text: constraintMarkText(constraint) });
+      marks.push({ lineId: entity.id, layer: entity.layer, ...(other !== undefined && other.layer !== entity.layer ? { otherLayer: other.layer } : {}), ...facing, text: constraintMarkText(constraint), ...flag(constraint) });
       continue;
     }
     for (const id of constraint.entities) {
+      const part = { text: constraintMarkText(constraint), conflict: isConflict(constraint) };
       const list = texts.get(id);
-      if (list === undefined) texts.set(id, [constraintMarkText(constraint)]);
-      else list.push(constraintMarkText(constraint));
+      if (list === undefined) texts.set(id, [part]);
+      else list.push(part);
     }
   }
   for (const [id, list] of texts) {
@@ -115,7 +123,8 @@ export function constraintMarksOf(constraints: readonly CadConstraint[], lookup:
     if (entity === undefined) continue;
     const place = placeOf(entity);
     if (place === null) continue;
-    marks.push({ lineId: id, layer: entity.layer, ...place, text: list.join(" ") });
+    const text = list.map((part) => part.text).join(" ");
+    marks.push(list.some((part) => part.conflict) ? { lineId: id, layer: entity.layer, ...place, text, conflict: true, segments: list } : { lineId: id, layer: entity.layer, ...place, text });
   }
   return marks;
 }

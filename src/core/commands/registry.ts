@@ -97,6 +97,8 @@ export type PromptStep<R> =
       /** true なら、この段階の選択は、グループ単位に広げず、クリックした図形そのものを選ぶ(グループから図形を外す操作など) */
       individualSelection?: boolean;
       onInput: (input: SelectionInput) => CommandStep<R>;
+      /** 指定すると、選択の代わりに、文字の入力も受け取る(例: DELCONSTRAINT の拘束の番号)。空の Enter は、ふだんどおり選択として渡る */
+      onText?: (input: TextInput) => CommandStep<R>;
     })
   | (PromptBase<R> & {
       expect: "text";

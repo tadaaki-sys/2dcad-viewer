@@ -599,6 +599,8 @@ function drawDiffMarks(
 
 /** 拘束の記号の色・文字の大きさ・線からの離れ(画面の px) */
 const CONSTRAINT_MARK_COLOR = "#8ab4ff";
+/** 食い違う拘束の記号の色(Phase 37) */
+const CONSTRAINT_CONFLICT_COLOR = "#ff5a5a";
 const CONSTRAINT_MARK_FONT_PX = 11;
 const CONSTRAINT_MARK_OFFSET_PX = 12;
 
@@ -623,11 +625,24 @@ function drawConstraintMarks(ctx: CanvasRenderingContext2D, camera: Camera, mark
     const textWidth = ctx.measureText(mark.text).width;
     ctx.fillStyle = "rgba(20, 24, 32, 0.85)";
     ctx.fillRect(x - textWidth / 2 - 3, y - CONSTRAINT_MARK_FONT_PX / 2 - 2, textWidth + 6, CONSTRAINT_MARK_FONT_PX + 4);
-    ctx.strokeStyle = CONSTRAINT_MARK_COLOR;
-    ctx.lineWidth = 1;
+    ctx.strokeStyle = mark.conflict === true ? CONSTRAINT_CONFLICT_COLOR : CONSTRAINT_MARK_COLOR;
+    ctx.lineWidth = mark.conflict === true ? 2 : 1;
     ctx.strokeRect(x - textWidth / 2 - 3, y - CONSTRAINT_MARK_FONT_PX / 2 - 2, textWidth + 6, CONSTRAINT_MARK_FONT_PX + 4);
-    ctx.fillStyle = CONSTRAINT_MARK_COLOR;
-    ctx.fillText(mark.text, x, y);
+    if (mark.segments === undefined) {
+      ctx.fillStyle = mark.conflict === true ? CONSTRAINT_CONFLICT_COLOR : CONSTRAINT_MARK_COLOR;
+      ctx.fillText(mark.text, x, y);
+    } else {
+      // 記号ごとに色を変える(食い違う拘束の記号だけ赤)
+      ctx.textAlign = "left";
+      let cursor = x - textWidth / 2;
+      mark.segments.forEach((segment, i) => {
+        const text = i === 0 ? segment.text : ` ${segment.text}`;
+        ctx.fillStyle = segment.conflict ? CONSTRAINT_CONFLICT_COLOR : CONSTRAINT_MARK_COLOR;
+        ctx.fillText(text, cursor, y);
+        cursor += ctx.measureText(text).width;
+      });
+      ctx.textAlign = "center";
+    }
   }
   ctx.restore();
 }

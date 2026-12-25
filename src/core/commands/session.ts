@@ -157,7 +157,10 @@ export class CommandSession<R, C> {
     const step = running.step;
     if (step.expect === "text") return this.advance(running.name, step.onInput({ kind: "text", text }));
     // 選択を待っているときは、文字は受け付けない(選択は、画面で行って、Enter で渡す。空の Enter は、画面が submitSelection で渡す)
-    if (step.expect === "selection") return this.reprompt(running, "図形を選択してから、Enter を押してください");
+    if (step.expect === "selection") {
+      if (step.onText !== undefined && text.trim() !== "") return this.advance(running.name, step.onText({ kind: "text", text }));
+      return this.reprompt(running, "図形を選択してから、Enter を押してください");
+    }
 
     // 点・距離を待っているとき。空のEnterは、段階が宣言していれば入力として渡し、なければ何もしない
     if (text.trim() === "") {

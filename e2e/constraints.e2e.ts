@@ -32,6 +32,7 @@ async function undo(page: Page): Promise<void> {
 }
 const constraints = (page: Page) => page.evaluate(() => window.__cadDev!.constraints());
 const MARK_COLOR: [number, number, number] = [0x8a, 0xb4, 0xff];
+const CONFLICT_COLOR: [number, number, number] = [0xff, 0x5a, 0x5a];
 /** 横の線の中点の、画面で 12px 下(記号の置き場所) */
 const markAt = (mapping: Mapping, x: number, y: number) => {
   const p = mapping.toPage({ x, y });
@@ -231,5 +232,45 @@ test.describe("constraints, stage 3: driving dimensions (Phase 36)", () => {
     await expect(propertyPanel(page)).toContainText(/End X\/Y\s*110\.0 mm, 250\.0 mm/);
     await undo(page);
     await expect(propertyPanel(page)).toContainText(/End X\/Y\s*140\.0 mm, 250\.0 mm/);
+  });
+});
+
+test.describe("constraints, conflict detection (Phase 37)", () => {
+  test("a refused constraint lists the conflicting set and draws its marks red; Esc clears; DELCONSTRAINT removes one by number", async ({ page }) => {
+    const mapping = await openEditable(page);
+    await page.evaluate(() => [window.__cadDev!.addLine(20, 250, 120, 250), window.__cadDev!.addLine(20, 300, 120, 300)]);
+    await typeCommand(page, "gchorizontal");
+    await click(page, mapping, 70, 250);
+    await expect(log(page)).toContainText("水平の拘束を付けました(K1)");
+    await typeCommand(page, "gcparallel");
+    await click(page, mapping, 70, 250);
+    await click(page, mapping, 70, 300);
+    await expect(log(page)).toContainText("平行の拘束を付けました(K2)");
+    await expect.poll(() => hasHueNear(page, markAt(mapping, 70, 250), MARK_COLOR, 12)).toBe(true);
+
+    // 2 本目を垂直に → 断る。食い違う組(K1・K2・付けようとした K3)を知らせ、K1・K2 の記号を赤く
+    await typeCommand(page, "gcvertical");
+    await click(page, mapping, 70, 300);
+    await expect(log(page)).toContainText("垂直の拘束を付けられません");
+    await expect(log(page)).toContainText(/食い違う拘束\(この解き方では満たせない組\): K1\(水平・線 .+\)、K2\(平行・線 .+・線 .+\)、K3\(垂直・線 .+。今回付ける拘束\)/);
+    expect(await page.evaluate(() => window.__cadDev!.constraintConflict())).toEqual(["K1", "K2", "K3"]);
+    await expect.poll(() => hasHueNear(page, markAt(mapping, 70, 250), CONFLICT_COLOR, 12)).toBe(true);
+
+    // Esc で消える
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+    await page.keyboard.press("Escape");
+    await expect.poll(() => page.evaluate(() => window.__cadDev!.constraintConflict())).toBeNull();
+    await expect.poll(() => hasHueNear(page, markAt(mapping, 70, 250), CONFLICT_COLOR, 12)).toBe(false);
+
+    // 番号で 1 つだけ外す(図形は選ばない)
+    await typeCommand(page, "delconstraint");
+    await expect(log(page)).toContainText("外す拘束の番号");
+    await typeCommand(page, "K1");
+    await expect(log(page)).toContainText("拘束 K1 を外しました");
+    expect((await constraints(page)).map((c) => c.id)).toEqual(["K2"]);
+    // こんどは垂直を付けられる(平行の相手も縦になる)
+    await typeCommand(page, "gcvertical");
+    await click(page, mapping, 70, 300);
+    await expect(log(page)).toContainText("垂直の拘束を付けました(K3)");
   });
 });

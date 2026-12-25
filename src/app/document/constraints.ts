@@ -5,14 +5,16 @@
 // 同じ変更の後ろに足す(連動寸法と同じ作り。Undo は 1 回で、直しごと戻る)。直したあとに、連動寸法が追従する。
 // - 編集した図形は、そのまま(両端とも動かした線・行列で動かした線・形や位置を変えた円や円弧は動かさない。片方の端だけ動かした線は、動かした端を保つ)
 // - 拘束でつながった、ほかの図形を直す(core/constraint/constraintSolve.ts)
-// - 保てないときは、編集を断る(途中まで当てない)
+// - 保てないときは、編集を断る(途中まで当てない)。そのとき、食い違う最小の拘束の組を探して知らせる(Phase 37。core/constraint/constraintConflict.ts)
 // - 図形が無くなった(削除・その拘束に使えない種類になった)拘束は、同じ変更で外す
 import { CONSTRAINT_KIND_LABELS, CONSTRAINT_POINT_LABELS, constraintArity, constraintIndexOf, constraintPointsOf, constraintTypesProblem, DIRECTION_KINDS, nextConstraintId, sameConstraint } from "../../core/constraint/constraints";
 import { solveConstraints } from "../../core/constraint/constraintSolve";
+import { findConstraintConflict } from "../../core/constraint/constraintConflict";
+import type { ConflictOptions } from "../../core/constraint/constraintConflict";
 import { applyChangeSet } from "../../core/history";
 import type { Change, ChangeSet } from "../../core/history";
 import type { CadDocument, EntityId } from "../../core/model";
-import { signedDistance, tangentDistance } from "../../core/constraint/constraintCheck";
+import { entityName, signedDistance, tangentDistance } from "../../core/constraint/constraintCheck";
 import { angularPositionFor, angularSideOf, drivingEntitiesOf, drivingSpecOf, isValidAngle, measureDriving } from "../../core/constraint/drivingDimension";
 import { formatDimensionAngle, formatDimensionDiameter, formatDimensionLength, formatDimensionRadius } from "../../core/dimension/dimensionFormat";
 import type { CadConstraint, CadConstraintKind, CadConstraintPoint, CadDimension, CadEntity, CadLine, Point2D } from "../../types/cad";
@@ -22,7 +24,23 @@ import { reshapedSourceRecord } from "./editing";
 import type { EditOutcome } from "./editing";
 import type { DocumentSession } from "./documentSession";
 
-export type ConstraintPlan = { ok: true; changeSet: ChangeSet; notice: string | null } | { ok: false; error: string };
+/** 食い違う拘束の組(Phase 37)。画面の強調に使う */
+export type ConstraintConflictReport = {
+  /** 食い違う拘束の番号(図面にまだ無い、付けようとした拘束の番号を含むことがある) */
+  constraintIds: readonly string[];
+  /** 食い違いの原因になっている、動かさない図形 */
+  entityIds: readonly string[];
+  /** 時間の上限で打ち切った */
+  partial: boolean;
+};
+
+export type ConstraintPlan = { ok: true; changeSet: ChangeSet; notice: string | null } | { ok: false; error: string; conflict?: ConstraintConflictReport };
+
+/** 矛盾を探す時間の上限など(テストで差し替える) */
+let conflictOptions: ConflictOptions = {};
+export function setConflictOptionsForTest(options: ConflictOptions): void {
+  conflictOptions = options;
+}
 
 const samePoint = (a: Point2D, b: Point2D): boolean => a.x === b.x && a.y === b.y;
 
@@ -114,46 +132,65 @@ export function planConstraints(document: CadDocument, changeSet: ChangeSet): Co
   // 片方の端だけ動かした線(グリップ・ストレッチ・プロパティの座標)は、動かした端を保つ。ロックされたレイヤーの図形・付けた拘束の基準も、動かさない
   const fixed = new Set<EntityId>(addedBases);
   const movedEnd = new Map<EntityId, "start" | "end">();
+  // 動かさない理由(矛盾の知らせに使う)
+  const pinReason = new Map<EntityId, string>();
+  for (const id of addedBases) pinReason.set(id, addsDimension ? "寸法の 1 つ目の点の図形" : "基準の図形");
   for (const id of touched) {
     const now = lookup(id);
     const was = before.get(id);
     if (now === undefined) continue;
     if (was === null || was === undefined || was.type !== now.type) {
       fixed.add(id);
+      pinReason.set(id, "編集した図形");
       continue;
     }
     if (now.type === "CIRCLE" || now.type === "ARC") {
       const old = was as typeof now;
       const same = samePoint(old.center, now.center) && old.radius === now.radius && (now.type === "CIRCLE" || (old.type === "ARC" && old.startAngle === now.startAngle && old.endAngle === now.endAngle));
-      if (!same) fixed.add(id);
+      if (!same) {
+        fixed.add(id);
+        pinReason.set(id, "編集した図形");
+      }
       continue;
     }
     if (now.type !== "LINE" || was.type !== "LINE") continue;
     const startMoved = !samePoint(was.start, now.start);
     const endMoved = !samePoint(was.end, now.end);
-    if ((startMoved && endMoved) || (changeSet.rigid === true && (startMoved || endMoved))) fixed.add(id);
-    else if (startMoved) movedEnd.set(id, "start");
-    else if (endMoved) movedEnd.set(id, "end");
+    if ((startMoved && endMoved) || (changeSet.rigid === true && (startMoved || endMoved))) {
+      fixed.add(id);
+      pinReason.set(id, "編集した図形");
+    } else if (startMoved || endMoved) {
+      movedEnd.set(id, startMoved ? "start" : "end");
+      pinReason.set(id, startMoved ? "動かした始点" : "動かした終点");
+    }
   }
   const lockedLayers = new Set(after.layers.filter((layer) => layer.locked === true).map((layer) => layer.name));
   if (lockedLayers.size > 0) {
     const pinIndex = constraintIndexOf(pruned);
     for (const id of pinIndex.keys()) {
       const entity = lookup(id);
-      if (entity !== undefined && lockedLayers.has(entity.layer)) fixed.add(id);
+      if (entity !== undefined && lockedLayers.has(entity.layer)) {
+        fixed.add(id);
+        pinReason.set(id, "ロックされたレイヤーの図形");
+      }
     }
   }
 
   const solved = solveConstraints({ constraints: pruned, lookup, seeds, fixed, movedEnd });
   if (!solved.ok) {
-    if (!adds) return { ok: false, error: `${solved.error}(DELCONSTRAINT で拘束を外してから編集してください)` };
+    // 食い違う最小の組を探す(Phase 37)
+    const found = findConstraintConflict({ constraints: pruned, lookup, seeds, fixed, movedEnd }, { knownToFail: true, ...conflictOptions });
+    const conflict: ConstraintConflictReport | undefined =
+      found === null ? undefined : { constraintIds: found.constraints.map((constraint) => constraint.id), entityIds: found.pinned, partial: found.partial };
+    const conflictText = found === null ? "" : conflictMessage(found.constraints, found.pinned, found.partial, document, lookup, pinReason);
+    if (!adds) return { ok: false, error: `${solved.error}(DELCONSTRAINT で拘束を外してから編集してください)${conflictText}`, conflict };
     const hint =
       solved.cause !== "fixed"
         ? ""
         : addsDimension
           ? "(寸法の 1 つ目の点の図形と、ロックされたレイヤーの図形は動かしません)"
           : "(1 つ目に選んだ基準の図形と、ロックされたレイヤーの図形は動かしません。2 つの順を入れ替えると付けられることがあります)";
-    return { ok: false, error: `${solved.error}${hint}` };
+    return { ok: false, error: `${solved.error}${hint}${conflictText}`, conflict };
   }
 
   const extra: Change[] = [...pruneChange];
@@ -273,6 +310,66 @@ export function addConstraint(session: DocumentSession, editability: Editability
   const outcome = session.apply({ label: `拘束(${label})`, changes: [{ kind: "constraints", before: document.constraints, after: [...document.constraints, constraint] }] });
   if (!outcome.ok) return refuse(outcome.error);
   return { ok: true, message: `${label}の拘束を付けました(${constraint.id})` };
+}
+
+/** 図形の名前(例: 「線 n1」) */
+function nameOf(entity: CadEntity | undefined, id: EntityId): string {
+  return entity === undefined ? `図形 ${id}` : entityName(entity);
+}
+
+/** 拘束の説明(例: 「K2(平行・線 n1・線 n2)」「K5(駆動寸法 d1 = 100.0 mm)」)。図面にまだ無い拘束・値を変えた拘束は、そう添える */
+export function describeConstraint(constraint: CadConstraint, lookup: (id: EntityId) => CadEntity | undefined, document?: CadDocument): string {
+  const label = CONSTRAINT_KIND_LABELS[constraint.kind];
+  let body: string;
+  if (constraint.kind === "dimension") {
+    const dimension = lookup(constraint.entities[0]);
+    const text = dimension?.type === "DIMENSION" && constraint.value !== undefined ? ` = ${drivingValueText(dimension, constraint.value)}` : "";
+    body = `駆動寸法 ${constraint.entities[0]}${text}`;
+  } else if (constraint.kind === "coincident" && constraint.points !== undefined) {
+    const points = constraint.points;
+    body = [label, ...constraint.entities.map((id, i) => `${nameOf(lookup(id), id)} の${CONSTRAINT_POINT_LABELS[points[i]]}`)].join("・");
+  } else {
+    body = [label, ...constraint.entities.map((id) => nameOf(lookup(id), id))].join("・");
+  }
+  if (document !== undefined && !document.constraints.includes(constraint)) {
+    body += document.constraints.some((existing) => existing.id === constraint.id) ? "。今回の値" : "。今回付ける拘束";
+  }
+  return `${constraint.id}(${body})`;
+}
+
+/** 食い違う組の知らせ(Phase 37)。例: 「。食い違う拘束: K2(水平・線 n1)、K5(駆動寸法 d1 = 100.0 mm)。動かさない図形: 線 n3(編集した図形)」 */
+function conflictMessage(
+  constraints: readonly CadConstraint[],
+  pinned: readonly EntityId[],
+  partial: boolean,
+  document: CadDocument,
+  lookup: (id: EntityId) => CadEntity | undefined,
+  pinReason: ReadonlyMap<EntityId, string>,
+): string {
+  if (constraints.length === 0) return "";
+  const parts = [`。食い違う拘束(この解き方では満たせない組): ${constraints.map((constraint) => describeConstraint(constraint, lookup, document)).join("、")}`];
+  if (pinned.length > 0) {
+    parts.push(`。動かさない図形: ${pinned.map((id) => `${nameOf(lookup(id), id)}(${pinReason.get(id) ?? "動かさない図形"})`).join("、")}`);
+  }
+  if (partial) parts.push("(調べる時間の上限で打ち切ったため、関係しない拘束が含まれていることがあります)");
+  return parts.join("");
+}
+
+/**
+ * 番号で拘束を 1 つ外す(DELCONSTRAINT で K 番号を入力。Phase 37)。図形は動かさない。
+ * 図形を選んで外すときと同じく、拘束の図形のうち、少なくとも 1 つが編集できること(ロックされたレイヤーの図形だけの拘束は外さない)
+ */
+export function deleteConstraintById(session: DocumentSession, editability: Editability, constraintId: string): EditOutcome {
+  const document = session.document;
+  const id = constraintId.toUpperCase();
+  const target = document.constraints.find((constraint) => constraint.id === id);
+  if (target === undefined) return { ok: false, message: `拘束 ${id} は、図面にありません` };
+  const targets = resolveEditTargets(editability, target.entities);
+  if (targets.editable.length === 0) return { ok: false, message: `拘束 ${id} を外せません: 拘束の図形が、どれも編集できません(${targets.reason ?? "対象がありません"})` };
+  const kept = document.constraints.filter((constraint) => constraint !== target);
+  const outcome = session.apply({ label: "拘束を外す", changes: [{ kind: "constraints", before: document.constraints, after: kept }] });
+  if (!outcome.ok) return { ok: false, message: `拘束を外せません: ${outcome.error}` };
+  return { ok: true, message: `拘束 ${id} を外しました` };
 }
 
 /** 選んだ線に付いた拘束を、すべて外す(DELCONSTRAINT)。線は動かさない */
