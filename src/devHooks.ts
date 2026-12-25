@@ -30,6 +30,8 @@ export type CadDevHooks = {
   entityCount: () => number;
   /** 描画順での図形IDの一覧(先頭が最背面) */
   entityOrder: () => string[];
+  /** 図形の写し(Phase 38。配列の E2E が、複写の位置を確かめるのに使う)。無ければ null */
+  entity: (id: string) => CadEntity | null;
   /** 線を1本、描画順の末尾に追加する(Undoできる変更)。追加した図形のIDを返す */
   addLine: (x1: number, y1: number, x2: number, y2: number, color?: string) => string;
   /** 円を 1 つ、描画順の末尾に追加する(Undoできる変更。Phase 35)。追加した図形のIDを返す */
@@ -102,6 +104,10 @@ export function installDevHooks(options: { getSession: () => DocumentSession | n
     ready: () => options.getSession() !== null,
     entityCount: () => session().document.entities.length,
     entityOrder: () => session().document.entities.map((e) => e.id),
+    entity: (id) => {
+      const found = session().document.entities.find((e) => e.id === id);
+      return found === undefined ? null : (structuredClone(found) as CadEntity);
+    },
     addLine: (x1, y1, x2, y2, color = "#ff00ff") => {
       const s = session();
       const id = s.allocateEntityId();

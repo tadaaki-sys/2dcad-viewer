@@ -8,6 +8,7 @@ import { PARAMETRIC_COMMANDS } from "./parametricCommands";
 import { REFERENCE_COMMANDS } from "./referenceCommands";
 import { LAYOUT_COMMANDS, LAYOUT_TAB_COMMANDS, layoutTabRefusal } from "./layoutCommands";
 import { CLIPBOARD_COMMANDS } from "./clipboardCommands";
+import { ARRAY_COMMANDS } from "./arrayCommands";
 import { ATTRIBUTE_COMMANDS } from "./attributeCommands";
 import { DIFF_COMMANDS } from "./diffCommands";
 import { CONSTRAINT_COMMANDS } from "./constraintCommands";
@@ -81,6 +82,7 @@ export const BUILTIN_COMMANDS: readonly AppCommandDefinition[] = [
   ...TRIM_COMMANDS,
   ...OFFSET_COMMANDS,
   ...FILLET_COMMANDS,
+  ...ARRAY_COMMANDS,
   ...TEXT_COMMANDS,
   ...DIMENSION_COMMANDS,
   ...LAYER_COMMANDS,
